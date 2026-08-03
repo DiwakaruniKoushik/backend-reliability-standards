@@ -1,0 +1,20 @@
+fastapi>=0.110
+uvicorn[standard]>=0.29
+pydantic>=2.6
+pydantic-settings>=2.2
+motor>=3.4
+pytest>=8.0
+httpx>=0.27
+# Auth: Supabase Python SDK, used by verify_supabase_token in deps.py.
+# Version floor matches the other SLIKWORKS backends (HAZOP pins supabase>=2.27.2).
+supabase>=2.27.2
+testcontainers
+# AI/LLM: Anthropic SDK (Sonnet exclusively), used by app/services/llm_client.py
+# for the netlist subcircuit->family classifier. Floored at the version the
+# FMEDA backend runs (frozen there at anthropic==0.75.0).
+anthropic>=0.75.0
+# Netlist parsing: spicelib SpiceEditor, used by app/services/netlist_parser.py.
+# Floored at the version the FMEDA backend runs (frozen there at spicelib==1.4.7),
+# which guarantees the SpiceEditor API I'm porting behaves identically.
+spicelib>=1.4.7
+python-multipart>=0.0.20

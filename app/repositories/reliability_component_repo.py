@@ -1,0 +1,231 @@
+# app/repositories/reliability_component_repo.py
+"""
+Mongo CRUD for the `reliability_components` collection -- the BOM rows inside a
+Reliability Standards document. Pure persistence: no engine, no Pydantic, no
+HTTP. Stores/returns plain dicts already API-shaped (camelCase envelope keys,
+string `id`, ISO timestamps). The embedded `request` and `breakdown` are stored
+verbatim as the sub-dicts the service hands in (snake_case engine contract);
+this repo treats them as opaque blobs -- it never introspects them.
+
+STORAGE SHAPE
+    {
+      _id:        ObjectId,        # exposed as str `id`
+      documentId: str,            # parent document id (string form)
+      projectId:  str,            # trusted from path (access checked upstream)
+      name:       str,
+      valueModel: str | None,     # optional value (R/C/L) or model (IC/diode)
+      mappingConfirmed: bool,     # human confirmed the base-norm -> 61709 mapping
+      order:      int,            # BOM display order
+      request:    dict,           # FailureRateRequest.model_dump() (snake_case)
+      breakdown:  dict,           # FailureRateBreakdown.model_dump() (snake_case)
+      createdAt:  datetime,       # returned as .isoformat()
+      updatedAt:  datetime,
+    }
+    request/breakdown are VALUES (nested docs), not keys, so the dot-in-key
+    ObjectId-splitting trap does not apply. Component identity is a Mongo
+    ObjectId; documentId is the string id of the parent.
+
+CASCADE
+    delete_by_document() lets the SERVICE purge all rows when a document is
+    deleted. This repo still owns exactly one collection; the service (which
+    owns both repos) sequences the cascade.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+from bson import ObjectId
+from bson.errors import InvalidId
+from motor.motor_asyncio import AsyncIOMotorDatabase
+
+COLLECTION = "reliability_components"
+
+
+class ReliabilityComponentRepo:
+    def __init__(self, db: AsyncIOMotorDatabase):
+        self._db = db
+        self._col = db[COLLECTION]
+
+    # -- helpers --------------------------------------------------------------
+
+    @staticmethod
+    def _oid(component_id: str) -> Optional[ObjectId]:
+        """Parse a string id into an ObjectId, or None if malformed (callers
+        map None -> 404, matching the document repo's convention)."""
+        try:
+            return ObjectId(component_id)
+        except (InvalidId, TypeError):
+            return None
+
+    @staticmethod
+    def _to_api(doc: dict[str, Any]) -> dict[str, Any]:
+        """Mongo document -> API-shaped dict (string id, ISO timestamps).
+        request/breakdown pass through untouched (opaque snake_case blobs).
+
+        `status` and a nullable `breakdown` support the draft workflow:
+          - status defaults for rows written before the draft change: if a
+            breakdown is present the row is `computed`, else `draft`.
+          - breakdown is None for a draft (no recompute-on-read invention).
+
+        valueModel is optional and back-compatible: rows written before the
+        field existed have no `valueModel` key -> returned as None."""
+        def _iso(v: Any) -> Any:
+            return v.isoformat() if isinstance(v, datetime) else v
+
+        breakdown = doc.get("breakdown")
+        stored_status = doc.get("status")
+        if stored_status is None:
+            # Back-compat: infer from presence of a breakdown.
+            stored_status = "computed" if breakdown else "draft"
+
+        return {
+            "id": str(doc["_id"]),
+            "documentId": doc.get("documentId", ""),
+            "projectId": doc.get("projectId", ""),
+            "name": doc.get("name", ""),
+            "valueModel": doc.get("valueModel"),  # may be None (optional/legacy)
+            # Defaults FALSE for rows written before this field existed: an absent
+            # confirmation means "not reviewed", never "approved". Silence must not
+            # read as sign-off in a safety artifact.
+            "mappingConfirmed": bool(doc.get("mappingConfirmed", False)),
+            "order": doc.get("order", 0),
+            "status": stored_status,
+            "request": doc.get("request", {}),
+            "breakdown": breakdown,  # may be None (draft)
+            "createdAt": _iso(doc.get("createdAt")),
+            "updatedAt": _iso(doc.get("updatedAt")),
+        }
+
+    # -- create ---------------------------------------------------------------
+
+    async def next_order(self, document_id: str) -> int:
+        """The next BOM slot for a document: max(order)+1, or 0 if empty.
+        Used when a create omits an explicit order."""
+        cursor = self._col.find(
+            {"documentId": document_id}, {"order": 1}
+        ).sort("order", -1).limit(1)
+        rows = await cursor.to_list(length=1)
+        if not rows:
+            return 0
+        return int(rows[0].get("order", 0)) + 1
+
+    async def create(
+        self,
+        *,
+        document_id: str,
+        project_id: str,
+        name: str,
+        order: int,
+        request: dict[str, Any],
+        breakdown: Optional[dict[str, Any]] = None,
+        status: str = "computed",
+        value_model: Optional[str] = None,
+        mapping_confirmed: bool = False,
+    ) -> dict[str, Any]:
+        """Insert a component row. request/breakdown are stored verbatim.
+        A draft passes breakdown=None, status='draft'; a computed row passes the
+        engine result and status='computed'. value_model is optional envelope
+        metadata (stored camelCase as valueModel)."""
+        now = datetime.now(timezone.utc)
+        to_insert = {
+            "documentId": document_id,
+            "projectId": project_id,
+            "name": name,
+            "valueModel": value_model,
+            "mappingConfirmed": bool(mapping_confirmed),
+            "order": order,
+            "status": status,
+            "request": request,
+            "breakdown": breakdown,
+            "createdAt": now,
+            "updatedAt": now,
+        }
+        result = await self._col.insert_one(to_insert)
+        to_insert["_id"] = result.inserted_id
+        return self._to_api(to_insert)
+
+    # -- read -----------------------------------------------------------------
+
+    async def list_by_document(self, document_id: str) -> list[dict[str, Any]]:
+        """All rows for a document, in BOM order (ascending `order`)."""
+        cursor = self._col.find({"documentId": document_id}).sort("order", 1)
+        docs = await cursor.to_list(length=None)
+        return [self._to_api(d) for d in docs]
+
+    async def get(self, component_id: str) -> Optional[dict[str, Any]]:
+        oid = self._oid(component_id)
+        if oid is None:
+            return None
+        doc = await self._col.find_one({"_id": oid})
+        return self._to_api(doc) if doc else None
+
+    # -- update ---------------------------------------------------------------
+
+    # Sentinel so callers can explicitly clear the breakdown (set it to None),
+    # distinct from "don't touch it" (the default). Needed when a computed row
+    # is edited back to a draft.
+    _UNSET = object()
+
+    async def update(
+        self,
+        component_id: str,
+        *,
+        name: Optional[str] = None,
+        order: Optional[int] = None,
+        request: Optional[dict[str, Any]] = None,
+        breakdown: Any = _UNSET,
+        status: Optional[str] = None,
+        value_model: Optional[str] = None,
+        mapping_confirmed: Optional[bool] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Partial update. When the service recomputes (request changed), it
+        passes BOTH request and the fresh breakdown (and status='computed') so
+        they stay consistent. When a draft's partial input is edited, the
+        service passes request + breakdown=None + status='draft'. Pass breakdown
+        explicitly (including None) to change it; omit it to leave it untouched.
+        value_model, like name/order, is set only when provided (not None).
+        Bumps updatedAt. Returns the updated API dict, or None if id is
+        malformed / missing."""
+        oid = self._oid(component_id)
+        if oid is None:
+            return None
+
+        set_fields: dict[str, Any] = {"updatedAt": datetime.now(timezone.utc)}
+        if name is not None:
+            set_fields["name"] = name
+        if value_model is not None:
+            set_fields["valueModel"] = value_model
+        # None = leave untouched; False is a REAL value here (un-confirming a
+        # mapping after an override), so this cannot use a truthiness test.
+        if mapping_confirmed is not None:
+            set_fields["mappingConfirmed"] = bool(mapping_confirmed)
+        if order is not None:
+            set_fields["order"] = order
+        if request is not None:
+            set_fields["request"] = request
+        if status is not None:
+            set_fields["status"] = status
+        if breakdown is not self._UNSET:
+            set_fields["breakdown"] = breakdown  # may be None (draft)
+
+        result = await self._col.update_one({"_id": oid}, {"$set": set_fields})
+        if result.matched_count == 0:
+            return None
+        return await self.get(component_id)
+
+    # -- delete ---------------------------------------------------------------
+
+    async def delete(self, component_id: str) -> bool:
+        oid = self._oid(component_id)
+        if oid is None:
+            return False
+        result = await self._col.delete_one({"_id": oid})
+        return result.deleted_count > 0
+
+    async def delete_by_document(self, document_id: str) -> int:
+        """Purge all rows for a document (cascade from document delete).
+        Returns the number of rows removed."""
+        result = await self._col.delete_many({"documentId": document_id})
+        return result.deleted_count

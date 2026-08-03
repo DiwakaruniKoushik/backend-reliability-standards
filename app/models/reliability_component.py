@@ -1,0 +1,257 @@
+# app/models/reliability_component.py
+"""
+Pydantic contract for a COMPONENT row inside a Reliability Standards document.
+
+A document is a BOM: many component rows. Each row moves through the document's
+three-phase workflow (base -> operating -> modes). Because a row can exist
+before its operating inputs make it computable, a component has a STATUS:
+
+  - draft    : base fields captured (name, type, lambda_ref, ...), but the
+               request is not yet a complete/valid FailureRateRequest, so there
+               is NO breakdown yet. Stored so the parts list survives a reload.
+  - computed : the request validated and the engine produced a breakdown. This
+               is the engine-on-write guarantee (decision 1a) -- a COMPUTED row
+               always carries a valid breakdown; a rejection never yields one.
+
+The draft state is what lets Phase 1 (enumerate all components + base rates) be
+persisted before Phase 2 (operating conditions) is filled in, without breaking
+the engine-on-write invariant: drafts are explicitly marked and carry a null
+breakdown; they never masquerade as validly-computed rows.
+
+WIRE SHAPE (Option A)
+    Envelope camelCase (documentId, projectId, status, createdAt, ...). The
+    embedded `request` (partial in a draft, complete when computed) and
+    `breakdown` are the snake_case engine contract. `request` is typed as a
+    loose dict here precisely because a draft's request is PARTIAL and would not
+    validate as a full FailureRateRequest; it is validated into one only at
+    compute time (in the service). `breakdown` is null until computed.
+
+    value_model is an OPTIONAL envelope field (camelCase 'valueModel' on the
+    wire, like name/order): the component value (R/C/L, e.g. '10K') or model
+    (IC/diode, e.g. 'OP2177'). Captured by the netlist parser or typed manually;
+    purely informational -- it is NOT part of the engine `request` and does not
+    affect the computed rate.
+
+ORDER
+    Explicit integer `order` (BOM display order). On create, if omitted, the
+    service assigns the next order for the document.
+
+BASE-NORM MAPPING
+    Under a data-book base norm (IEC 62380), a component carries TWO taxonomy
+    triples inside `request`: `base_component` (the 62380 type, which selects
+    lambda_ref) and `component` (the confirmed IEC 61709 leaf, which selects the
+    stress model and Annex A modes). Both ride along automatically -- they are
+    fields of FailureRateRequest and `request` is stored verbatim.
+
+    `mapping_confirmed` is the exception and sits on the envelope instead. It is
+    WORKFLOW state rather than engine input, and anything not a field of
+    FailureRateRequest is silently dropped when a row is computed, so storing it
+    in `request` would lose the confirmation at exactly the wrong moment.
+"""
+
+from __future__ import annotations
+
+from enum import Enum
+from typing import Any, Optional
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.models.failure_rate import FailureRateBreakdown, FailureRateRequest
+
+
+class ComponentStatus(str, Enum):
+    DRAFT = "draft"        # base captured, not yet computable -> no breakdown
+    COMPUTED = "computed"  # request validated + engine ran -> breakdown present
+
+
+# --- Requests ----------------------------------------------------------------
+
+class ComponentDraftCreate(BaseModel):
+    """POST body: add a DRAFT component (Phase 1).
+
+    Captures whatever the user has entered so far. `request` is a PARTIAL input
+    dict (e.g. only base_norm/operating_norm/modes_norm + component + lambda_ref
+    for an IEC61709 row mid-entry) -- deliberately NOT a full FailureRateRequest,
+    because operating inputs may still be missing. No breakdown is computed. The
+    row can be finalized later (see ComponentUpdate with a complete request).
+    """
+    model_config = ConfigDict(populate_by_name=True)
+
+    name: str = Field(..., min_length=1, max_length=200)
+    value_model: Optional[str] = Field(
+        None,
+        alias="valueModel",
+        max_length=200,
+        description="optional value (R/C/L) or model (IC/diode), e.g. '10K' or "
+                    "'OP2177'; captured from a netlist or entered manually",
+    )
+    order: Optional[int] = Field(None, ge=0)
+    mapping_confirmed: Optional[bool] = Field(
+        None,
+        alias="mappingConfirmed",
+        description="whether a human has CONFIRMED the base-norm -> IEC 61709 "
+                    "mapping for this component (data-book base norms only). "
+                    "Workflow state, so it lives on the ENVELOPE, not inside "
+                    "`request`: unknown keys in a request dict are dropped the "
+                    "moment the row is computed (FailureRateRequest ignores "
+                    "extras), and a confirmation must survive that.",
+    )
+    request: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("name")
+    @classmethod
+    def _name_not_blank(cls, v: str) -> str:
+        # min_length=1 rejects "" but not "   "; strip and reject whitespace-only
+        # so a Name is genuinely required (422 on blank).
+        stripped = v.strip()
+        if not stripped:
+            raise ValueError("name must not be blank")
+        return stripped
+
+    @field_validator("value_model")
+    @classmethod
+    def _value_model_clean(cls, v: Optional[str]) -> Optional[str]:
+        # Optional free-text: strip; treat blank as absent (None) so a cleared
+        # field never persists as an empty string.
+        if v is None:
+            return None
+        stripped = v.strip()
+        return stripped or None
+
+
+class ComponentCreate(BaseModel):
+    """POST body: add a fully COMPUTED component in one shot.
+
+    `request` is a full FailureRateRequest (snake_case; the engine contract).
+    The service computes its breakdown and persists both, status=computed. If
+    `order` is omitted the service assigns the next slot for the document.
+    """
+    model_config = ConfigDict(populate_by_name=True)
+
+    name: str = Field(..., min_length=1, max_length=200)
+    value_model: Optional[str] = Field(
+        None,
+        alias="valueModel",
+        max_length=200,
+        description="optional value (R/C/L) or model (IC/diode), e.g. '10K' or "
+                    "'OP2177'; captured from a netlist or entered manually",
+    )
+    order: Optional[int] = Field(None, ge=0)
+    mapping_confirmed: Optional[bool] = Field(
+        None,
+        alias="mappingConfirmed",
+        description="whether a human has CONFIRMED the base-norm -> IEC 61709 "
+                    "mapping for this component (data-book base norms only). "
+                    "Workflow state, so it lives on the ENVELOPE, not inside "
+                    "`request`: unknown keys in a request dict are dropped the "
+                    "moment the row is computed (FailureRateRequest ignores "
+                    "extras), and a confirmation must survive that.",
+    )
+    request: FailureRateRequest
+
+    @field_validator("name")
+    @classmethod
+    def _name_not_blank(cls, v: str) -> str:
+        stripped = v.strip()
+        if not stripped:
+            raise ValueError("name must not be blank")
+        return stripped
+
+    @field_validator("value_model")
+    @classmethod
+    def _value_model_clean(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        stripped = v.strip()
+        return stripped or None
+
+
+class ComponentUpdate(BaseModel):
+    """PATCH body: partial update of a component.
+
+    Behaviour by field:
+      - `request` (full FailureRateRequest): the service RECOMPUTES the
+        breakdown and persists both, flipping status -> computed. This is how a
+        draft is finalized (Phase 2 completes its inputs).
+      - `draft_request` (partial dict): update a draft's captured input WITHOUT
+        computing (still a draft). Used to edit Phase-1 rows in place.
+      - `name` / `value_model` / `order`: updated without touching breakdown or
+        status.
+    Exactly one of `request` / `draft_request` should be sent when changing
+    inputs; sending both is rejected by the service.
+    """
+    model_config = ConfigDict(populate_by_name=True)
+
+    name: Optional[str] = Field(None, min_length=1, max_length=200)
+    value_model: Optional[str] = Field(
+        None,
+        alias="valueModel",
+        max_length=200,
+        description="optional value (R/C/L) or model (IC/diode), e.g. '10K' or "
+                    "'OP2177'; captured from a netlist or entered manually",
+    )
+    order: Optional[int] = Field(None, ge=0)
+    mapping_confirmed: Optional[bool] = Field(
+        None,
+        alias="mappingConfirmed",
+        description="whether a human has CONFIRMED the base-norm -> IEC 61709 "
+                    "mapping for this component (data-book base norms only). "
+                    "Workflow state, so it lives on the ENVELOPE, not inside "
+                    "`request`: unknown keys in a request dict are dropped the "
+                    "moment the row is computed (FailureRateRequest ignores "
+                    "extras), and a confirmation must survive that.",
+    )
+    request: Optional[FailureRateRequest] = None
+    draft_request: Optional[dict[str, Any]] = None
+
+    @field_validator("name")
+    @classmethod
+    def _name_not_blank(cls, v: Optional[str]) -> Optional[str]:
+        # None is allowed (name not being changed); a provided name must be
+        # non-blank after stripping.
+        if v is None:
+            return None
+        stripped = v.strip()
+        if not stripped:
+            raise ValueError("name must not be blank")
+        return stripped
+
+    @field_validator("value_model")
+    @classmethod
+    def _value_model_clean(cls, v: Optional[str]) -> Optional[str]:
+        # None = field not being changed; blank -> None (clear the value).
+        if v is None:
+            return None
+        stripped = v.strip()
+        return stripped or None
+
+
+# --- Response ----------------------------------------------------------------
+
+class Component(BaseModel):
+    """
+    Full component row. Envelope camelCase; `request`/`breakdown` snake_case.
+
+    `status` distinguishes draft from computed. `breakdown` is null for a draft
+    and present (the stored engine result, no recompute on read) for a computed
+    row. `request` is the stored input dict -- partial for a draft, complete for
+    a computed row.
+    """
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: str
+    document_id: str = Field(..., alias="documentId")
+    project_id: str = Field(..., alias="projectId")
+    name: str
+    value_model: Optional[str] = Field(None, alias="valueModel")
+    # Defaults FALSE, not None: a row written before this field existed, or one
+    # never taken through the mapping step, is genuinely UNCONFIRMED -- and the
+    # safe reading of "we don't know" is "not yet reviewed", so the UI surfaces it
+    # rather than treating silence as approval.
+    mapping_confirmed: bool = Field(False, alias="mappingConfirmed")
+    order: int
+    status: ComponentStatus = ComponentStatus.DRAFT
+    request: dict[str, Any] = Field(default_factory=dict)
+    breakdown: Optional[FailureRateBreakdown] = None
+    created_at: str = Field(..., alias="createdAt")
+    updated_at: str = Field(..., alias="updatedAt")

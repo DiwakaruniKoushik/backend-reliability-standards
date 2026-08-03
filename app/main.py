@@ -1,0 +1,50 @@
+# app/main.py
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api.v1 import failure_rate, reliability_documents, reliability_components
+from app.config import settings
+# Mongo is now LIVE: the project-scoped "Reliability Standards" document app
+# persists documents/components, and auth's get_mongo_user_id needs the shared
+# `users` collection. The stateless failure-rate engine itself still reads no
+# DB -- only the document/component layer and auth do.
+from app.db import connect_to_mongo, close_mongo_connection
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await connect_to_mongo()
+    yield
+    await close_mongo_connection()
+
+
+app = FastAPI(
+    title="SLIKWORKS Failure Rate Engine",
+    description="IEC 61709 operating failure-rate calculation (Phase 1: ICs).",
+    version="0.1.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.ALLOWED_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(failure_rate.router, prefix="/api/v1", tags=["failure-rate"])
+app.include_router(reliability_documents.router, prefix="/api/v1", tags=["reliability-standards"])
+app.include_router(reliability_components.router, prefix="/api/v1", tags=["reliability-standards"])
+
+
+@app.get("/")
+async def root():
+    return {"message": "Failure Rate Engine API is running"}
+
+
+@app.get("/health")
+async def health_check():
+    return {"status": "healthy", "service": "failure-rate-engine"}
