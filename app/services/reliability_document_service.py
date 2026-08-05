@@ -27,6 +27,15 @@ ENVIRONMENT
     Passed through to the repo at creation and never updatable, exactly like the
     three norm axes. Whether it is REQUIRED is decided by DocumentCreate's
     validator (it is, when modes_norm splits), so this layer just forwards it.
+
+CASCADE SCOPE
+    A document owns TWO kinds of child rows, and both are purged on delete:
+      - its component rows (`reliability_components`)
+      - its netlist import records (`netlist_imports`) -- the source files a set
+        of those rows was generated from
+    Each repo stays single-collection; this service, owning all of them, is the
+    one place the cascade is sequenced. A child collection added later must be
+    added to delete_document too, or its rows outlive their parent.
 """
 
 from __future__ import annotations
@@ -36,6 +45,7 @@ from typing import Optional
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.models.reliability_document import Document, DocumentListItem
+from app.repositories.netlist_import_repo import NetlistImportRepo
 from app.repositories.reliability_component_repo import ReliabilityComponentRepo
 from app.repositories.reliability_document_repo import ReliabilityDocumentRepo
 
@@ -48,6 +58,9 @@ class ReliabilityDocumentService:
         # The document service owns both repos precisely so the cascade lives in
         # one place; each repo stays single-collection.
         self._components = ReliabilityComponentRepo(db)
+        # Same reasoning for netlist provenance: an import record belongs to a
+        # document, so it must not outlive it.
+        self._imports = NetlistImportRepo(db)
 
     # -- create ---------------------------------------------------------------
 
@@ -104,22 +117,29 @@ class ReliabilityDocumentService:
     # -- delete ---------------------------------------------------------------
 
     async def delete_document(self, document_id: str) -> bool:
-        """Delete a document and cascade-purge its component rows.
+        """Delete a document and cascade-purge its child rows.
 
-        Order: delete the document first; if it did not exist, do not touch
-        components and report False. If it existed, purge every component row
-        with this documentId so no orphans remain. The document repo cannot do
-        this (single-collection); the service, owning both repos, is where the
-        cascade belongs.
+        Order: delete the document first; if it did not exist, do not touch the
+        children and report False. If it existed, purge every component row AND
+        every netlist import record carrying this documentId, so no orphans
+        remain. The document repo cannot do this (single-collection); the
+        service, owning all three repos, is where the cascade belongs.
 
-        NOTE: this is a best-effort cascade, not a transaction. If the component
-        purge failed after the document delete, orphan rows could remain -- but
-        they are unreachable (their parent is gone) and a later delete of a
-        re-created document would not collide (ids differ). A transactional
-        version can wrap both in a Mongo session later if needed.
+        The netlist imports are purged for the same reason as the components:
+        an import record is provenance FOR a document's rows, so once the
+        document is gone the record describes nothing -- and it is the largest
+        child row by far (it holds the file text), so leaving it behind wastes
+        the most space of anything here.
+
+        NOTE: this is a best-effort cascade, not a transaction. If a purge failed
+        after the document delete, orphan rows could remain -- but they are
+        unreachable (their parent is gone) and a later delete of a re-created
+        document would not collide (ids differ). A transactional version can wrap
+        all of them in a Mongo session later if needed.
         """
         deleted = await self._docs.delete(document_id)
         if not deleted:
             return False
         await self._components.delete_by_document(document_id)
+        await self._imports.delete_by_document(document_id)
         return True

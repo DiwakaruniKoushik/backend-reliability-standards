@@ -63,6 +63,19 @@ VALUE / MODEL
     affects the breakdown; the service simply threads it through to the repo on
     create/draft/update. Absent -> None.
 
+NETLIST IMPORT PROVENANCE
+    A netlist import is recorded as its own row in `netlist_imports` (see
+    record_netlist_import). It lives here rather than in the route because it
+    needs the same parent-document resolution every other write does -- projectId
+    is inherited from the document, never client-supplied -- and because the route
+    should not be talking to a repo directly.
+
+    The record is written AFTER the component rows, so it can carry their ids.
+    That direction is deliberate: the components are the artifact and must persist
+    even if provenance recording fails, never the reverse. The forward link
+    (component -> import) is not stored yet; the reverse link on the record is
+    what makes the relationship recoverable meanwhile.
+
 ORDER
     If a create omits `order`, the repo's next_order() assigns the next BOM slot
     for the document.
@@ -74,12 +87,14 @@ WHAT IT DOES NOT DO
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.models.failure_rate import FailureRateRequest
+from app.models.netlist_import import NetlistImport, NetlistImportListItem
 from app.models.reliability_component import Component
+from app.repositories.netlist_import_repo import NetlistImportRepo
 from app.repositories.reliability_component_repo import ReliabilityComponentRepo
 from app.repositories.reliability_document_repo import ReliabilityDocumentRepo
 from app.services.failure_rate_service import FailureRateService
@@ -93,6 +108,9 @@ class ReliabilityComponentService:
         # projectId inheritance). A component's projectId is NOT client-supplied;
         # it is inherited from its document, which is the authoritative owner.
         self._docs = ReliabilityDocumentRepo(db)
+        # Netlist provenance. Owned here, not by the route, so the route never
+        # talks to a repo and projectId inheritance stays in one place.
+        self._imports = NetlistImportRepo(db)
         self._calculator = calculator
 
     # -- create ---------------------------------------------------------------
@@ -249,6 +267,99 @@ class ReliabilityComponentService:
     async def get_component(self, component_id: str) -> Optional[Component]:
         row = await self._components.get(component_id)
         return Component.model_validate(row) if row else None
+
+    # -- netlist import provenance -------------------------------------------
+
+    async def record_netlist_import(
+        self,
+        *,
+        document_id: str,
+        filename: str,
+        content: str,
+        content_sha256: str,
+        encoding: str,
+        size_bytes: int,
+        imported_by: str,
+        statistics: Optional[dict[str, Any]] = None,
+        skipped: Optional[list[dict[str, Any]]] = None,
+        warnings: Optional[list[str]] = None,
+        created_component_ids: Optional[list[str]] = None,
+    ) -> Optional[NetlistImport]:
+        """Persist the netlist a set of component rows came from.
+
+        Called AFTER the rows are created, so created_component_ids is complete
+        and the record never needs updating. Returns None if the parent document
+        does not exist -- though in practice the route has already created rows
+        against it by then, so that path is defensive rather than expected.
+
+        DUPLICATE DETECTION, NOT PREVENTION. If an import with the same
+        contentSha256 already exists for this document, its id is recorded as
+        `duplicateOf` and the record is still written. Blocking would be wrong:
+        re-importing the same netlist after deleting its rows is a legitimate
+        thing to do, and a hard block would leave the user unable to proceed with
+        a perfectly valid file. Surfacing it lets the UI warn and the user decide.
+
+        projectId is inherited from the parent document, exactly as for a
+        component -- never taken from the client.
+        """
+        parent = await self._docs.get(document_id)
+        if parent is None:
+            return None
+        project_id = parent["projectId"]
+
+        prior = await self._imports.find_by_hash(document_id, content_sha256)
+
+        created = await self._imports.create(
+            document_id=document_id,
+            project_id=project_id,
+            filename=filename,
+            content=content,
+            content_sha256=content_sha256,
+            encoding=encoding,
+            size_bytes=size_bytes,
+            imported_by=imported_by,
+            statistics=statistics,
+            skipped=skipped,
+            warnings=warnings,
+            created_component_ids=created_component_ids,
+            duplicate_of=prior["id"] if prior else None,
+        )
+        return NetlistImport.model_validate(created)
+
+    async def list_netlist_imports(
+        self, document_id: str
+    ) -> list[NetlistImportListItem]:
+        """A document's import history, newest first, WITHOUT file bodies (the
+        repo projects `content` out at the database)."""
+        rows = await self._imports.list_by_document(document_id)
+        return [NetlistImportListItem.model_validate(r) for r in rows]
+
+    async def get_netlist_import(self, import_id: str) -> Optional[NetlistImport]:
+        """One import, WITH its original file text. None if malformed/missing."""
+        row = await self._imports.get(import_id)
+        return NetlistImport.model_validate(row) if row else None
+
+    async def get_latest_netlist_import(
+        self, document_id: str
+    ) -> Optional[NetlistImport]:
+        """The most recent import for a document, WITH its file text. None if the
+        document has never had one.
+
+        For consumers that hold a documentId and want the netlist in one call --
+        another backend fetching the source file, rather than a UI rendering an
+        import history (which wants list_netlist_imports, bodies omitted).
+
+        CORRESPONDENCE IS NOT GUARANTEED. A document may have several imports, and
+        the newest is not necessarily the one the current component rows came from:
+        rows can be added, deleted and edited after an import, and a later import
+        adds rows rather than replacing earlier ones. So this answers "the last
+        netlist uploaded here", NOT "the netlist these failure rates were computed
+        from" -- the latter needs the forward link from the component, which is not
+        stored yet. A caller that treats the two as the same thing will be wrong
+        exactly when it matters (a document imported twice).
+        """
+        row = await self._imports.get_latest_by_document(document_id)
+        return NetlistImport.model_validate(row) if row else None
 
     # -- update ---------------------------------------------------------------
 
