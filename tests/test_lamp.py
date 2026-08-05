@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.engine import lamp
+from app.engine.families import lamp
 from app.engine.exceptions import MissingRequiredInput
 from app.engine.registry import get_plugin
 from app.engine.taxonomy import all_keys, lookup

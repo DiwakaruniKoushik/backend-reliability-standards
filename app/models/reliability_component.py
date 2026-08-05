@@ -32,6 +32,14 @@ WIRE SHAPE (Option A)
     purely informational -- it is NOT part of the engine `request` and does not
     affect the computed rate.
 
+CLEARING AN OPTIONAL FIELD IS A THIRD INTENT
+    A PATCH must be able to say three things about an optional field: set it,
+    CLEAR it, and leave it alone. `None` can only carry two of those, so on
+    ComponentUpdate the empty string is kept as the explicit CLEAR signal for
+    value_model (see its validator) and the repository turns it into a stored
+    null. The create models have nothing to clear, so they keep normalising blank
+    to None.
+
 ORDER
     Explicit integer `order` (BOM display order). On create, if omitted, the
     service assigns the next order for the document.
@@ -112,7 +120,9 @@ class ComponentDraftCreate(BaseModel):
     @classmethod
     def _value_model_clean(cls, v: Optional[str]) -> Optional[str]:
         # Optional free-text: strip; treat blank as absent (None) so a cleared
-        # field never persists as an empty string.
+        # field never persists as an empty string. Safe to collapse HERE because a
+        # create has nothing to clear -- "" and absent mean the same thing. (On
+        # ComponentUpdate they do NOT; see that model's validator.)
         if v is None:
             return None
         stripped = v.strip()
@@ -160,6 +170,8 @@ class ComponentCreate(BaseModel):
     @field_validator("value_model")
     @classmethod
     def _value_model_clean(cls, v: Optional[str]) -> Optional[str]:
+        # As for ComponentDraftCreate: a create has nothing to clear, so blank
+        # collapses to None.
         if v is None:
             return None
         stripped = v.strip()
@@ -173,10 +185,14 @@ class ComponentUpdate(BaseModel):
       - `request` (full FailureRateRequest): the service RECOMPUTES the
         breakdown and persists both, flipping status -> computed. This is how a
         draft is finalized (Phase 2 completes its inputs).
-      - `draft_request` (partial dict): update a draft's captured input WITHOUT
-        computing (still a draft). Used to edit Phase-1 rows in place.
-      - `name` / `value_model` / `order`: updated without touching breakdown or
-        status.
+      - `draft_request` (partial dict): MERGE the given keys into the stored
+        partial input WITHOUT computing (still a draft). Used to edit Phase-1
+        rows in place. A key sent as null is DELETED; an absent key is left
+        untouched.
+      - `name` / `order`: updated without touching breakdown or status.
+      - `value_model`: THREE-WAY. A non-empty string sets it, an EMPTY STRING
+        clears it, and None (or omitting the key) leaves it alone -- see the
+        validator below.
     Exactly one of `request` / `draft_request` should be sent when changing
     inputs; sending both is rejected by the service.
     """
@@ -188,7 +204,8 @@ class ComponentUpdate(BaseModel):
         alias="valueModel",
         max_length=200,
         description="optional value (R/C/L) or model (IC/diode), e.g. '10K' or "
-                    "'OP2177'; captured from a netlist or entered manually",
+                    "'OP2177'. Send \"\" to CLEAR the stored value; omit the key "
+                    "(or send null) to leave it unchanged.",
     )
     order: Optional[int] = Field(None, ge=0)
     mapping_confirmed: Optional[bool] = Field(
@@ -208,7 +225,8 @@ class ComponentUpdate(BaseModel):
     @classmethod
     def _name_not_blank(cls, v: Optional[str]) -> Optional[str]:
         # None is allowed (name not being changed); a provided name must be
-        # non-blank after stripping.
+        # non-blank after stripping. A name cannot be CLEARED -- it is required --
+        # so there is no third intent to encode here.
         if v is None:
             return None
         stripped = v.strip()
@@ -219,11 +237,25 @@ class ComponentUpdate(BaseModel):
     @field_validator("value_model")
     @classmethod
     def _value_model_clean(cls, v: Optional[str]) -> Optional[str]:
-        # None = field not being changed; blank -> None (clear the value).
+        """Strip only. An empty result is PRESERVED as "" -- it is the clear signal.
+
+        This deliberately does NOT collapse blank to None, which is what the create
+        models do. On an update the two are different intents:
+
+            "10K" -> set it
+            ""    -> CLEAR it   (the repository writes null)
+            None  -> leave whatever is stored alone
+
+        Collapsing "" to None here merged the last two, so "the user emptied the
+        field" arrived at the repository indistinguishable from "this field is not
+        being changed" -- and the clear was silently dropped, with the old text
+        reappearing on the next read. Normalisation is not the place to decide
+        semantics; the blank -> null conversion belongs at the write boundary, and
+        lives in ReliabilityComponentRepo.update.
+        """
         if v is None:
             return None
-        stripped = v.strip()
-        return stripped or None
+        return v.strip()
 
 
 # --- Response ----------------------------------------------------------------

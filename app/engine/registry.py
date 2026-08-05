@@ -37,8 +37,9 @@ from __future__ import annotations
 
 from types import ModuleType
 
-from app.engine import connector, discrete_semi, electrical_connection, energy_device,ic, inductor, lamp, microwave, optoelectronic, capacitor, other_passive, relay, resistor, switch
+from app.engine.families import switch
 from app.engine.exceptions import MissingRequiredInput
+from app.engine.families import capacitor, connector, discrete_semi, electrical_connection, energy_device, ic, inductor, lamp, microwave, optoelectronic, other_passive, relay, resistor
 
 # family tag -> plugin module. The ONLY dispatch table. One line per family.
 _REGISTRY: dict[str, ModuleType] = {

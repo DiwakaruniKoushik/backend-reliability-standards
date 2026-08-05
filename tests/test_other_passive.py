@@ -24,7 +24,7 @@ from __future__ import annotations
 import pytest
 from app.engine.types import OperatingInputs
 
-from app.engine import other_passive
+from app.engine.families import other_passive
 from app.engine.registry import get_plugin
 from app.engine.taxonomy import all_keys, lookup
 

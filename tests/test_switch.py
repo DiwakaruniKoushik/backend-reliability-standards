@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.engine import switch
+from app.engine.families import switch
 from app.engine.exceptions import MissingRequiredInput
 from app.engine.registry import get_plugin
 from app.engine.stress_factors import relay_stress_region

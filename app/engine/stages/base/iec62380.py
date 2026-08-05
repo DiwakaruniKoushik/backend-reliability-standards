@@ -607,6 +607,10 @@ _IEC62380: dict[tuple[str, str, str], IEC62380Row] = {
 
     # =====================================================================
     # =============  SECTION 11 -- RESISTORS AND POTENTIOMETERS  ==========
+    # (IEC 60115 fixed resistors, IEC 60393 potentiometers -- the component
+    # specification standards IEC 62380 cites for these types. They used to be
+    # appended to each `label`, which put them in every dropdown option; the
+    # reference belongs with the section, not repeated on six UI strings.)
     # KEY PROPERTY OF THIS FAMILY: every IEC 61709 resistor leaf shares ONE
     # constant set ("resistor"), so the ONLY field that varies between them is
     # theta_ref -- 55 C for the low-power types, 85 C for metal oxide and
@@ -644,7 +648,7 @@ _IEC62380: dict[tuple[str, str, str], IEC62380Row] = {
     },
     ("resistor", "film", "high_dissipation"): {
         "section": "11.3",
-        "label": "Fixed, high dissipation film resistors (IEC 60115)",
+        "label": "Fixed, high dissipation film resistors",
         "lambda_base": 0.4,
         "cycling_coeff": 1.4e-3,
         "maps_to": ("resistor", "metal_oxide", "standard"),
@@ -654,7 +658,7 @@ _IEC62380: dict[tuple[str, str, str], IEC62380Row] = {
     # === 11.2 -- hot moulded carbon composition ==========================
     ("resistor", "carbon_composition", "hot_moulded"): {
         "section": "11.2",
-        "label": "Hot molded carbon composition, fixed resistors (IEC 60115)",
+        "label": "Hot molded carbon composition, fixed resistors",
         "lambda_base": 0.5,
         "cycling_coeff": 1.4e-3,
         "maps_to": ("resistor", "carbon_film", "standard"),
@@ -668,7 +672,7 @@ _IEC62380: dict[tuple[str, str, str], IEC62380Row] = {
     # where one 61709 leaf was disambiguated by an extra input.
     ("resistor", "wirewound", "low_dissipation"): {
         "section": "11.4",
-        "label": "Low dissipation wirewound resistors (IEC 60115)",
+        "label": "Low dissipation wirewound resistors",
         "lambda_base": 0.3,
         "cycling_coeff": 1.4e-3,
         "maps_to": ("resistor", "wire_wound", "standard"),
@@ -676,7 +680,7 @@ _IEC62380: dict[tuple[str, str, str], IEC62380Row] = {
     },
     ("resistor", "wirewound", "high_dissipation"): {
         "section": "11.5",
-        "label": "High dissipation wirewound resistors (IEC 60115)",
+        "label": "High dissipation wirewound resistors",
         "lambda_base": 0.4,
         "cycling_coeff": 1.4e-3,
         "maps_to": ("resistor", "wire_wound", "standard"),
@@ -690,7 +694,7 @@ _IEC62380: dict[tuple[str, str, str], IEC62380Row] = {
     # calculation -- recorded here so the omission is documented, not invisible.
     ("resistor", "surface_mount_film", "low_dissipation_array"): {
         "section": "11.6",
-        "label": "Fixed, low dissipation surface mounting resistors and resistive array (IEC 60115)",
+        "label": "Fixed, low dissipation surface mounting resistors and resistive array",
         "lambda_base": 0.01,
         "cycling_coeff": 3.3e-3,
         "maps_to": ("resistor", "network_film", "standard"),
@@ -702,7 +706,7 @@ _IEC62380: dict[tuple[str, str, str], IEC62380Row] = {
     # equivalent for it.
     ("potentiometer", "cermet_non_wirewound", "one_or_several_turn"): {
         "section": "11.7",
-        "label": "Non wirewound cermet potentiometer (one or several turn) (IEC 60393)",
+        "label": "Non wirewound cermet potentiometer (one or several turn)",
         "lambda_base": 0.3,
         "cycling_coeff": 1.2e-3,
         "maps_to": ("resistor", "variable", "standard"),

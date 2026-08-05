@@ -13,6 +13,27 @@ ENGINE-ON-WRITE (decision 1a)
     Recompute happens on write only. Reads return the stored breakdown verbatim
     (no recompute on read).
 
+TWO WRITE SEMANTICS ON `request`, AND WHY THEY DIFFER
+    `request` (a complete FailureRateRequest) REPLACES the stored dict. It has
+    been validated as a whole, so merging could only let a stale key survive into
+    a computed row.
+
+    `draft_request` (a partial dict) MERGES into the stored dict. It is written by
+    SEVERAL phases, each of which knows only its own fields -- Phase 1 owns the
+    base selection, Phase 2 owns the operating inputs, the mapping step owns an
+    overridden `component`. Replacing on a partial write destroyed every field
+    owned by the other phases, which is exactly the class of bug where a Phase 2
+    save erased the IEC 62380 type and returning to Phase 1 erased the operating
+    inputs. A partial PATCH must behave like a patch.
+
+    Under merge semantics a key must be able to be REMOVED, so:
+        key present with a value -> set it
+        key present as None      -> DELETE it
+        key absent               -> leave it untouched
+    Three intents, not two. The middle one matters because changing a component's
+    base type has to drop the IEC 61709 `component` derived from the old one, or a
+    stale mapping silently survives.
+
 STORAGE ENCODING (important)
     request/breakdown are stored as JSON-primitive dicts via
     model_dump(mode="json"): the norm selectors are str-Enums and BSON cannot
@@ -28,6 +49,9 @@ DOCUMENT CONTEXT STAMPED ONTO EVERY REQUEST
     environment (IEC 61709 Table 1, E1/E2/E3) selects the Annex A failure-mode
     column, which is why it belongs to the document -- the mission is a property
     of the BOM, not of a part.
+
+    These four are stamped AFTER any merge, so a client can never clear or
+    contradict them.
 
     Per-component MODE inputs (package type, ceramic class, nominal voltage) are
     the opposite: they describe the individual part, so they come from the client
@@ -105,6 +129,21 @@ class ReliabilityComponentService:
         data["environment"] = parent.get("environment")
         return FailureRateRequest.model_validate(data)
 
+    @staticmethod
+    def _stamp_document_context(target: dict, parent: Optional[dict]) -> dict:
+        """Stamp the parent document's four immutable context fields onto a
+        plain-dict (draft) request, in place, and return it.
+
+        Applied AFTER any merge so a client cannot clear or contradict them by
+        sending None: the document owns these, not the component.
+        """
+        if parent is not None:
+            target["base_norm"] = parent.get("baseNorm", "Custom")
+            target["operating_norm"] = parent.get("operatingNorm", "IEC61709")
+            target["modes_norm"] = parent.get("modesNorm", "Custom")
+            target["environment"] = parent.get("environment")
+        return target
+
     async def create_component(
         self,
         *,
@@ -170,6 +209,11 @@ class ReliabilityComponentService:
         rest of the request may be incomplete. projectId is inherited from the
         document, never client-supplied. value_model is optional display
         metadata, threaded through unchanged.
+
+        A None-valued key is dropped rather than stored: on CREATE there is
+        nothing to delete, and storing an explicit null would leave a key that
+        every reader then has to treat as absent anyway. This keeps a created row
+        byte-identical to the same row reached by create-then-patch.
         """
         parent = await self._docs.get(document_id)
         if parent is None:
@@ -178,11 +222,8 @@ class ReliabilityComponentService:
 
         # Stamp document norms onto the partial input (plain-dict merge -- this
         # is NOT a FailureRateRequest yet; it may be missing operating fields).
-        stamped = dict(draft_request)
-        stamped["base_norm"] = parent.get("baseNorm", "Custom")
-        stamped["operating_norm"] = parent.get("operatingNorm", "IEC61709")
-        stamped["modes_norm"] = parent.get("modesNorm", "Custom")
-        stamped["environment"] = parent.get("environment")
+        stamped = {k: v for k, v in draft_request.items() if v is not None}
+        self._stamp_document_context(stamped, parent)
 
         slot = order if order is not None else await self._components.next_order(document_id)
 
@@ -225,13 +266,16 @@ class ReliabilityComponentService:
         """Partial update with three input modes (at most one of request /
         draft_request):
 
-          - `request` (full FailureRateRequest): recompute and persist BOTH the
-            request and the fresh breakdown, status -> 'computed'. This finalizes
-            a draft (Phase 2 completes its inputs). Engine rejection propagates
-            and nothing is written.
-          - `draft_request` (partial dict): update the stored partial input and
-            KEEP it a draft -- breakdown cleared to None, status -> 'draft'. No
-            engine call.
+          - `request` (full FailureRateRequest): REPLACE the stored request,
+            recompute, and persist BOTH it and the fresh breakdown,
+            status -> 'computed'. This finalizes a draft (Phase 2 completes its
+            inputs). Engine rejection propagates and nothing is written.
+          - `draft_request` (partial dict): MERGE the given keys into the stored
+            partial input and KEEP it a draft -- breakdown cleared to None,
+            status -> 'draft'. No engine call. A key whose value is None is
+            DELETED; a key that is absent is left untouched. Merging rather than
+            replacing is what lets Phase 1, Phase 2 and the mapping step each
+            write only the fields they own without destroying the others'.
           - neither: name/order-only update; breakdown and status untouched.
 
         value_model and mapping_confirmed are orthogonal to the compute path: both
@@ -241,8 +285,10 @@ class ReliabilityComponentService:
         inputs -- and for an override, which changes `component` (a draft edit)
         and re-confirms in the same call.
         """
-        # Resolve the parent document once (needed to stamp norms in both the
-        # compute and draft-edit paths).
+        # Resolve the existing row and its parent document once. `existing` is
+        # needed by the draft-edit path to merge into, and `parent` by both write
+        # paths to stamp document context, so bind both up front.
+        existing = None
         parent = None
         if request is not None or draft_request is not None:
             existing = await self._components.get(component_id)
@@ -250,7 +296,9 @@ class ReliabilityComponentService:
                 parent = await self._docs.get(existing["documentId"])
 
         if request is not None:
-            # Finalize / recompute path.
+            # Finalize / recompute path. REPLACE is correct here: `request` is a
+            # complete, validated FailureRateRequest, so merging could only let a
+            # stale key survive into a computed row.
             if parent is not None:
                 request = self._stamp_norms(request, parent)
             # Compute FIRST; a rejection aborts the whole update.
@@ -266,18 +314,42 @@ class ReliabilityComponentService:
                 mapping_confirmed=mapping_confirmed,
             )
         elif draft_request is not None:
-            # Draft-edit path: store partial input, stay a draft, clear breakdown.
-            stamped = dict(draft_request)
-            if parent is not None:
-                stamped["base_norm"] = parent.get("baseNorm", "Custom")
-                stamped["operating_norm"] = parent.get("operatingNorm", "IEC61709")
-                stamped["modes_norm"] = parent.get("modesNorm", "Custom")
-                stamped["environment"] = parent.get("environment")
+            # Draft-edit path: MERGE partial input into the stored request, stay a
+            # draft, clear the breakdown.
+            #
+            # WHY MERGE AND NOT REPLACE. `draft_request` is written by SEVERAL
+            # phases, each knowing only its own fields: Phase 1 owns the base
+            # selection (base_component / component / source_kind / the IC lambda
+            # terms), Phase 2 owns the operating inputs (theta_op, U_op, ...), the
+            # mapping step owns an overridden `component`. Replacing the stored
+            # request with whatever one phase happened to send therefore DESTROYED
+            # every field owned by the others -- a Phase 2 save erased the IEC
+            # 62380 type and the source marker, and going back to Phase 1 erased
+            # the operating inputs.
+            #
+            # CLEARING IS EXPLICIT. Merging alone could never REMOVE a field, which
+            # matters: changing a component's base type must drop the IEC 61709
+            # `component` derived from the old one, or a stale mapping survives a
+            # type change. So None means DELETE and absent means LEAVE ALONE.
+            #
+            # Callers must therefore only send None where they POSITIVELY know the
+            # field should be empty -- never merely because they could not resolve
+            # it (a taxonomy still loading, say). Omission is the safe default.
+            stored = (existing or {}).get("request") or {}
+            merged = dict(stored)
+            for key, value in draft_request.items():
+                if value is None:
+                    merged.pop(key, None)
+                else:
+                    merged[key] = value
+            # Stamped AFTER the merge: the document owns these four, so a client
+            # can neither clear nor contradict them.
+            self._stamp_document_context(merged, parent)
             updated = await self._components.update(
                 component_id,
                 name=name,
                 order=order,
-                request=stamped,
+                request=merged,
                 breakdown=None,   # explicit clear (sentinel-aware repo)
                 status="draft",
                 value_model=value_model,

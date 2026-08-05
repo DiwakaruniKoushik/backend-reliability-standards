@@ -44,7 +44,7 @@ FAILURE POLICY (the important part)
         and none was supplied                -> MissingRequiredInput
       - a required mode-only discriminator
         is missing (package type, ceramic
-        class, nominal voltage)              -> MissingRequiredInput, raised by
+        class, nominal voltage, material)    -> MissingRequiredInput, raised by
                                                 the norm at the point the
                                                 requirement becomes known
 """
@@ -157,6 +157,7 @@ class FailureModesService:
             package_type=fm_in.package_type if fm_in else None,
             ceramic_class=fm_in.ceramic_class if fm_in else None,
             nominal_voltage_v=fm_in.nominal_voltage_v if fm_in else None,
+            material=fm_in.material if fm_in else None,
         )
 
         breakdown.modes = list(result.modes)

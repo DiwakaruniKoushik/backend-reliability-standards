@@ -25,6 +25,23 @@ STORAGE SHAPE
     ObjectId-splitting trap does not apply. Component identity is a Mongo
     ObjectId; documentId is the string id of the parent.
 
+THREE-WAY OPTIONAL FIELDS ON UPDATE
+    A partial update has to express three intents, not two: SET a value, CLEAR a
+    value, and LEAVE IT ALONE. Collapsing clear and leave-alone into a single
+    `None` makes a field unclearable.
+      breakdown  : sentinel `_UNSET` = leave alone; None = clear.
+      valueModel : "" = clear (stored as None); None = leave alone.
+                   The blank -> None conversion happens HERE, at the write
+                   boundary, and deliberately not in the request model: doing it
+                   during validation destroyed the distinction before any layer
+                   could act on it, so clearing a Value/Model silently did
+                   nothing and the old text came back on the next read. The
+                   STORED shape is unchanged either way -- an empty string is
+                   never persisted.
+      name       : cannot be cleared (it is required), so None = leave alone.
+      order      : has no empty state, so None = leave alone.
+      mappingConfirmed : already three-way safe, because False is not None.
+
 CASCADE
     delete_by_document() lets the SERVICE purge all rows when a document is
     deleted. This repo still owns exactly one collection; the service (which
@@ -127,13 +144,17 @@ class ReliabilityComponentRepo:
         """Insert a component row. request/breakdown are stored verbatim.
         A draft passes breakdown=None, status='draft'; a computed row passes the
         engine result and status='computed'. value_model is optional envelope
-        metadata (stored camelCase as valueModel)."""
+        metadata (stored camelCase as valueModel).
+
+        A blank value_model is normalised to None: there is nothing to clear on a
+        create, so "" and absent mean the same thing, and an empty string must
+        never reach storage."""
         now = datetime.now(timezone.utc)
         to_insert = {
             "documentId": document_id,
             "projectId": project_id,
             "name": name,
-            "valueModel": value_model,
+            "valueModel": (value_model or None),
             "mappingConfirmed": bool(mapping_confirmed),
             "order": order,
             "status": status,
@@ -185,9 +206,17 @@ class ReliabilityComponentRepo:
         they stay consistent. When a draft's partial input is edited, the
         service passes request + breakdown=None + status='draft'. Pass breakdown
         explicitly (including None) to change it; omit it to leave it untouched.
-        value_model, like name/order, is set only when provided (not None).
         Bumps updatedAt. Returns the updated API dict, or None if id is
-        malformed / missing."""
+        malformed / missing.
+
+        value_model is THREE-WAY (see the module docstring):
+            "some text" -> set it
+            ""          -> CLEAR it (written as None)
+            None        -> leave whatever is stored alone
+        The empty-string case is what makes a Value/Model clearable at all. It
+        used to be normalised to None during request validation, so "the user
+        emptied the field" and "the caller is not touching this field" arrived
+        here identical and the clear was silently dropped."""
         oid = self._oid(component_id)
         if oid is None:
             return None
@@ -195,8 +224,10 @@ class ReliabilityComponentRepo:
         set_fields: dict[str, Any] = {"updatedAt": datetime.now(timezone.utc)}
         if name is not None:
             set_fields["name"] = name
+        # None = leave untouched. "" = clear, stored as None so an empty string is
+        # never persisted (readers only ever see a value or null).
         if value_model is not None:
-            set_fields["valueModel"] = value_model
+            set_fields["valueModel"] = value_model or None
         # None = leave untouched; False is a REAL value here (un-confirming a
         # mapping after an override), so this cannot use a truthiness test.
         if mapping_confirmed is not None:

@@ -156,8 +156,18 @@ async def parse_netlist(
     svc: Annotated[ReliabilityComponentService, Depends(get_reliability_component_service)],
 ) -> dict:
     """Parse an uploaded SPICE/.net file and AUTO-CREATE a draft component for
-    every physical component found (name + value/model + a resolved-family hint
-    in draft_request, so Phase 1 shows the family before a class is chosen).
+    every physical component found (name + value/model + resolved type hints in
+    draft_request, so Phase 1 shows the component type before the full triple is
+    chosen).
+
+    TWO HINTS, ALWAYS BOTH. Phase 1's cascade is in the vocabulary of the
+    document's BASE norm, and the two vocabularies differ: base = Custom selects
+    an IEC 61709 family, base = IEC 62380 selects a 62380 class. The parser
+    resolves both axes, and both are stored regardless of this document's norms
+    -- a document's norms are fixed at creation, so the unused hint is inert
+    rather than stale, and neither this route nor the parser has to read document
+    configuration to decide what to persist. Only the CLASS level is hinted:
+    62380's technology/subtype split on ratings a netlist does not state.
 
     Independent sources (V/I) and unresolved elements are created too, with no
     family, so the user can classify or delete them. Behavioural/coupling
@@ -195,10 +205,17 @@ async def parse_netlist(
     created: list = []
     errors: list = []
     for comp in parsed["components"]:
-        family = comp.get("family")
         draft_request: dict = {}
+        # IEC 61709 family hint -- read by Phase 1 when base = Custom.
+        family = comp.get("family")
         if family:
             draft_request["parsed_family"] = family
+        # IEC 62380 class hint -- read by Phase 1 when base is a data-book norm.
+        # Independent of the family above: the parser validates each axis against
+        # its own taxonomy, so a row may carry one hint, both, or neither.
+        base_class = comp.get("base_class")
+        if base_class:
+            draft_request["parsed_base_class"] = base_class
         # Mark independent sources (V/I) so Phase 1/2 render the manual
         # lambda_op = lambda_ref * k path instead of the taxonomy form.
         spice_type = comp.get("spice_type")

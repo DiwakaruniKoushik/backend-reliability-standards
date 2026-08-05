@@ -31,6 +31,15 @@ TAGGED ONE-OF-TWO
                {"method": "custom", ref_ambient(=40 default), p_ref, r_th_amb}
     Pydantic discriminated unions make an invalid combination a validation
     error at the boundary; the engine never sees an ambiguous request.
+
+EVERY FIELD THE STORED ROW NEEDS MUST BE DECLARED HERE
+    The component service persists request.model_dump(mode="json"). This model
+    sets no model_config, so `extra` is Pydantic's default "ignore" -- an
+    UNDECLARED key is discarded at validation, so model_dump() cannot emit it and
+    the stored request loses it the moment the row is computed. Anything the UI
+    keeps in the request across the draft -> computed transition therefore has to
+    be a real field (see `source_kind`), or it must live on the component
+    ENVELOPE instead (see `mapping_confirmed` in models/reliability_component.py).
 """
 
 from __future__ import annotations
@@ -316,7 +325,8 @@ class ManualSourceInput(BaseModel):
     Valid under ANY operating_norm (a per-component override, not a document
     mode) and mutually exclusive with `custom_operating`. The request also
     carries a `source_kind` marker ("voltage" / "current") so the UI and the
-    stored row stay recognizable as a manual source.
+    stored row stay recognizable as a manual source -- see the top-level
+    `source_kind` field on FailureRateRequest.
     """
     k: float = Field(
         ..., ge=0.0,
@@ -330,6 +340,9 @@ class ManualSourceInput(BaseModel):
 # what the stress model needs):
 #   A.3 / A.5 -> package: window vs fibre
 #   A.6       -> ceramic dielectric class; aluminium-electrolytic 350 V boundary
+#   A.2       -> diode semiconductor material: si vs gaas (microwave diodes,
+#                whose taxonomy leaves do not record material; Gunn is pinned to
+#                GaAs and needs no input)
 # All optional HERE. The modes stage raises MissingRequiredInput only if the
 # RESOLVED component actually needs one -- the same post-resolution requirement
 # pattern as pi_U's voltage inputs (which input is required depends on the row,
@@ -360,6 +373,15 @@ class FailureModeInput(BaseModel):
         None, gt=0.0,
         description="nominal voltage (V) for NON-SOLID aluminium electrolytic "
                     "capacitors; Annex A.6 splits at 350 V.",
+    )
+    material: Optional[Literal["si", "gaas"]] = Field(
+        None,
+        description="semiconductor material for microwave diodes (Annex A.2): "
+                    "'si' (silicon, 80/20 short/open) or 'gaas' (95/5). The "
+                    "taxonomy does not record material for these leaves, so it "
+                    "is a mode-only input, never defaulted -- the two columns "
+                    "differ substantially. Not needed for Gunn diodes, which are "
+                    "inherently GaAs and pinned server-side.",
     )
 
 
@@ -444,6 +466,27 @@ class FailureRateRequest(BaseModel):
     # under ANY operating_norm; mutually exclusive with custom_operating.
     manual_source: Optional[ManualSourceInput] = None
 
+    # The source MARKER, declared so it SURVIVES a compute.
+    #
+    # Not engine input -- `manual_source` above is what selects the manual path --
+    # but the UI needs it before Phase 2 exists (Phase 1 marks the row; k is
+    # entered later), and it must still be there afterwards or a computed source
+    # stops looking like one: Phase 1 renders it as an ordinary component with no
+    # type, and Phase 2 offers it the full derating form instead of k.
+    #
+    # It MUST be DECLARED, not merely present in the request dict the client sends.
+    # This model sets no model_config, so `extra` is Pydantic's default "ignore":
+    # an undeclared key is discarded at VALIDATION, so model_dump() cannot emit it
+    # and the service persists a request without it. ManualSourceInput's docstring
+    # has always described this marker as part of the request -- this field is what
+    # makes that true. Neither validator below inspects it.
+    source_kind: Optional[Literal["voltage", "current"]] = Field(
+        None,
+        description="marks the row as an independent V/I source, so the UI keeps "
+                    "the manual lambda_ref * k path after the row is computed. Not "
+                    "used by the engine.",
+    )
+
     # MODES axis (Annex A). `environment` (Table 1) is a property of the MISSION,
     # not of the part, so it is chosen once per DOCUMENT and stamped onto the
     # request by the service -- never picked per component. Optional here because
@@ -498,6 +541,13 @@ class FailureRateRequest(BaseModel):
                      `theta_op` are ignored if present.
         Other operating norms are valid enum values but unwired -- the service
         raises UnsupportedNorm, so no shape check here.
+
+        NOTE that Custom PERMITTING `component` is relied upon: under
+        base = IEC62380 with operating = Custom the mapping step stores a
+        confirmed 61709 triple, and the acceleration step carries it back so that
+        recomputing does not erase it. Tightening this branch to reject
+        `component` would break that, and would gain nothing -- the operating
+        stage simply does not read it.
         """
         op = self.operating_norm.value if isinstance(self.operating_norm, Enum) else str(self.operating_norm)
 
@@ -649,9 +699,9 @@ class TaxonomySubtype(BaseModel):
         None,
         description="the MODE-ONLY input this subtype requires before a split "
                     "can be computed: 'package_type' | 'ceramic_class' | "
-                    "'nominal_voltage_v'. None = nothing extra needed. The "
-                    "environment is excluded: it comes from the document, not "
-                    "the component.",
+                    "'nominal_voltage_v' | 'material'. None = nothing extra "
+                    "needed. The environment is excluded: it comes from the "
+                    "document, not the component.",
     )
 
 class TaxonomyClass(BaseModel):

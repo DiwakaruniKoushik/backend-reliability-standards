@@ -21,7 +21,7 @@ theta_op column headers (both tables); the "<=25" column is keyed at 25.
 
 import pytest
 
-from app.engine.ic import IC_CONSTANTS
+from app.engine.families.ic import IC_CONSTANTS
 from app.engine.stress_factors import pi_t
 
 COLS = [25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95,

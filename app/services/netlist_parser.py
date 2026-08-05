@@ -8,29 +8,58 @@ design -- deterministic where we can be, LLM only where knowledge is
 irreducible:
 
   * spicelib does the DETERMINISTIC extraction (refdes, value/model string).
-  * A fixed first-char -> family map covers the unambiguous families
-    (R/C/L -> passives; Q/M/J/Z -> discrete_semi). No LLM, no misclassification
-    surface -- an 'R' can never be mis-typed.
+  * A fixed first-char map covers the unambiguous element types. No LLM, no
+    misclassification surface -- an 'R' can never be mis-typed.
   * Claude classifies ONLY the model-name-dependent element types (X
     subcircuits, D diodes), where a regex genuinely can't know the answer
-    (OP2177 -> ic; 1N4148 -> discrete_semi; an LED model -> optoelectronic).
+    (OP2177 -> ic; 1N4148 -> diode; an LED model -> optoelectronic).
     Batched into a single call.
   * Independent sources (V/I) can be a real supply/battery, so they are
-    surfaced as reviewable draft rows (family=None, needs_review) -- the user
+    surfaced as reviewable draft rows (unclassified, needs_review) -- the user
     keeps-and-classifies or deletes. Never silently dropped.
   * Dependent/behavioral sources (E/F/G/H/B) and coupling statements (K) are
     pure simulation constructs -> reported in `skipped` (still visible), not
     emitted as components.
   * Anything else (behavioral switches S/W, transmission lines T/O/U, unknown
-    prefixes) -> family=None, needs_review -> the user picks. We never fabricate
-    a family the netlist doesn't justify.
+    prefixes) -> unclassified, needs_review -> the user picks. We never
+    fabricate a type the netlist doesn't justify.
 
-Output per component is exactly {name, family, value_model} plus review
-metadata; the user completes class/technology/subtype + operating inputs in
+TWO TAXONOMY AXES, BOTH HINTED
+    A document's Phase 1 cascade is in the vocabulary of its BASE norm, and the
+    two vocabularies are different:
+
+      * base = Custom / operating = IEC61709 -> the user picks an IEC 61709
+        FAMILY (ic / discrete_semi / resistor / ...), then class/tech/subtype.
+      * base = IEC 62380                     -> the user picks a 62380 CLASS
+        (capacitor / transistor / protection_device / ...), then its own
+        technology/subtype; the 61709 leaf is proposed later by the mapping step
+        and is not chosen in Phase 1 at all.
+
+    This parser therefore emits BOTH hints for every component: `family` (61709)
+    and `base_class` (62380). It deliberately does NOT look at the document's
+    configured norms -- staying stateless about document config means the same
+    parse result is correct for any document, and the frontend simply reads
+    whichever axis its cascade is currently showing. Emitting only the 61709
+    family, as this service originally did, left a 62380 document with a hint in
+    a vocabulary its UI never displays.
+
+    CLASS ONLY, NOT THE FULL TRIPLE. 62380's second level splits on ratings a
+    netlist does not state -- low_power vs power for diodes and transistors,
+    film type for resistors -- so only the class is hinted. Technology and
+    subtype stay manual, exactly as `family` never implied class/tech/subtype on
+    the 61709 side.
+
+    The 62380 map is the MORE precise of the two: 62380 has distinct `diode`,
+    `transistor` and `thyristor` classes, so Q/M/J/Z resolve deterministically,
+    where the 61709 axis can only lump them into `discrete_semi`.
+
+Output per component is {name, family, base_class, value_model} plus review
+metadata; the user completes the remaining levels + operating inputs in
 Phase 1/2 exactly as with a manual add.
 
-VALID_FAMILIES is derived from the live taxonomy (single source of truth) so it
-can never drift from app/engine/taxonomy.py.
+VALID_FAMILIES and VALID_BASE_CLASSES are derived from the live taxonomies
+(single source of truth) so they can never drift from app/engine/taxonomy.py or
+app/engine/stages/base/iec62380.py.
 
 Ported/trimmed from the FMEDA backend's netlist_parser.py (same spicelib
 version, 1.4.7). Dropped as inapplicable here: node-dependency graph, MIL-HDBK
@@ -47,6 +76,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import spicelib as sl
 
+from app.engine.stages.base import iec62380
 from app.engine.taxonomy import _TAXONOMY
 from app.services.llm_client import (
     LLMNotConfiguredError,
@@ -57,10 +87,16 @@ logger = logging.getLogger(__name__)
 
 
 # ============================================================================
-# FAMILY SET (single source of truth = live taxonomy)
+# TAXONOMY SETS (single source of truth = the live taxonomies)
 # ============================================================================
 
+# IEC 61709 families -- the axis a Custom-base document selects on.
 VALID_FAMILIES = frozenset(row["family"] for row in _TAXONOMY.values())
+
+# IEC 62380 top-level classes -- the axis a data-book-base document selects on.
+# Derived from the 62380 mapping table's own keys, so a section added there (as
+# section 18/19 were) shows up here with no edit.
+VALID_BASE_CLASSES = frozenset(key[0] for key in iec62380.all_keys())
 
 
 # ============================================================================
@@ -93,7 +129,7 @@ SPICE_ELEMENT_TYPES = {
     "X": "subcircuit",
 }
 
-# Unambiguous first char -> taxonomy family. No LLM; cannot be wrong.
+# Unambiguous first char -> IEC 61709 family. No LLM; cannot be wrong.
 DETERMINISTIC_FAMILY = {
     "R": "resistor",
     "C": "capacitor",
@@ -104,7 +140,25 @@ DETERMINISTIC_FAMILY = {
     "Z": "discrete_semi",
 }
 
-# Model-name-dependent -> classified by Claude (batched into one call).
+# Unambiguous first char -> IEC 62380 class. Same prefixes as the 61709 map, but
+# FINER: 62380 gives transistors their own class, so the four transistor
+# prefixes resolve to `transistor` rather than collapsing into `discrete_semi`.
+#
+# D is deliberately ABSENT from both maps and left to the LLM: a SPICE 'D' is a
+# rectifier/zener/Schottky (-> 62380 `diode`) or an LED/photodiode (-> 62380
+# `optoelectronic`), and only the model name distinguishes them.
+DETERMINISTIC_BASE_CLASS = {
+    "R": "resistor",
+    "C": "capacitor",
+    "L": "inductor",
+    "Q": "transistor",
+    "J": "transistor",
+    "M": "transistor",
+    "Z": "transistor",
+}
+
+# Model-name-dependent -> classified by Claude (batched into one call, which
+# answers BOTH axes for every pending component).
 LLM_PREFIXES = frozenset({"D", "X"})
 
 # Independent sources -> not a standard failure-rate component, BUT a V/I can be
@@ -117,40 +171,81 @@ SOURCE_PREFIXES = frozenset({"V", "I"})
 # `skipped` (still visible), not emitted as components.
 EXCLUDED_PREFIXES = frozenset({"E", "F", "G", "H", "B", "K"})
 
-# Fail-loud at import: the deterministic map must reference only real families.
-# If a family string is renamed in taxonomy.py this crashes on import with a
-# clear message rather than silently mis-mapping every resistor.
-_bad = set(DETERMINISTIC_FAMILY.values()) - VALID_FAMILIES
-assert not _bad, (
+# Fail-loud at import: both deterministic maps must reference only real taxonomy
+# markers. If a family string is renamed in taxonomy.py, or a class in
+# iec62380.py, this crashes on import with a clear message rather than silently
+# mis-mapping every resistor.
+_bad_families = set(DETERMINISTIC_FAMILY.values()) - VALID_FAMILIES
+assert not _bad_families, (
     "netlist_parser DETERMINISTIC_FAMILY references families absent from "
-    f"taxonomy: {sorted(_bad)}. Did the family strings change in taxonomy.py?"
+    f"taxonomy: {sorted(_bad_families)}. Did the family strings change in "
+    "taxonomy.py?"
+)
+_bad_classes = set(DETERMINISTIC_BASE_CLASS.values()) - VALID_BASE_CLASSES
+assert not _bad_classes, (
+    "netlist_parser DETERMINISTIC_BASE_CLASS references classes absent from "
+    f"the IEC 62380 table: {sorted(_bad_classes)}. Did the class strings change "
+    "in stages/base/iec62380.py?"
+)
+# The two maps must cover the same prefixes: a component that resolves
+# deterministically on one axis but not the other would be half-classified, and
+# needs_review would depend on which document it landed in.
+assert set(DETERMINISTIC_FAMILY) == set(DETERMINISTIC_BASE_CLASS), (
+    "netlist_parser deterministic maps cover different SPICE prefixes: "
+    f"{sorted(set(DETERMINISTIC_FAMILY) ^ set(DETERMINISTIC_BASE_CLASS))}"
 )
 
 
 def _build_classify_system() -> str:
-    """System prompt for subcircuit/diode classification.
+    """System prompt for subcircuit/diode classification, BOTH axes.
 
-    The allowed set is injected from VALID_FAMILIES so prompt and validation
-    share one source of truth.
+    Both allowed sets are injected from the live taxonomies so prompt and
+    validation share one source of truth. One call returns one object per
+    component carrying both answers -- the axes are independent judgements about
+    the same part, so splitting them into two calls would only double the cost
+    and let them disagree.
     """
     families = ", ".join(sorted(VALID_FAMILIES))
+    base_classes = ", ".join(sorted(VALID_BASE_CLASSES))
     return (
-        "You are an expert electronics reliability engineer. You classify "
-        "components into IEC 61709 reliability families. For each component "
-        "(reference designator, SPICE element type, model name), return the "
-        "single best-matching family, chosen ONLY from this exact set:\n"
+        "You are an expert electronics reliability engineer. For each component "
+        "(reference designator, SPICE element type, model name) you classify it "
+        "on TWO INDEPENDENT axes.\n\n"
+        "AXIS 1 -- 'family': the IEC 61709 reliability family. Choose ONLY "
+        "from this exact set:\n"
         f"{families}\n\n"
-        "Guidance:\n"
+        "AXIS 2 -- 'base_class': the IEC TR 62380 component class. Choose ONLY "
+        "from this exact set:\n"
+        f"{base_classes}\n\n"
+        "Guidance for 'family' (IEC 61709):\n"
         "- Operational amplifiers, logic, microcontrollers, memory, ADC/DAC, "
         "voltage regulators, and any other integrated circuit -> 'ic'.\n"
         "- Rectifier / switching / Zener / Schottky diodes and transistors -> "
         "'discrete_semi'.\n"
         "- LEDs, IREDs, photodiodes, phototransistors, optocouplers -> "
+        "'optoelectronic'.\n\n"
+        "Guidance for 'base_class' (IEC 62380 -- note it is FINER than the "
+        "61709 family, so do not simply mirror axis 1):\n"
+        "- Any integrated circuit -> 'ic'.\n"
+        "- Rectifier / switching / Zener / Schottky / suppressor diodes -> "
+        "'diode'.\n"
+        "- Bipolar, MOS and FET transistors -> 'transistor'.\n"
+        "- Thyristors and triacs -> 'thyristor'.\n"
+        "- LEDs, IREDs, photodiodes, laser modules, optical parts -> "
         "'optoelectronic'.\n"
-        "- If you cannot confidently determine the family from the model "
-        'name, return "unknown". Do NOT guess.\n\n'
+        "- Optocouplers -> 'optocoupler' (its own class, NOT 'optoelectronic').\n"
+        "- Batteries, fans, thermo-electric coolers, disk drives and DC-DC "
+        "converters -> 'energy_device'.\n"
+        "- Fuses, varistors, PTC thermistors and surge arrestors -> "
+        "'protection_device'.\n"
+        "- LCD / CRT display modules -> 'display'.\n\n"
+        "If you cannot confidently determine a value from the model name, "
+        'return "unknown" for THAT axis. Do NOT guess. The two axes are judged '
+        "separately: it is fine to answer one and return \"unknown\" for the "
+        "other.\n\n"
         "Return ONLY a JSON array (no prose, no markdown) of objects:\n"
-        '[{"name": "<refdes>", "family": "<family-or-unknown>"}]'
+        '[{"name": "<refdes>", "family": "<family-or-unknown>", '
+        '"base_class": "<class-or-unknown>"}]'
     )
 
 
@@ -170,13 +265,19 @@ class NetlistParseError(Exception):
 
 @dataclass
 class ParsedComponent:
-    """One physical component resolved from the netlist."""
+    """One physical component resolved from the netlist.
+
+    Carries a hint on BOTH taxonomy axes; either may be None when it could not
+    be resolved, independently of the other.
+    """
 
     name: str
-    family: Optional[str]        # one of VALID_FAMILIES, or None if unresolved
+    family: Optional[str]        # IEC 61709 family, or None if unresolved
+    base_class: Optional[str]    # IEC 62380 class, or None if unresolved
     value_model: Optional[str]   # raw value text ("10K") or model name ("OP2177")
     spice_type: str              # display label (e.g. "resistor", "subcircuit")
     family_source: str           # "deterministic" | "llm" | "unresolved"
+    base_class_source: str       # "deterministic" | "llm" | "unresolved"
     needs_review: bool
     review_reason: Optional[str] = None
 
@@ -195,9 +296,11 @@ class NetlistParseResult:
                 {
                     "name": c.name,
                     "family": c.family,
+                    "base_class": c.base_class,
                     "value_model": c.value_model,
                     "spice_type": c.spice_type,
                     "family_source": c.family_source,
+                    "base_class_source": c.base_class_source,
                     "needs_review": c.needs_review,
                     "review_reason": c.review_reason,
                 }
@@ -254,33 +357,43 @@ class NetlistParser:
                 continue
 
             if first_char in SOURCE_PREFIXES:
-                # Keep as a reviewable draft: family unset, user decides whether
-                # to classify (e.g. a real battery/supply) or delete the row.
+                # Keep as a reviewable draft: unclassified on both axes, user
+                # decides whether to classify or delete the row. Note IEC 62380
+                # DOES have a home for a real supply -- energy_device/battery or
+                # energy_device/converter -- so the reason names it rather than
+                # implying the row is useless.
                 components.append(
                     ParsedComponent(
                         name=name,
                         family=None,
+                        base_class=None,
                         value_model=value_model,
                         spice_type=spice_type,
                         family_source="unresolved",
+                        base_class_source="unresolved",
                         needs_review=True,
                         review_reason=(
-                            "independent source -- not a standard IEC 61709 "
-                            "failure-rate component; delete it, or keep and set "
-                            "a family if modeling a real supply/battery"
+                            "independent source -- not a standard failure-rate "
+                            "component; delete it, or keep and classify it if it "
+                            "models a real supply or battery (under IEC 62380 "
+                            "that is energy_device / battery or converter)"
                         ),
                     )
                 )
                 continue
 
             if first_char in DETERMINISTIC_FAMILY:
+                # Both maps cover the same prefixes (asserted at import), so
+                # reaching here means BOTH axes resolve without an LLM call.
                 components.append(
                     ParsedComponent(
                         name=name,
                         family=DETERMINISTIC_FAMILY[first_char],
+                        base_class=DETERMINISTIC_BASE_CLASS[first_char],
                         value_model=value_model,
                         spice_type=spice_type,
                         family_source="deterministic",
+                        base_class_source="deterministic",
                         needs_review=False,
                     )
                 )
@@ -290,9 +403,11 @@ class NetlistParser:
                 comp = ParsedComponent(
                     name=name,
                     family=None,
+                    base_class=None,
                     value_model=value_model,
                     spice_type=spice_type,
                     family_source="unresolved",
+                    base_class_source="unresolved",
                     needs_review=True,
                     review_reason="pending classification",
                 )
@@ -302,18 +417,20 @@ class NetlistParser:
                 continue
 
             # Behavioral switches (S/W), transmission lines (T/O/U), unknown:
-            # never auto-classify -> flag for manual family selection.
+            # never auto-classify -> flag for manual selection on both axes.
             components.append(
                 ParsedComponent(
                     name=name,
                     family=None,
+                    base_class=None,
                     value_model=value_model,
                     spice_type=spice_type,
                     family_source="unresolved",
+                    base_class_source="unresolved",
                     needs_review=True,
                     review_reason=(
                         f"unrecognized or unsupported SPICE element "
-                        f"'{first_char}' -- set family manually"
+                        f"'{first_char}' -- set the component type manually"
                     ),
                 )
             )
@@ -348,7 +465,7 @@ class NetlistParser:
             for c in pending
         ]
         prompt = (
-            "Classify each of these components into an IEC 61709 family:\n"
+            "Classify each of these components on both axes:\n"
             + json.dumps(payload, indent=2)
         )
 
@@ -359,12 +476,13 @@ class NetlistParser:
                 max_tokens=4096,
             )
         except LLMNotConfiguredError:
-            # Degrade-and-flag: deterministic components still classify; only
-            # subcircuits/diodes fall back to manual. Never a silent drop.
+            # Degrade-and-flag: deterministic components still classify on both
+            # axes; only subcircuits/diodes fall back to manual. Never a silent
+            # drop.
             for c in pending:
                 c.review_reason = (
                     "LLM classification unavailable (ANTHROPIC_API_KEY not "
-                    "set) -- set family manually"
+                    "set) -- set the component type manually"
                 )
             warnings.append(
                 "Subcircuit/diode classification skipped: ANTHROPIC_API_KEY "
@@ -375,50 +493,98 @@ class NetlistParser:
             logger.error("Netlist LLM classification failed: %s", e)
             for c in pending:
                 c.review_reason = (
-                    "LLM classification failed -- set family manually"
+                    "LLM classification failed -- set the component type "
+                    "manually"
                 )
             warnings.append(f"Subcircuit/diode classification failed: {e}")
             return
 
-        family_map = self._coerce_family_map(result)
+        classified = self._coerce_classification(result)
 
         for c in pending:
-            fam = family_map.get(c.name)
+            fam, base = classified.get(c.name, (None, None))
+
+            # The two axes are validated INDEPENDENTLY: a model the LLM can place
+            # on one axis but not the other yields a half-hinted row, which is
+            # strictly better than discarding the answer it did give. Only a
+            # value present in the live taxonomy is ever accepted, so a
+            # hallucinated marker can never reach the document.
             if fam in VALID_FAMILIES:
                 c.family = fam
                 c.family_source = "llm"
+            else:
+                c.family = None
+                c.family_source = "unresolved"
+
+            if base in VALID_BASE_CLASSES:
+                c.base_class = base
+                c.base_class_source = "llm"
+            else:
+                c.base_class = None
+                c.base_class_source = "unresolved"
+
+            if c.family is not None and c.base_class is not None:
                 c.needs_review = False
                 c.review_reason = None
             else:
-                # "unknown", missing, or a hallucinated family -> flag, never
-                # accept a family that isn't a real taxonomy marker.
-                c.family = None
-                c.family_source = "unresolved"
                 c.needs_review = True
-                c.review_reason = (
-                    f"model '{models.get(c.name) or '?'}' could not be "
-                    "confidently classified -- set family manually"
-                )
+                model = models.get(c.name) or "?"
+                if c.family is None and c.base_class is None:
+                    c.review_reason = (
+                        f"model '{model}' could not be confidently classified "
+                        "-- set the component type manually"
+                    )
+                elif c.base_class is None:
+                    c.review_reason = (
+                        f"model '{model}' was classified for IEC 61709 but not "
+                        "for IEC 62380 -- set the component type manually if "
+                        "this document uses a data-book base norm"
+                    )
+                else:
+                    c.review_reason = (
+                        f"model '{model}' was classified for IEC 62380 but not "
+                        "for IEC 61709 -- set the family manually if this "
+                        "document uses base = Custom"
+                    )
 
     @staticmethod
-    def _coerce_family_map(result: Any) -> Dict[str, str]:
-        """Accept either a [{name, family}] list or a {name: family} dict.
+    def _coerce_classification(
+        result: Any,
+    ) -> Dict[str, Tuple[Optional[str], Optional[str]]]:
+        """Normalize the model's output to {name: (family, base_class)}.
 
-        Normalizes families to lowercase (VALID_FAMILIES are all lowercase).
+        Accepts the documented [{name, family, base_class}] list and, for
+        robustness, a {name: family} dict or a [{name, family}] list from a model
+        that answered only the first axis -- in which case base_class is None and
+        the caller flags the row rather than failing the whole import.
+
+        Values are lowercased (both taxonomies are all-lowercase).
         """
-        mapping: Dict[str, str] = {}
+
+        def norm(v: Any) -> Optional[str]:
+            return v.strip().lower() if isinstance(v, str) else None
+
+        out: Dict[str, Tuple[Optional[str], Optional[str]]] = {}
+
         if isinstance(result, dict):
             for k, v in result.items():
-                if isinstance(k, str) and isinstance(v, str):
-                    mapping[k] = v.strip().lower()
+                if not isinstance(k, str):
+                    continue
+                if isinstance(v, dict):
+                    out[k] = (norm(v.get("family")), norm(v.get("base_class")))
+                else:
+                    out[k] = (norm(v), None)
         elif isinstance(result, list):
             for item in result:
-                if isinstance(item, dict):
-                    n = item.get("name")
-                    f = item.get("family")
-                    if isinstance(n, str) and isinstance(f, str):
-                        mapping[n] = f.strip().lower()
-        return mapping
+                if not isinstance(item, dict):
+                    continue
+                name = item.get("name")
+                if isinstance(name, str):
+                    out[name] = (
+                        norm(item.get("family")),
+                        norm(item.get("base_class")),
+                    )
+        return out
 
     # ------------------------------------------------------------------ #
     # spicelib extraction
@@ -591,7 +757,8 @@ class NetlistParser:
         review_n = sum(1 for c in components if c.needs_review)
         if review_n:
             warnings.append(
-                f"{review_n} component(s) need a family set manually before use."
+                f"{review_n} component(s) need a component type set manually "
+                "before use."
             )
         if skipped:
             warnings.append(

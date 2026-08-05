@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.engine import relay
+from app.engine.families import relay
 from app.engine.exceptions import MissingRequiredInput
 from app.engine.registry import get_plugin
 from app.engine.stress_factors import pi_s, pi_t, relay_stress_region

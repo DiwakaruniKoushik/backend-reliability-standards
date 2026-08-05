@@ -32,7 +32,7 @@ import math
 import pytest
 from app.engine.types import OperatingInputs
 
-from app.engine import optoelectronic
+from app.engine.families import optoelectronic
 from app.engine.exceptions import MissingRequiredInput
 from app.engine.registry import get_plugin
 from app.engine.stress_factors import pi_t

@@ -39,7 +39,7 @@ import math
 import pytest
 from app.engine.types import OperatingInputs
 
-from app.engine import discrete_semi
+from app.engine.families import discrete_semi
 from app.engine.registry import get_plugin, known_families
 from app.engine.stress_factors import pi_t
 from app.engine.taxonomy import all_keys, lookup
