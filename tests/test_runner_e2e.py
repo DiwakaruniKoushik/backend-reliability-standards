@@ -20,6 +20,7 @@ WHY find_ltspice IS FORCED TO None
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 import socket
@@ -223,6 +224,64 @@ def test_without_a_paired_machine_the_campaign_is_refused_up_front(server):
                          "signals": [{"kind": "v", "a": "nled"}]})
     assert r.status_code == 503
     assert "runner" in r.text.lower()
+
+
+def test_a_published_installer_is_offered_and_downloads_byte_for_byte(server, mongo_url):
+    """The download has to be exact.
+
+    A truncated or re-encoded installer still 200s and still looks like a file;
+    the user only finds out when Windows refuses it. So the bytes are compared
+    against what was published, not just the status code.
+    """
+    import hashlib
+
+    import httpx
+
+    from app.repositories.runner_installer_repo import RunnerInstallerRepo
+
+    payload = b"MZ" + b"slikworks-installer-payload" * 5000     # ~135 KB
+    digest = hashlib.sha256(payload).hexdigest()
+
+    async def publish():
+        db = AsyncIOMotorClient(mongo_url)[TEST_DB]
+        return await RunnerInstallerRepo(db).publish(
+            filename="SlikworksRunner-Setup-9.9.9.exe", data=payload,
+            version="9.9.9", published_by="test")
+
+    asyncio.new_event_loop().run_until_complete(publish())
+    auth = {"Authorization": "Bearer user"}
+
+    info = httpx.get(f"{_api(server)}/runners/installer/info",
+                     headers=auth, timeout=20).json()
+    assert info["available"] is True
+    assert info["version"] == "9.9.9"
+    assert info["sizeBytes"] == len(payload)
+    assert info["source"] == "published"
+
+    got = httpx.get(f"{_api(server)}/runners/installer", headers=auth, timeout=60)
+    assert got.status_code == 200
+    assert hashlib.sha256(got.content).hexdigest() == digest
+    assert "SlikworksRunner-Setup-9.9.9.exe" in got.headers["content-disposition"]
+
+
+def test_the_installer_download_requires_a_session(server):
+    """It pairs to an account, so it is not an anonymous binary endpoint.
+
+    The fixture overrides auth for every other test, so that override is lifted
+    here -- otherwise this would pass against a route with no dependency at all,
+    which is exactly the mistake it exists to catch.
+    """
+    import httpx
+
+    from app.deps import verify_supabase_token
+    from app.main import app
+
+    override = app.dependency_overrides.pop(verify_supabase_token)
+    try:
+        got = httpx.get(f"{_api(server)}/runners/installer", timeout=20)
+    finally:
+        app.dependency_overrides[verify_supabase_token] = override
+    assert got.status_code == 401
 
 
 def test_a_machine_without_ltspice_does_not_count_as_available(server):

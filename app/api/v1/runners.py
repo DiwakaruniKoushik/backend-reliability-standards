@@ -31,10 +31,11 @@ from pathlib import Path
 from typing import Annotated, Any, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
 from app.deps import get_db, verify_supabase_token
+from app.repositories.runner_installer_repo import RunnerInstallerRepo
 from app.repositories.runner_repo import RunnerRepo
 
 logger = logging.getLogger(__name__)
@@ -107,43 +108,76 @@ def _installer_path() -> Optional[Path]:
     return next((p for p in candidates if p.is_file()), None)
 
 
+def _version_from_name(name: str) -> Optional[str]:
+    """SlikworksRunner-Setup-1.2.3.exe -> 1.2.3"""
+    stem = Path(name).stem
+    return stem.rsplit("-", 1)[-1] if "-" in stem else None
+
+
 @router.get("/runners/installer/info")
 async def installer_info(
     user: Annotated[dict, Depends(verify_supabase_token)],
+    db=Depends(get_db),
 ) -> dict[str, Any]:
     """Whether this deployment can hand out the runner, and which build.
 
     Reported separately from the download itself so the UI can show an honest
-    "not available on this server" instead of a button that 404s.
+    "not published on this server" instead of a button that 404s.
+
+    A PUBLISHED build wins over a local one: on a developer's machine both may
+    exist, and the published one is what everybody else is getting.
     """
+    published = await RunnerInstallerRepo(db).latest()
+    if published:
+        meta = published.get("metadata") or {}
+        return {"available": True,
+                "version": meta.get("version") or _version_from_name(published["filename"]),
+                "sizeBytes": published.get("length"),
+                "filename": published["filename"],
+                "source": "published"}
+
     path = _installer_path()
     if path is None:
         return {"available": False, "version": None, "sizeBytes": None,
-                "filename": None}
-    # SlikworksRunner-Setup-1.2.3.exe -> 1.2.3
-    version = path.stem.rsplit("-", 1)[-1] if "-" in path.stem else None
-    return {"available": True, "version": version,
-            "sizeBytes": path.stat().st_size, "filename": path.name}
+                "filename": None, "source": None}
+    return {"available": True, "version": _version_from_name(path.name),
+            "sizeBytes": path.stat().st_size, "filename": path.name,
+            "source": "local"}
 
 
 @router.get("/runners/installer")
 async def download_installer(
     user: Annotated[dict, Depends(verify_supabase_token)],
-) -> FileResponse:
+    db=Depends(get_db),
+):
     """Stream the Windows installer.
 
     Behind the user's JWT deliberately: this is an internal tool that pairs to
     an account, not a public download, and an unauthenticated binary endpoint is
     a needless thing to expose.
     """
+    repo = RunnerInstallerRepo(db)
+    published = await repo.latest()
+    if published:
+        return StreamingResponse(
+            repo.open_stream(published["_id"]),
+            media_type="application/vnd.microsoft.portable-executable",
+            headers={
+                "Content-Disposition": f'attachment; filename="{published["filename"]}"',
+                "Content-Length": str(published.get("length", "")),
+            },
+        )
+
     path = _installer_path()
     if path is None:
         raise HTTPException(
             404,
             "no runner installer is published on this server. Build one with "
-            "packaging/build_runner.ps1, or set RUNNER_INSTALLER_PATH.",
+            "packaging/build_runner.ps1 and publish it with "
+            "scripts/publish_runner_installer.py.",
         )
-    return FileResponse(path, media_type="application/vnd.microsoft.portable-executable",
+    return FileResponse(path,
+                        media_type="application/vnd.microsoft.portable-executable",
                         filename=path.name)
 
 
