@@ -1,0 +1,277 @@
+# app/engine/injection/netlist.py
+"""
+Netlist primitives: tokenize a SPICE deck into cards, and derive an inventory.
+
+WHY THIS EXISTS SEPARATELY FROM services/netlist_parser.py
+    That parser answers "what PARTS are in this circuit" -- refdes, family,
+    value/model -- which is all the BOM needs. Injection needs something the BOM
+    never did: TOPOLOGY. To short a diode you must know which two nets it sits
+    between; to open pin 2 of an IC you must know what pin 2 is connected to.
+
+    Rather than widen the BOM parser (and change a contract three UI phases
+    depend on), topology is derived HERE, on demand, from the stored netlist
+    text. `netlist_imports` keeps the original file, so this is always
+    re-derivable and can never drift out of sync with the circuit.
+
+SCOPE
+    Top-level cards only. Components declared inside a `.subckt` body are
+    deliberately invisible: a fault is injected on an instance, not on a
+    definition shared by every instance of it.
+
+PORTED FROM
+    FaultLab (faultlab/parser/cards.py, inventory.py, sanitize.py,
+    util/numfmt.py), which this repo's fault injection is derived from. Kept as
+    a faithful port rather than a rewrite so the behaviour matches the engine
+    those modules were verified against.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field
+
+# "K" (mutual inductance) is NOT topological: its tokens are inductor NAMES
+# (`K1 L1 L2 1`), not nets. It must contribute zero nodes or the coupled
+# inductor names leak into the node list as nets that do not exist.
+_NODE_COUNT = {
+    "R": 2, "C": 2, "L": 2, "D": 2, "V": 2, "I": 2,
+    "Q": 3, "J": 3, "M": 4, "K": 0, "X": None,
+}
+
+# Directives that describe a SIMULATION rather than a circuit. Stripped before
+# injection so the deck carries only topology; the analysis directive is added
+# back by whoever runs it, from the run's own settings.
+_STRIP_DIRECTIVES = {
+    ".tran", ".ac", ".dc", ".op", ".meas", ".measure", ".save", ".print",
+    ".plot", ".four", ".fourier", ".wrdata", ".probe", ".noise", ".tf",
+    ".sens", ".step", ".backanno",
+}
+_STRIP_BARE = {"run", "quit", "shell", "wrdata", "write", "plot", "print"}
+
+
+def node_count(ctype: str) -> int | None:
+    """Node count for an element letter; None means variable (subcircuits)."""
+    return _NODE_COUNT.get(ctype.upper(), 2)
+
+
+def fmt(x: float) -> str:
+    """Deterministic %.9g formatting; collapses -0.0 to '0'.
+
+    Raises on nan/inf rather than emitting a bare `nan` token, which would be a
+    syntactically valid but meaningless netlist value.
+    """
+    if math.isnan(x) or math.isinf(x):
+        raise ValueError(f"fmt: non-finite value {x!r}")
+    if x == 0:
+        x = 0.0
+    return "%.9g" % x
+
+
+def parse_value(token: str) -> float:
+    """Parse a SPICE value token ('2.2k', '100n', '1meg') to a float."""
+    m = re.match(r"^([-+0-9.eE]+)([a-zA-Zµ]*)$", token.strip())
+    if m is None:
+        raise ValueError(f"cannot parse SPICE value token {token!r}")
+    num = float(m.group(1))
+    suffix = m.group(2).lower()
+    scale = {
+        "": 1, "f": 1e-15, "p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6,
+        "m": 1e-3, "k": 1e3, "meg": 1e6, "g": 1e9, "t": 1e12,
+    }
+    return num * scale.get(suffix, 1.0)
+
+
+@dataclass
+class Card:
+    """One tokenized top-level element line."""
+
+    raw: str
+    designator: str
+    ctype: str
+    tokens: list[str]
+
+
+@dataclass
+class InventoryComponent:
+    """A component as the NETLIST describes it -- topology, not taxonomy.
+
+    Deliberately distinct from models.reliability_component.Component: that one
+    carries the failure-rate request and breakdown. This one carries nets. They
+    are joined on designator == component.name.
+    """
+
+    designator: str
+    ctype: str
+    nodes: list[str]
+    value: str | None = None
+    model: str | None = None
+
+
+@dataclass
+class Inventory:
+    components: list[InventoryComponent] = field(default_factory=list)
+    nodes: list[str] = field(default_factory=list)
+
+    def by_designator(self, designator: str) -> InventoryComponent | None:
+        """Case-insensitive lookup: SPICE is case-insensitive but a BOM row's
+        `name` is free text, so `r1` must still find `R1`."""
+        low = designator.lower()
+        return next((c for c in self.components if c.designator.lower() == low), None)
+
+
+def strip_simulation_directives(text: str) -> tuple[str, list[str]]:
+    """Remove `.control` blocks and simulation directives, keeping topology.
+
+    Returns (netlist, removed) so the caller can report what it dropped rather
+    than silently changing the user's deck.
+
+    Only TOP-LEVEL directives are scanned. Content behind `.include`/`.lib` is
+    not followed here.
+    """
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    out: list[str] = []
+    removed: list[str] = []
+    control_depth = 0
+
+    for raw in lines:
+        line = raw.rstrip()
+        low = line.strip().lower()
+        first = low.split()[0] if low else ""
+        if first == ".control":
+            control_depth += 1
+            removed.append(f".control block: {line.strip()}")
+            continue
+        if first == ".endc":
+            control_depth = max(0, control_depth - 1)
+            continue
+        if control_depth > 0:
+            continue
+        if first in _STRIP_DIRECTIVES:
+            removed.append(f"simulation directive: {line.strip()}")
+            continue
+        if first in _STRIP_BARE:
+            removed.append(f"control command: {line.strip()}")
+            continue
+        out.append(line)
+
+    if control_depth > 0:
+        removed.append("unterminated .control block (missing .endc)")
+    return "\n".join(out).strip("\n") + "\n", removed
+
+
+def parse_cards(netlist: str) -> list[Card]:
+    """Tokenize top-level element lines.
+
+    Skips blanks, `*` comments, `.`-directives, and everything between
+    `.subckt` and `.ends` (depth-counted, so nested definitions are handled).
+    `+` continuation lines append their tokens to the previous card.
+    """
+    cards: list[Card] = []
+    depth = 0
+    continuable = False
+
+    for raw in netlist.split("\n"):
+        s = raw.strip()
+        if not s or s.startswith("*"):
+            continuable = False
+            continue
+        low = s.lower()
+        if low.startswith(".subckt"):
+            depth += 1
+            continuable = False
+            continue
+        if low.startswith(".ends"):
+            depth = max(0, depth - 1)
+            continuable = False
+            continue
+        if s.startswith(".") or depth > 0:
+            continuable = False
+            continue
+        if s.startswith("+"):
+            if continuable and cards:
+                cards[-1].tokens.extend(s[1:].split())
+                cards[-1].raw += "\n" + raw
+            continue
+        toks = s.split()
+        cards.append(
+            Card(raw=raw, designator=toks[0], ctype=toks[0][0].upper(), tokens=toks)
+        )
+        continuable = True
+    return cards
+
+
+def subckt_name(card: Card) -> str | None:
+    """Subcircuit name of an X instance: its last non-parameter token."""
+    if card.ctype != "X":
+        return None
+    for t in reversed(card.tokens[1:]):
+        if "=" not in t:
+            return t
+    return None
+
+
+def nodes_of(card: Card) -> list[str]:
+    """The nets this card connects to, in pin order."""
+    n = node_count(card.ctype)
+    if n is None:
+        # X: everything between the designator and the subckt name, stopping at
+        # the first `key=value` (parameters always follow the subckt name).
+        name = subckt_name(card)
+        body = card.tokens[1:]
+        if name is not None and name in body:
+            body = body[: body.index(name)]
+        pins: list[str] = []
+        for t in body:
+            if "=" in t:
+                break
+            pins.append(t)
+        return pins
+    return card.tokens[1: 1 + n]
+
+
+def subckt_pin_names(netlist: str, subname: str) -> list[str]:
+    """Pin NAMES from a `.subckt` definition, in declaration order.
+
+    This is what makes semantic injection on a subcircuit possible at all: the
+    taxonomy knows a part is a thyristor but not which pin is the anode, while
+    the `.subckt` line names its pins. Available because the netlist is stored.
+    """
+    for raw in netlist.split("\n"):
+        s = raw.strip()
+        if not s.lower().startswith(".subckt"):
+            continue
+        toks = s.split()
+        if len(toks) >= 2 and toks[1].lower() == subname.lower():
+            return [t for t in toks[2:] if "=" not in t]
+    return []
+
+
+def _value_or_model(card: Card) -> tuple[str | None, str | None]:
+    ct = card.ctype
+    if ct == "X":
+        return None, subckt_name(card)
+    if ct in ("Q", "M", "J", "D"):
+        pins = node_count(ct) or 0
+        rest = card.tokens[1 + pins:]
+        return None, next((t for t in rest if "=" not in t), None)
+    rest = card.tokens[3:]
+    return (rest[0] if rest else None), None
+
+
+def build_inventory(netlist: str) -> Inventory:
+    """Derive components and nets from a netlist. Pure; no I/O."""
+    comps: list[InventoryComponent] = []
+    nodes: set[str] = set()
+    for card in parse_cards(netlist):
+        n = nodes_of(card)
+        nodes.update(n)
+        value, model = _value_or_model(card)
+        comps.append(
+            InventoryComponent(
+                designator=card.designator, ctype=card.ctype,
+                nodes=n, value=value, model=model,
+            )
+        )
+    comps.sort(key=lambda c: c.designator)
+    return Inventory(components=comps, nodes=sorted(nodes))

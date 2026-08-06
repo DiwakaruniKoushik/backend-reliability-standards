@@ -4,7 +4,13 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.v1 import failure_rate, reliability_documents, reliability_components
+from app.api.v1 import (
+    failure_rate,
+    fault_simulation,
+    reliability_documents,
+    reliability_components,
+    runners,
+)
 from app.config import settings
 # Mongo is now LIVE: the project-scoped "Reliability Standards" document app
 # persists documents/components, and auth's get_mongo_user_id needs the shared
@@ -38,6 +44,13 @@ app.add_middleware(
 app.include_router(failure_rate.router, prefix="/api/v1", tags=["failure-rate"])
 app.include_router(reliability_documents.router, prefix="/api/v1", tags=["reliability-standards"])
 app.include_router(reliability_components.router, prefix="/api/v1", tags=["reliability-standards"])
+# Stage 4: inject a computed failure mode into the stored netlist and simulate
+# it. Reads the modes the engine produced; writes no failure-rate number.
+app.include_router(fault_simulation.router, prefix="/api/v1", tags=["fault-simulation"])
+# Runners: the machines that actually execute LTspice. This service is a Linux
+# container in production and cannot run it, and cannot reach a laptop either,
+# so laptops connect out and poll for work here.
+app.include_router(runners.router, prefix="/api/v1", tags=["runners"])
 
 
 @app.get("/")

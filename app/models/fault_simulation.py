@@ -1,0 +1,242 @@
+# app/models/fault_simulation.py
+"""
+Wire contracts for fault simulation.
+
+TWO STAGES, TWO SHAPES
+    A PLAN says what would be simulated and what would not, and needs no
+    simulator to produce. A RUN is the outcome of actually simulating a plan.
+    Keeping them apart means the plan -- which is where the honest accounting
+    lives -- is reviewable before anyone waits on LTspice.
+
+THE ACCOUNTING IS THE POINT
+    Diagnostic coverage is computed over FAILURE RATE, not fault count:
+
+        coverage = detected_lambda / total_lambda
+
+    where total_lambda includes modes that could not be injected at all. A plan
+    therefore reports three figures -- total, injectable, excluded -- so a
+    coverage number can never be read without the share it could not examine.
+
+WIRE SHAPE
+    Envelope camelCase, matching the document / component / netlist-import
+    envelopes.
+"""
+
+from __future__ import annotations
+
+from enum import Enum
+from typing import Any, Optional
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class ExclusionReason(str, Enum):
+    """Why a tabulated failure mode produced no runnable fault.
+
+    Recorded per mode rather than collapsed into one bucket: "this standard mode
+    has no circuit meaning" and "your netlist and your BOM disagree" call for
+    completely different responses from the user.
+    """
+
+    NOT_REPRESENTABLE = "not_representable"       # no circuit meaning at all
+    NO_NETLIST_ELEMENT = "no_netlist_element"     # BOM row not found in netlist
+    NOT_CONFIRMED = "not_confirmed"               # mapping not human-confirmed
+    NO_MODES_COMPUTED = "no_modes_computed"       # component has no mode split
+    INJECTION_FAILED = "injection_failed"         # rule ran and refused
+    #: The user narrowed the campaign and left this one out. Its failure rate
+    #: STILL counts against the denominator -- choosing not to look at a failure
+    #: mode is not the same as that mode being covered.
+    NOT_SELECTED = "not_selected"
+
+
+class PlannedFault(BaseModel):
+    """One fault that can actually be simulated."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    component_id: str = Field(..., alias="componentId")
+    designator: str
+    mode: str
+    mode_group: str = Field("", alias="modeGroup")
+    label: str
+    pin: Optional[int] = None
+    lambda_mode: float = Field(..., alias="lambdaMode")
+    params: dict[str, float] = Field(default_factory=dict)
+
+
+class ExcludedFault(BaseModel):
+    """One tabulated mode that will NOT be simulated, and why.
+
+    `lambda_mode` is carried deliberately: this failure rate still counts
+    against the denominator. Dropping it would inflate coverage.
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    component_id: str = Field(..., alias="componentId")
+    designator: str
+    mode: str
+    mode_group: str = Field("", alias="modeGroup")
+    lambda_mode: float = Field(..., alias="lambdaMode")
+    reason: ExclusionReason
+    detail: str = ""
+
+
+class FaultPlan(BaseModel):
+    """What a simulation of this document would and would not cover."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    document_id: str = Field(..., alias="documentId")
+    netlist_import_id: Optional[str] = Field(None, alias="netlistImportId")
+    supply_net: Optional[str] = Field(None, alias="supplyNet")
+
+    faults: list[PlannedFault] = Field(default_factory=list)
+    excluded: list[ExcludedFault] = Field(default_factory=list)
+
+    total_lambda: float = Field(0.0, alias="totalLambda")
+    injectable_lambda: float = Field(0.0, alias="injectableLambda")
+    excluded_lambda: float = Field(0.0, alias="excludedLambda")
+
+    warnings: list[str] = Field(default_factory=list)
+
+    @property
+    def injectable_share(self) -> float:
+        """Fraction of the document's failure rate a simulation can examine."""
+        return self.injectable_lambda / self.total_lambda if self.total_lambda else 0.0
+
+
+class RunStatus(str, Enum):
+    OK = "ok"
+    FAILED = "failed"           # the simulator could not produce a result
+
+
+class FaultRunResult(BaseModel):
+    """Outcome of one simulated fault, compared against the golden run."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    fault_id: int = Field(..., alias="faultId")
+    label: str
+    designator: str
+    mode: str
+    lambda_mode: float = Field(0.0, alias="lambdaMode")
+    status: RunStatus = RunStatus.OK
+    measures: dict[str, float] = Field(default_factory=dict)
+    deltas: dict[str, float] = Field(default_factory=dict)
+    detected: bool = False
+    reasons: list[str] = Field(default_factory=list)
+    #: Diagnostics the SIMULATOR emitted. A run can return numbers and still be
+    #: worth questioning -- LTspice will relax its tolerance to get through a
+    #: stiff transient and report success.
+    warnings: list[str] = Field(default_factory=list)
+
+
+class SimulationState(str, Enum):
+    PENDING = "pending"
+    RUNNING = "running"
+    DONE = "done"
+    ERROR = "error"
+
+
+class SimulationRun(BaseModel):
+    """A whole campaign: one golden run plus every planned fault."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: str
+    document_id: str = Field(..., alias="documentId")
+    project_id: str = Field(..., alias="projectId")
+    #: Pinned, not looked up at read time: a document can accumulate several
+    #: imports, and a later re-upload must not silently reinterpret old results.
+    netlist_import_id: str = Field(..., alias="netlistImportId")
+
+    #: The settings that produced this result -- signals watched, time window,
+    #: faults selected. A coverage figure is not interpretable without them, and
+    #: restoring a stored run needs them to show the same page state.
+    settings: dict[str, Any] = Field(default_factory=dict)
+
+    state: SimulationState = SimulationState.PENDING
+    error: Optional[str] = None
+
+    golden_status: RunStatus = Field(RunStatus.OK, alias="goldenStatus")
+    golden_measures: dict[str, float] = Field(default_factory=dict,
+                                              alias="goldenMeasures")
+    golden_warnings: list[str] = Field(default_factory=list, alias="goldenWarnings")
+
+    runs: list[FaultRunResult] = Field(default_factory=list)
+    excluded: list[ExcludedFault] = Field(default_factory=list)
+
+    total_lambda: float = Field(0.0, alias="totalLambda")
+    detected_lambda: float = Field(0.0, alias="detectedLambda")
+    excluded_lambda: float = Field(0.0, alias="excludedLambda")
+
+    created_at: Optional[str] = Field(None, alias="createdAt")
+    updated_at: Optional[str] = Field(None, alias="updatedAt")
+
+    @property
+    def coverage(self) -> float:
+        """Failure-rate-weighted diagnostic coverage.
+
+        Denominator is the TOTAL tabulated failure rate, including modes that
+        could not be injected. Computing it over simulatable modes only would
+        report a number that means nothing.
+        """
+        return self.detected_lambda / self.total_lambda if self.total_lambda else 0.0
+
+
+class MeasurementSignal(BaseModel):
+    """One thing to measure. `kind` mirrors what a SPICE deck can save."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    kind: str = Field(..., pattern="^(v|vdiff|i)$")
+    a: str
+    b: Optional[str] = None
+    device: Optional[str] = None
+
+    def key(self) -> str:
+        if self.kind == "v":
+            return f"v({self.a})"
+        if self.kind == "vdiff":
+            return f"v({self.a},{self.b})"
+        return f"i({self.device or self.a})"
+
+
+class SimulationRequest(BaseModel):
+    """Everything a campaign needs that is not already on the document."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    tstop: float = Field(..., gt=0)
+    tstep: float = Field(..., gt=0)
+    tsettle: float = Field(0.0, ge=0)
+    signals: list[MeasurementSignal] = Field(..., min_length=1)
+    supply_net: Optional[str] = Field(None, alias="supplyNet")
+    #: Require human confirmation of the taxonomy mapping before simulating.
+    #: Default on: an LLM-derived classification selects the Annex A table, and
+    #: injecting on an unconfirmed guess yields confident nonsense.
+    require_confirmed: bool = Field(True, alias="requireConfirmed")
+    #: Fault labels to run. None or empty means every injectable fault.
+    #:
+    #: Narrowing the campaign does NOT narrow the denominator: everything left
+    #: out is recorded as excluded with reason `not_selected` and its failure
+    #: rate still counts. Choosing not to examine a failure mode is not the same
+    #: as covering it, and a coverage figure that quietly forgot the difference
+    #: would rise every time the user ran fewer faults.
+    faults: Optional[list[str]] = None
+    thresholds: dict[str, float] = Field(default_factory=dict)
+
+
+class SimulationSummary(BaseModel):
+    """List-view row: never carries measurements or netlists."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: str
+    document_id: str = Field(..., alias="documentId")
+    state: SimulationState
+    coverage: float = 0.0
+    run_count: int = Field(0, alias="runCount")
+    excluded_count: int = Field(0, alias="excludedCount")
+    created_at: Optional[str] = Field(None, alias="createdAt")

@@ -33,6 +33,18 @@ class Settings(BaseSettings):
     # ENVIRONMENT DETECTION
     # ==========================================================================
     ENVIRONMENT: str = os.getenv("ENVIRONMENT", "local")
+
+    #: Send campaigns to a paired machine even when this server could run them
+    #: itself.
+    #:
+    #: By default local LTspice wins, because on a developer's box a round trip
+    #: to a runner is slower and buys nothing. The consequence is that a dev box
+    #: can NEVER exercise the path production actually takes -- the runner sits
+    #: connected and idle while the server quietly runs everything in-process,
+    #: which looks identical in the UI and is not. Set this to test that path,
+    #: or on a host that has LTspice but should still dispatch.
+    PREFER_RUNNER: bool = os.getenv("PREFER_RUNNER", "").strip().lower() in (
+        "1", "true", "yes", "on")
     RAILWAY_ENVIRONMENT: str = os.getenv("RAILWAY_ENVIRONMENT", "")
 
     # ==========================================================================

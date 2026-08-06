@@ -34,3 +34,14 @@ Thumbs.db
 coverage.xml
 htmlcov/
 .pytest_cache/
+# Runner build artifacts. The installer is a release asset, not source:
+# freezing embeds absolute paths from the machine that built it, so a committed
+# dist/ would be stale and misleading the moment anyone else pulled it.
+build/
+dist/
+packaging/Output/
+*.spec.bak
+
+# Written by build_runner.ps1 -ServerUrl at freeze time. Generated, per-build,
+# and names a deployment -- it has no business in the repository.
+runner/_baked.py

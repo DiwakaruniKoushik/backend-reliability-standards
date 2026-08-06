@@ -21,6 +21,7 @@ INDEXES ARE DECLARED HERE, NOT IN THE REPOS
 """
 
 import logging
+from typing import Any
 
 from motor.motor_asyncio import AsyncIOMotorClient
 
@@ -53,10 +54,46 @@ db = Database()
 # `reliability_standards` documents by projectId. Both are scans today. They are
 # left out only to keep this change scoped to the netlist work -- adding them is
 # two more lines each and no risk.
-_INDEXES: dict[str, list[tuple[list[tuple[str, int]], str]]] = {
+#
+# The third element is extra create_index kwargs. Two of these indexes are not
+# purely a performance property -- the unique one rejects a duplicate pairing
+# code, and the TTL one is the only thing that ever deletes an expired code --
+# so a failure to create them is more than a slow query. ensure_indexes still
+# fails soft for the reasons in its docstring, but the log is the signal.
+_INDEXES: dict[str, list[tuple[list[tuple[str, int]], str, dict[str, Any]]]] = {
     "netlist_imports": [
-        ([("documentId", 1), ("contentSha256", 1)], "documentId_contentSha256"),
-        ([("documentId", 1), ("createdAt", -1)], "documentId_createdAt_desc"),
+        ([("documentId", 1), ("contentSha256", 1)], "documentId_contentSha256", {}),
+        ([("documentId", 1), ("createdAt", -1)], "documentId_createdAt_desc", {}),
+    ],
+    # Every visit to the simulation step lists a document's runs newest-first,
+    # so this one is on the page-load path rather than an occasional query.
+    "fault_simulation_runs": [
+        ([("documentId", 1), ("createdAt", -1)], "documentId_createdAt_desc", {}),
+    ],
+    # Waveforms are fetched one (run, fault, signal) at a time when a user picks
+    # from the dropdowns, and deleted per run.
+    "fault_simulation_waves": [
+        ([("runId", 1), ("faultId", 1), ("signal", 1)], "runId_faultId_signal", {}),
+    ],
+    # A runner authenticates by presenting a token on every poll, so this lookup
+    # is the hottest one in the runner path.
+    "runners": [
+        ([("tokenHash", 1)], "tokenHash", {}),
+        ([("userId", 1), ("lastSeen", -1)], "userId_lastSeen_desc", {}),
+    ],
+    # Codes are redeemed by value and clean themselves up. The TTL runs off
+    # purgeAt (expiry + 1 day), NOT expiresAt: deleting a code the moment it
+    # stops working makes "expired" and "never existed" look identical, and the
+    # user gets told to check for a typo when they simply took too long.
+    # expireAfterSeconds=0 means "delete once the date passes", not "at once".
+    "runner_pairing_codes": [
+        ([("code", 1)], "code_unique", {"unique": True}),
+        ([("purgeAt", 1)], "purgeAt_ttl", {"expireAfterSeconds": 0}),
+    ],
+    # claim_next filters on (runnerId, state) and takes the oldest.
+    "runner_jobs": [
+        ([("runnerId", 1), ("state", 1), ("createdAt", 1)], "runnerId_state_createdAt", {}),
+        ([("state", 1), ("updatedAt", 1)], "state_updatedAt", {}),
     ],
 }
 
@@ -89,9 +126,9 @@ async def ensure_indexes() -> None:
     """
     database = db.client[settings.DATABASE_NAME]
     for collection, specs in _INDEXES.items():
-        for keys, name in specs:
+        for keys, name, options in specs:
             try:
-                await database[collection].create_index(keys, name=name)
+                await database[collection].create_index(keys, name=name, **options)
                 logger.info("Index ensured: %s.%s", collection, name)
             except Exception as e:
                 # Two distinct causes, and neither is worth retrying here:

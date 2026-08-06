@@ -1,0 +1,25 @@
+"""
+SLIKWORKS simulation runner: LTspice on a machine that has it.
+
+WHY THIS PROGRAM EXISTS
+    The reliability-standards service runs in a Linux container. LTspice is a
+    native Windows/macOS binary, so the service cannot execute it -- and it
+    cannot ask a laptop to, either, because a laptop has no public address and
+    no inbound ports. So the laptop connects OUT and asks for work. That is all
+    this is: pair once, then long-poll for campaigns and run them locally.
+
+WHAT IT IS TRUSTED WITH
+    It executes decks the server built and reports measurements. It does not
+    decide whether a fault was detected and it does not compute coverage --
+    those come from the server, from these numbers. A machine with a different
+    LTspice build therefore reports different physics, which is recorded against
+    the run, but never a different verdict.
+
+WHY IT SHARES THE SERVER'S CODE
+    It imports app.services.executors and runs decks through the very same
+    LocalExecutor the server uses when LTspice happens to be installed
+    alongside it. Measurement, decimation and the runaway guards are one
+    implementation, not two that have to be kept in agreement.
+"""
+
+RUNNER_VERSION = "1.0.0"

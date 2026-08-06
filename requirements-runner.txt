@@ -1,0 +1,19 @@
+# Extra dependencies for BUILDING the SLIKWORKS Runner installer.
+#
+# The runner itself needs nothing beyond what requirements.txt already provides
+# (httpx for transport, numpy for measurement, pydantic for the job payload) --
+# it deliberately reuses the server's own measurement code so the numbers come
+# from one implementation rather than two.
+#
+# These three are for the desktop shell and the build:
+#   pystray/pillow  the notification-area icon and its generated artwork
+#   pyinstaller     freezes it into dist/SlikworksRunner/
+#
+# Inno Setup is NOT a Python package. Install it separately to compile the
+# installer itself:  winget install --id JRSoftware.InnoSetup
+#
+# Build with:  powershell -ExecutionPolicy Bypass -File packaging\build_runner.ps1
+
+pystray>=0.19
+pillow>=10.0
+pyinstaller>=6.0

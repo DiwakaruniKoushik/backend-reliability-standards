@@ -1,0 +1,228 @@
+# app/services/executors.py
+"""
+Where the decks actually run.
+
+A campaign is a fault-free deck plus one deck per fault. Building them is this
+service's job -- injection is safety-relevant and stays here -- but EXECUTING
+them can happen in two places, and that is the only thing that differs between a
+developer's machine and the deployed service:
+
+    LocalExecutor   LTspice in this process. What a dev box does, and what the
+                    tests use.
+    AgentExecutor   LTspice on a paired machine that is long-polling for work.
+                    What the deployed Linux container must do, because it has no
+                    LTspice and cannot reach a laptop to ask.
+
+Both take decks and return measurements keyed by fault id. Neither decides
+whether anything was detected: classification, thresholds and the failure-rate
+weighting stay in FaultSimulationService, so a campaign run on a laptop and a
+campaign run in-process are judged by the same code. A machine with a different
+LTspice build legitimately reports different physics -- that is recorded on the
+run -- but it must not also produce a different verdict.
+
+FAULT ID 0 IS THE GOLDEN DECK
+    Not a special case, just a convention shared with the wave storage keys, so
+    neither executor needs a separate path for it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from app.models.fault_simulation import MeasurementSignal
+from app.services.simulators.ltspice import (
+    LTspiceSimulator,
+    SimResult,
+    SimulatorUnavailable,
+)
+
+logger = logging.getLogger(__name__)
+
+#: Ceiling for the fault-free run. Generous, because it has nothing to be
+#: measured against yet -- there is no "normal" for this circuit until it
+#: finishes, so the only safe bound is an absolute one.
+GOLDEN_TIMEOUT = 600.0
+#: Each fault is bounded relative to the fault-free run of the SAME circuit: a
+#: fault that takes many times longer than healthy is not converging, whatever
+#: "slow" means for this netlist. The floor keeps a fast circuit from giving
+#: every fault an unusably tight budget.
+FAULT_TIMEOUT_FLOOR = 30.0
+FAULT_TIMEOUT_FACTOR = 6.0
+
+#: How long the dispatcher waits for a paired machine to finish a whole
+#: campaign, before giving up and saying so. Generous per deck because a laptop
+#: may be doing other things; bounded because the alternative is a run that
+#: stays "running" forever after someone closes their lid.
+AGENT_BASE_TIMEOUT = 300.0
+AGENT_PER_DECK_TIMEOUT = 60.0
+AGENT_POLL_SECONDS = 1.0
+
+
+@dataclass
+class Deck:
+    """One netlist to execute, already faulted."""
+
+    fault_id: int
+    label: str
+    netlist: str
+
+
+class LocalExecutor:
+    """Runs every deck in this process, one at a time.
+
+    Serial by design: LTspice parallelises internally, and running several
+    instances against one machine makes each slower without finishing sooner.
+    """
+
+    def __init__(self, simulator: Optional[LTspiceSimulator] = None):
+        self.simulator = simulator or LTspiceSimulator()
+        #: Where these numbers came from. Read by the caller after execute() and
+        #: stored on the run, because a coverage figure that cannot be traced to
+        #: a simulator build is not evidence a reviewer can check.
+        self.provenance: dict[str, Any] = {"ranOn": "server"}
+
+    def execute(self, decks: list[Deck], *, tstep: float, tstop: float,
+                tsettle: float, signals: list[MeasurementSignal],
+                workdir: Path,
+                progress: Optional[Callable[[int, int], None]] = None,
+                ) -> dict[int, SimResult]:
+        results: dict[int, SimResult] = {}
+        total = len(decks)
+        # The golden deck sets the budget for the rest, so it must go first.
+        ordered = sorted(decks, key=lambda d: d.fault_id)
+        fault_timeout = FAULT_TIMEOUT_FLOOR
+
+        for n, deck in enumerate(ordered, start=1):
+            timeout = GOLDEN_TIMEOUT if deck.fault_id == 0 else fault_timeout
+            res = self.simulator.run(
+                deck.netlist, tstep=tstep, tstop=tstop, tsettle=tsettle,
+                signals=signals, workdir=workdir / f"deck_{deck.fault_id:04d}",
+                timeout=timeout)
+            results[deck.fault_id] = res
+            if deck.fault_id == 0 and res.status == "ok":
+                fault_timeout = max(FAULT_TIMEOUT_FLOOR,
+                                    res.seconds * FAULT_TIMEOUT_FACTOR)
+            if progress:
+                progress(n, total)
+        return results
+
+
+class AgentExecutor:
+    """Hands the whole campaign to a paired machine and waits for its numbers.
+
+    ONE JOB, NOT ONE PER DECK
+        A fault result is only meaningful against the fault-free run of the same
+        circuit on the same machine. Splitting a campaign across dispatches
+        would let a runner disappear halfway and leave faults measured against a
+        golden run from somewhere else.
+
+    RUNS ON A WORKER THREAD
+        The campaign is executed via asyncio.to_thread, so this cannot await.
+        Mongo calls are marshalled back onto the event loop the same way the
+        progress callback already is; the thread blocking is correct here,
+        because waiting is all it has left to do.
+    """
+
+    def __init__(self, repo, *, runner_id: str, run_id: str, user_id: str,
+                 loop: asyncio.AbstractEventLoop):
+        self.repo = repo
+        self.runner_id = runner_id
+        self.run_id = run_id
+        self.user_id = user_id
+        self.loop = loop
+        #: Filled in from the runner's reply. Which machine, which LTspice --
+        #: two engineers on different builds can legitimately disagree, and that
+        #: has to be visible on the run rather than inferred later.
+        self.provenance: dict[str, Any] = {"ranOn": "runner", "runnerId": runner_id}
+
+    def _await(self, coro, timeout: float = 30.0):
+        return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout)
+
+    def execute(self, decks: list[Deck], *, tstep: float, tstop: float,
+                tsettle: float, signals: list[MeasurementSignal],
+                workdir: Path,
+                progress: Optional[Callable[[int, int], None]] = None,
+                ) -> dict[int, SimResult]:
+        payload: dict[str, Any] = {
+            "decks": [{"faultId": d.fault_id, "label": d.label,
+                       "netlist": d.netlist} for d in decks],
+            "tstop": tstop, "tstep": tstep, "tsettle": tsettle,
+            "signals": [s.model_dump(by_alias=True) for s in signals],
+            "goldenTimeout": GOLDEN_TIMEOUT,
+            "faultTimeoutFloor": FAULT_TIMEOUT_FLOOR,
+            "faultTimeoutFactor": FAULT_TIMEOUT_FACTOR,
+        }
+        job_id = self._await(self.repo.enqueue(
+            runner_id=self.runner_id, run_id=self.run_id,
+            user_id=self.user_id, payload=payload))
+        logger.info("dispatched job %s (%d decks) to runner %s",
+                    job_id, len(decks), self.runner_id)
+
+        deadline = time.monotonic() + AGENT_BASE_TIMEOUT + \
+            AGENT_PER_DECK_TIMEOUT * len(decks)
+        last_done = -1
+        while True:
+            status = self._await(self.repo.job_status(job_id))
+            if status is None:
+                raise SimulatorUnavailable(
+                    "the dispatched job disappeared before it was executed")
+
+            if status["state"] == "done":
+                result = status.get("result") or {}
+                self.provenance.update({
+                    k: result.get(k) for k in
+                    ("ltspiceVersion", "agentVersion", "hostname")
+                    if result.get(k)
+                })
+                return self._decode(result, decks)
+            if status["state"] == "failed":
+                raise SimulatorUnavailable(
+                    f"the paired machine could not run this campaign: "
+                    f"{status.get('error') or 'no reason given'}")
+
+            if progress and status["done"] != last_done:
+                last_done = status["done"]
+                progress(max(1, status["done"]), status["total"] or len(decks))
+
+            if time.monotonic() >= deadline:
+                self._await(self.repo.fail_job(
+                    job_id, self.runner_id, "timed out waiting for the runner"))
+                raise SimulatorUnavailable(
+                    "the paired machine did not finish this campaign in time. "
+                    "It may have gone to sleep or lost its connection; check "
+                    "that the SLIKWORKS runner is still running and try again."
+                )
+            time.sleep(AGENT_POLL_SECONDS)
+
+    @staticmethod
+    def _decode(result: dict[str, Any], decks: list[Deck]) -> dict[int, SimResult]:
+        """Turn the runner's JSON back into SimResults.
+
+        A deck the runner never reported becomes an explicit failure rather than
+        a missing key: downstream, absent and undetected must not look alike.
+        """
+        out: dict[int, SimResult] = {}
+        for row in result.get("results") or []:
+            waves = {
+                sig: (list(series.get("t") or []), list(series.get("y") or []))
+                for sig, series in (row.get("waves") or {}).items()
+            }
+            out[int(row.get("faultId", -1))] = SimResult(
+                status=row.get("status", "failed"),
+                measures={k: float(v) for k, v in (row.get("measures") or {}).items()},
+                warnings=list(row.get("warnings") or []),
+                error=row.get("error", ""),
+                seconds=float(row.get("seconds") or 0.0),
+                waves=waves,
+            )
+        for deck in decks:
+            if deck.fault_id not in out:
+                out[deck.fault_id] = SimResult(
+                    status="failed",
+                    error="the paired machine returned no result for this deck")
+        return out

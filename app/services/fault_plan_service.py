@@ -1,0 +1,268 @@
+# app/services/fault_plan_service.py
+"""
+Turn a document's computed failure modes into a simulation plan.
+
+WHAT A PLAN IS
+    Every tabulated failure mode in the document, sorted into two lists: those
+    that can be injected into the stored netlist, and those that cannot -- each
+    with a reason and, crucially, with its failure rate still attached.
+
+WHY THE PLAN EXISTS SEPARATELY FROM THE RUN
+    It needs no simulator, so it can be produced instantly and reviewed before
+    anyone commits to a campaign that may take an hour. It is also where the
+    honest accounting lives: the plan states what share of the document's
+    failure rate a simulation could examine at all.
+
+    That share is usually well under half. The modes norm emits 31 distinct mode
+    keys; nine have a circuit representation. A user who sees "coverage 80%"
+    without also seeing "of the 34% we could simulate" has been misled, so the
+    two numbers are produced together, by the same code, and cannot be separated.
+
+WHAT IT READS
+    Component rows (name, mappingConfirmed, breakdown) and the stored netlist.
+    It writes nothing back. No failure-rate number changes because fault
+    injection exists.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any, Optional
+
+from app.engine.injection import (
+    InjectionError,
+    InjectionSpec,
+    apply_fault,
+    build_inventory,
+    mechanism,
+    strip_simulation_directives,
+)
+from app.engine.injection.netlist import Inventory
+from app.models.fault_simulation import (
+    ExcludedFault,
+    ExclusionReason,
+    FaultPlan,
+    PlannedFault,
+)
+
+logger = logging.getLogger(__name__)
+
+#: Pins of a subcircuit that are supply/ground rather than signal. Stuck-at on
+#: these is either degenerate (holding a rail at itself) or a different failure
+#: entirely, so per-pin expansion skips them.
+_RAIL_HINTS = {"0", "gnd", "vss", "vee", "agnd", "dgnd"}
+
+
+def _lambda_by_mode(items) -> float:
+    """Sum failure rate over distinct (component, mode) pairs.
+
+    Per-pin expansion produces several faults from ONE tabulated mode. Annex A
+    gives that mode a single failure rate for the part, so counting it per fault
+    would multiply it by the pin count.
+    """
+    seen: dict[tuple[str, str], float] = {}
+    for it in items:
+        seen[(it.component_id, it.mode)] = it.lambda_mode
+    return sum(seen.values())
+
+
+class FaultPlanService:
+    """Builds a FaultPlan. Pure with respect to the database: it is handed the
+    rows it needs, so it can be tested without Mongo."""
+
+    def build(
+        self,
+        *,
+        document_id: str,
+        components: list[dict[str, Any]],
+        netlist_text: str,
+        netlist_import_id: Optional[str],
+        supply_net: Optional[str] = None,
+        require_confirmed: bool = True,
+    ) -> FaultPlan:
+        netlist, removed = strip_simulation_directives(netlist_text)
+        inventory = build_inventory(netlist)
+
+        plan = FaultPlan(
+            documentId=document_id,
+            netlistImportId=netlist_import_id,
+            supplyNet=supply_net,
+        )
+        if removed:
+            plan.warnings.append(
+                f"stripped {len(removed)} simulation directive(s) from the stored "
+                "netlist; the analysis directive comes from the run settings"
+            )
+
+        for comp in components:
+            self._plan_component(
+                plan, comp, netlist, inventory,
+                supply_net=supply_net, require_confirmed=require_confirmed,
+            )
+
+        # Totals are summed over DISTINCT (component, mode) pairs, not over
+        # faults. A stuck-at mode expands to one fault per pin, but the standard
+        # tabulates that failure rate ONCE for the part -- summing per fault
+        # would triple it in the denominator and quietly deflate coverage.
+        plan.injectable_lambda = round(_lambda_by_mode(plan.faults), 12)
+        plan.excluded_lambda = round(_lambda_by_mode(plan.excluded), 12)
+        plan.total_lambda = round(plan.injectable_lambda + plan.excluded_lambda, 12)
+
+        plan.faults.sort(key=lambda f: (f.designator, f.mode, f.pin or -1))
+        plan.excluded.sort(key=lambda e: (e.designator, e.mode))
+        return plan
+
+    # -- per component --------------------------------------------------------
+
+    def _plan_component(
+        self,
+        plan: FaultPlan,
+        comp: dict[str, Any],
+        netlist: str,
+        inventory: Inventory,
+        *,
+        supply_net: Optional[str],
+        require_confirmed: bool,
+    ) -> None:
+        comp_id = str(comp.get("id", ""))
+        designator = (comp.get("name") or "").strip()
+        breakdown = comp.get("breakdown") or {}
+        modes = breakdown.get("modes") or []
+        detail = breakdown.get("modes_detail") or breakdown.get("modesDetail") or {}
+        mode_group = detail.get("mode_group") or ""
+
+        if not modes:
+            # No split was computed -- Custom modes norm, an uncomputed draft, or
+            # a type Annex A does not tabulate. There is no lambda to account for
+            # here, so this is recorded without weight.
+            plan.excluded.append(ExcludedFault(
+                componentId=comp_id, designator=designator, mode="-",
+                modeGroup=mode_group, lambdaMode=0.0,
+                reason=ExclusionReason.NO_MODES_COMPUTED,
+                detail=detail.get("reason")
+                       or "no failure-mode split has been computed for this row",
+            ))
+            return
+
+        element = inventory.by_designator(designator) if designator else None
+        confirmed = bool(comp.get("mappingConfirmed", False))
+
+        for m in modes:
+            mode = m.get("mode", "")
+            lam = float(m.get("lambda_mode") or m.get("lambdaMode") or 0.0)
+            base = dict(componentId=comp_id, designator=designator,
+                        mode=mode, modeGroup=mode_group, lambdaMode=lam)
+
+            mech = mechanism(mode)
+            if mech.rule is None:
+                plan.excluded.append(ExcludedFault(
+                    **base, reason=ExclusionReason.NOT_REPRESENTABLE,
+                    detail=mech.reason))
+                continue
+
+            if element is None:
+                plan.excluded.append(ExcludedFault(
+                    **base, reason=ExclusionReason.NO_NETLIST_ELEMENT,
+                    detail=f"no element named {designator!r} in the stored netlist; "
+                           "the BOM row and the circuit have diverged"))
+                continue
+
+            # An LLM-derived classification selects the Annex A table. Injecting
+            # on an unconfirmed guess produces a clean simulation of the wrong
+            # fault, which is worse than not simulating at all.
+            if require_confirmed and not confirmed:
+                plan.excluded.append(ExcludedFault(
+                    **base, reason=ExclusionReason.NOT_CONFIRMED,
+                    detail="the taxonomy mapping for this row has not been "
+                           "confirmed; confirm it in Mapping Review to simulate"))
+                continue
+
+            for spec in self._expand(mode, designator, mode_group, element,
+                                     supply_net):
+                # Prove the fault actually applies now, while a failure is still
+                # cheap to report -- rather than discovering it mid-campaign.
+                try:
+                    apply_fault(netlist, spec)
+                except InjectionError as exc:
+                    plan.excluded.append(ExcludedFault(
+                        **base, reason=ExclusionReason.INJECTION_FAILED,
+                        detail=str(exc)))
+                    continue
+                plan.faults.append(PlannedFault(
+                    componentId=comp_id, designator=designator, mode=mode,
+                    modeGroup=mode_group, label=spec.label(), pin=spec.pin,
+                    lambdaMode=lam, params=dict(spec.params),
+                ))
+
+    # -- expansion ------------------------------------------------------------
+
+    def _expand(self, mode: str, designator: str, mode_group: str,
+                element, supply_net: Optional[str]) -> list[InjectionSpec]:
+        """One mode becomes one spec, or one per pin for stuck-at.
+
+        A stuck-at mode is tabulated for the PART, but a part has many pins and
+        the standard does not say which. Expanding across pins is the honest
+        reading; the mode's failure rate is shared, which the caller handles by
+        attributing the same lambda to each and treating the mode as detected if
+        any pin is.
+        """
+        mech = mechanism(mode)
+        if not mech.per_pin:
+            return [InjectionSpec(designator=element.designator, mode=mode,
+                                  mode_group=mode_group, supply_net=supply_net,
+                                  params=dict(mech.params))]
+
+        specs: list[InjectionSpec] = []
+        ref = supply_net if mech.needs_supply_net else "0"
+        for idx, node in enumerate(element.nodes):
+            if node == ref:
+                continue                       # degenerate: holding a net at itself
+            if node.lower() in _RAIL_HINTS and mode == "fixed_to_0":
+                continue                       # already at ground
+            specs.append(InjectionSpec(
+                designator=element.designator, mode=mode, mode_group=mode_group,
+                pin=idx, supply_net=supply_net, params=dict(mech.params)))
+        return specs
+
+    # -- preview --------------------------------------------------------------
+
+    @staticmethod
+    def restrict_to(plan: FaultPlan, labels: list[str] | None) -> FaultPlan:
+        """Narrow a plan to a chosen set of faults, keeping the denominator whole.
+
+        Everything dropped moves to `excluded` with reason `not_selected` rather
+        than disappearing. If unselected faults simply vanished, coverage would
+        improve every time a user ran fewer of them -- the metric would reward
+        looking less.
+        """
+        if not labels:
+            return plan
+        wanted = set(labels)
+        keep = [f for f in plan.faults if f.label in wanted]
+        drop = [f for f in plan.faults if f.label not in wanted]
+
+        plan.faults = keep
+        plan.excluded.extend(
+            ExcludedFault(
+                componentId=f.component_id, designator=f.designator, mode=f.mode,
+                modeGroup=f.mode_group, lambdaMode=f.lambda_mode,
+                reason=ExclusionReason.NOT_SELECTED,
+                detail="left out of this campaign; its failure rate still counts "
+                       "toward the total",
+            )
+            for f in drop
+        )
+        plan.injectable_lambda = round(_lambda_by_mode(plan.faults), 12)
+        plan.excluded_lambda = round(_lambda_by_mode(plan.excluded), 12)
+        # total is unchanged by definition -- the same modes, sorted differently
+        plan.excluded.sort(key=lambda e: (e.designator, e.mode))
+        return plan
+
+    def preview(self, netlist_text: str, spec: InjectionSpec) -> str:
+        """The faulted netlist for one fault, for inspection in the UI.
+
+        Being able to look at the deck before running a campaign is what makes
+        an unexpected result diagnosable rather than mysterious.
+        """
+        netlist, _ = strip_simulation_directives(netlist_text)
+        return apply_fault(netlist, spec)

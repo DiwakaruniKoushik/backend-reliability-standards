@@ -1,0 +1,248 @@
+# app/services/fault_simulation_service.py
+"""
+Run a fault plan: golden first, then every planned fault, then the arithmetic.
+
+ORDER MATTERS: THE GOLDEN RUN IS A GATE
+    If the fault-free circuit does not simulate, no fault result means anything
+    -- every measurement would be compared against nothing. So the golden runs
+    first and a failure STOPS the campaign with that as the reported reason.
+    This also happens to be the only real test of whether a stored netlist is
+    simulatable at all: it parses for the BOM without needing a source, a `.tran`
+    or resolvable models, none of which the parser checks.
+
+DETECTION IS PER MODE, NOT PER RUN
+    A stuck-at mode expands to one fault per pin. Those are alternative
+    manifestations of ONE tabulated mode with ONE failure rate, so the mode
+    counts as detected if ANY of its pins is, and its lambda is credited once.
+    Summing per run would both over-count the numerator and treble the
+    denominator.
+
+A FAILED RUN IS NOT A DETECTED FAULT
+    FaultLab treats a non-convergent run as a detected hard fault, which is
+    defensible when the fault genuinely broke the circuit. It is indefensible
+    when the run failed for an unrelated reason -- a bad measurement request, a
+    missing model, a timeout -- because then a tooling problem reads as safety
+    evidence. Here a failed run is recorded as FAILED and counts toward neither
+    detection nor the examinable share, and the campaign reports how many.
+"""
+
+from __future__ import annotations
+
+import logging
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+from app.engine.injection import InjectionSpec, apply_fault, strip_simulation_directives
+from app.models.fault_simulation import (
+    FaultPlan,
+    FaultRunResult,
+    RunStatus,
+    SimulationRequest,
+)
+from app.services.executors import (
+    FAULT_TIMEOUT_FACTOR,
+    FAULT_TIMEOUT_FLOOR,
+    GOLDEN_TIMEOUT,
+    Deck,
+    LocalExecutor,
+)
+from app.services.simulators.ltspice import LTspiceSimulator, SimResult
+
+logger = logging.getLogger(__name__)
+
+# The run-time bounds live with the executors that apply them; re-exported here
+# because this module is where they were first defined and read from.
+__all__ = ["FaultSimulationService", "GoldenFailed", "CampaignOutcome", "classify",
+           "FAULT_TIMEOUT_FACTOR", "FAULT_TIMEOUT_FLOOR", "GOLDEN_TIMEOUT"]
+
+DEFAULT_THRESHOLDS = {
+    "dc_delta": 0.15,        # absolute, volts
+    "amp_ratio_lo": 0.5,     # pp/rms band
+    "amp_ratio_hi": 1.5,
+}
+
+_EPS = 1e-12
+
+
+class GoldenFailed(RuntimeError):
+    """The fault-free circuit did not simulate; no fault result can mean anything."""
+
+
+@dataclass
+class CampaignOutcome:
+    golden: SimResult
+    runs: list[FaultRunResult]
+    total_lambda: float
+    detected_lambda: float
+    excluded_lambda: float
+    failed_runs: int
+    #: (fault_id, signal) -> (t, y), downsampled. fault_id 0 is the golden run,
+    #: so a chart can overlay a fault on the fault-free trace. Kept out of the
+    #: run document and stored separately -- a results table should not have to
+    #: carry every waveform it is not showing.
+    waves: dict[tuple[int, str], tuple[list[float], list[float]]] = field(
+        default_factory=dict)
+
+    @property
+    def coverage(self) -> float:
+        return self.detected_lambda / self.total_lambda if self.total_lambda else 0.0
+
+
+def classify(golden: dict[str, float], fault: dict[str, float],
+             thresholds: dict[str, float]) -> tuple[bool, list[str]]:
+    """Compare one fault run against the golden run.
+
+    Absolute threshold on DC (a voltage shift is meaningful in volts), ratio
+    band on amplitude (a swing is meaningful relative to its own size).
+    """
+    t = {**DEFAULT_THRESHOLDS, **(thresholds or {})}
+    reasons: list[str] = []
+    detected = False
+    for key in sorted(golden):
+        if key not in fault:
+            continue
+        g, f = golden[key], fault[key]
+        sig = key.rsplit(".", 1)[0]
+        if key.endswith(".dc"):
+            if abs(f - g) > t["dc_delta"]:
+                detected = True
+                reasons.append(f"DC shift on {sig}: {g:.4g} -> {f:.4g}")
+        elif key.endswith((".pp", ".rms")):
+            if abs(g) > _EPS:
+                ratio = f / g
+                if ratio < t["amp_ratio_lo"] or ratio > t["amp_ratio_hi"]:
+                    detected = True
+                    metric = key.rsplit(".", 1)[1]
+                    reasons.append(
+                        f"{metric} out of band on {sig}: {g:.4g} -> {f:.4g}")
+            elif abs(f) > _EPS:
+                detected = True
+                reasons.append(f"{sig} amplitude appeared from ~0")
+    if not detected:
+        reasons.append("within tolerance on every measured signal")
+    return detected, reasons
+
+
+class FaultSimulationService:
+    """Executes a FaultPlan, wherever the decks happen to run.
+
+    The executor is the ONLY thing that differs between a developer's machine
+    and the deployed service. Injection, classification and the failure-rate
+    arithmetic below are the same code either way, which is the point: a
+    campaign run on someone's laptop is judged exactly as one run in-process.
+    """
+
+    def __init__(self, simulator: Optional[LTspiceSimulator] = None,
+                 executor=None):
+        # `simulator=` predates the executor seam and is still how the tests
+        # inject a stub, so it keeps working and simply means "run it here".
+        self.executor = executor or LocalExecutor(simulator)
+
+    def run_campaign(self, *, netlist_text: str, plan: FaultPlan,
+                     request: SimulationRequest,
+                     workdir: Optional[Path] = None,
+                     progress=None) -> CampaignOutcome:
+        netlist, _ = strip_simulation_directives(netlist_text)
+        tmp = None
+        if workdir is None:
+            tmp = tempfile.TemporaryDirectory()
+            workdir = Path(tmp.name)
+        try:
+            return self._run(netlist, plan, request, Path(workdir), progress)
+        finally:
+            if tmp is not None:
+                tmp.cleanup()
+
+    def _run(self, netlist: str, plan: FaultPlan, request: SimulationRequest,
+             workdir: Path, progress) -> CampaignOutcome:
+        # Inject everything FIRST, then execute. Building the decks here keeps
+        # injection on this side of the wire whichever executor runs them -- a
+        # remote machine is handed finished netlists, never the rules that made
+        # them. It also surfaces an impossible fault before anything simulates,
+        # rather than half way through a campaign.
+        decks = [Deck(0, "golden", netlist)]
+        for i, planned in enumerate(plan.faults, start=1):
+            spec = InjectionSpec(
+                designator=planned.designator, mode=planned.mode,
+                mode_group=planned.mode_group, pin=planned.pin,
+                supply_net=plan.supply_net, params=dict(planned.params))
+            decks.append(Deck(i, planned.label, apply_fault(netlist, spec)))
+
+        results = self.executor.execute(
+            decks, tstep=request.tstep, tstop=request.tstop,
+            tsettle=request.tsettle, signals=request.signals,
+            workdir=workdir, progress=progress)
+
+        golden = results.get(0)
+        if golden is None or golden.status != "ok":
+            raise GoldenFailed(
+                "The fault-free circuit did not simulate, so no fault result "
+                f"could be interpreted. {golden.error if golden else 'no result'}"
+            )
+        if not golden.measures:
+            raise GoldenFailed(
+                "The fault-free circuit simulated but produced none of the "
+                "requested measurements. Check the measured node and device "
+                "names against the netlist."
+            )
+
+        waves: dict[tuple[int, str], tuple[list[float], list[float]]] = {
+            (0, sig): series for sig, series in golden.waves.items()
+        }
+
+        runs: list[FaultRunResult] = []
+        for i, planned in enumerate(plan.faults, start=1):
+            res = results.get(i) or SimResult(
+                status="failed", error="no result was produced for this fault")
+
+            if res.status != "ok":
+                runs.append(FaultRunResult(
+                    faultId=i, label=planned.label, designator=planned.designator,
+                    mode=planned.mode, lambdaMode=planned.lambda_mode,
+                    status=RunStatus.FAILED, detected=False,
+                    reasons=[res.error or "the simulator produced no result"],
+                    warnings=res.warnings))
+            else:
+                detected, reasons = classify(
+                    golden.measures, res.measures, request.thresholds)
+                deltas = {k: res.measures[k] - golden.measures[k]
+                          for k in golden.measures if k in res.measures}
+                runs.append(FaultRunResult(
+                    faultId=i, label=planned.label, designator=planned.designator,
+                    mode=planned.mode, lambdaMode=planned.lambda_mode,
+                    status=RunStatus.OK, measures=res.measures, deltas=deltas,
+                    detected=detected, reasons=reasons, warnings=res.warnings))
+                for sig, series in res.waves.items():
+                    waves[(i, sig)] = series
+
+        outcome = self._tally(plan, runs, golden)
+        outcome.waves = waves
+        return outcome
+
+    @staticmethod
+    def _tally(plan: FaultPlan, runs: list[FaultRunResult],
+               golden: SimResult) -> CampaignOutcome:
+        """Credit each tabulated mode once, to whichever list it belongs in."""
+        by_mode: dict[tuple[str, str], tuple[float, bool, bool]] = {}
+        planned_by_label = {f.label: f for f in plan.faults}
+        for r in runs:
+            f = planned_by_label.get(r.label)
+            key = (f.component_id if f else r.designator, r.mode)
+            lam, det, ok = by_mode.get(key, (r.lambda_mode, False, False))
+            by_mode[key] = (
+                r.lambda_mode,
+                det or (r.detected and r.status is RunStatus.OK),
+                ok or (r.status is RunStatus.OK),
+            )
+
+        detected_lambda = sum(lam for lam, det, _ in by_mode.values() if det)
+        return CampaignOutcome(
+            golden=golden,
+            runs=runs,
+            total_lambda=plan.total_lambda,
+            detected_lambda=round(detected_lambda, 12),
+            excluded_lambda=plan.excluded_lambda,
+            failed_runs=sum(1 for r in runs if r.status is RunStatus.FAILED),
+        )
