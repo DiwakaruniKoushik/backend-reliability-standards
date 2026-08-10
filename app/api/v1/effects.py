@@ -9,6 +9,7 @@ project's FMEA, extracted from an uploaded image, or typed in.
 
 from __future__ import annotations
 
+import base64
 import logging
 import uuid
 from typing import Annotated, Any
@@ -20,7 +21,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from app.deps import get_db, verify_supabase_token
 from app.models.effects import EffectsData
 from app.repositories.effects_repo import EffectsRepo
-from app.services.llm_client import complete_json
+from app.services.llm_client import LLMNotConfiguredError, complete_json_with_image
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -134,6 +135,12 @@ _MEASURES_PROMPT = (
     "Return only the JSON array."
 )
 
+# Anthropic's practical per-image ceiling. Enforced on the RAW bytes, before
+# base64 (which inflates size by ~4/3), and before the model is ever called --
+# there is no point spending a network round trip to reject a file the SDK
+# would refuse anyway.
+_MAX_IMAGE_BYTES = 5 * 1024 * 1024
+
 
 @router.post("/reliability-standards/{document_id}/effects/extract")
 async def extract_from_image(
@@ -148,19 +155,38 @@ async def extract_from_image(
     saves it with PUT /effects, because an OCR guess written straight into the
     document would be indistinguishable from something they entered.
     """
-    import base64
-
     raw = await file.read()
+    if len(raw) > _MAX_IMAGE_BYTES:
+        raise HTTPException(
+            413, "the image is larger than the "
+                 f"{_MAX_IMAGE_BYTES // (1024 * 1024)} MB limit")
+
+    # An image content block needs a real image/* media type or Anthropic
+    # rejects the request outright -- fall back rather than forward whatever
+    # the browser claimed (some send application/octet-stream, some send
+    # nothing at all).
+    content_type = file.content_type or ""
+    media_type = content_type if content_type.startswith("image/") else "image/png"
+
     encoded = base64.b64encode(raw).decode("utf-8")
     prompt = _EFFECTS_PROMPT if kind == "effects" else _MEASURES_PROMPT
+    unusable = ("the image could not be read as a list of "
+                f"{'system effects' if kind == 'effects' else 'safety measures'}")
 
-    parsed = await complete_json(
-        f"{prompt}\n\n[image/base64]{encoded[:200000]}", max_tokens=2048)
+    try:
+        parsed = await complete_json_with_image(
+            prompt, image_base64=encoded, media_type=media_type, max_tokens=2048)
+    except LLMNotConfiguredError:
+        raise HTTPException(503, "the AI assistant is not configured on this server")
+    # Network, rate limit, truncation, bad JSON -- same catch-all
+    # netlist_parser.py uses around complete_json, for the same reason: none
+    # of these are worth a distinct branch, they are all "the call failed."
+    except Exception as exc:
+        logger.error("Effects extraction from image failed: %s", exc)
+        raise HTTPException(422, unusable)
 
     if not isinstance(parsed, list):
-        raise HTTPException(
-            422, "the image could not be read as a list of "
-                 f"{'system effects' if kind == 'effects' else 'safety measures'}")
+        raise HTTPException(422, unusable)
 
     if kind == "effects":
         return {"systemEffects": [
