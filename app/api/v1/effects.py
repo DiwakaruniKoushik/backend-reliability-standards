@@ -15,11 +15,12 @@ from typing import Annotated, Any
 
 from bson import ObjectId
 from bson.errors import InvalidId
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 
 from app.deps import get_db, verify_supabase_token
 from app.models.effects import EffectsData
 from app.repositories.effects_repo import EffectsRepo
+from app.services.llm_client import complete_json
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -115,3 +116,65 @@ async def effects_from_fmea(
             for e in raw
         ]
     }
+
+
+_EFFECTS_PROMPT = (
+    "Extract every SYSTEM EFFECT listed in this image. A system effect is a "
+    "consequence at vehicle or system level, such as 'loss of steering assist' "
+    "-- not a component-level symptom. Return a JSON array of objects with "
+    '"title" and "description". Return [] if the image contains none. '
+    "Return only the JSON array."
+)
+
+_MEASURES_PROMPT = (
+    "Extract every SAFETY MEASURE listed in this image. A safety measure is a "
+    "diagnostic or protective mechanism, such as a window comparator, a range "
+    'check or a watchdog. Return a JSON array of objects with "name" and '
+    '"description". Return [] if the image contains none. '
+    "Return only the JSON array."
+)
+
+
+@router.post("/reliability-standards/{document_id}/effects/extract")
+async def extract_from_image(
+    document_id: str,
+    user: Annotated[dict, Depends(verify_supabase_token)],
+    kind: str = Query(..., pattern="^(effects|measures)$"),
+    file: UploadFile = File(...),
+) -> dict[str, Any]:
+    """Read a photographed list into structured entries.
+
+    Extraction only -- nothing is saved. The user reviews what came back and
+    saves it with PUT /effects, because an OCR guess written straight into the
+    document would be indistinguishable from something they entered.
+    """
+    import base64
+
+    raw = await file.read()
+    encoded = base64.b64encode(raw).decode("utf-8")
+    prompt = _EFFECTS_PROMPT if kind == "effects" else _MEASURES_PROMPT
+
+    parsed = await complete_json(
+        f"{prompt}\n\n[image/base64]{encoded[:200000]}", max_tokens=2048)
+
+    if not isinstance(parsed, list):
+        raise HTTPException(
+            422, "the image could not be read as a list of "
+                 f"{'system effects' if kind == 'effects' else 'safety measures'}")
+
+    if kind == "effects":
+        return {"systemEffects": [
+            {"id": f"se_{uuid.uuid4().hex[:8]}",
+             "title": str(e.get("title", "")).strip(),
+             "description": str(e.get("description", "")).strip(),
+             "source": "image", "linkedFmeaEffectId": None}
+            for e in parsed if isinstance(e, dict) and e.get("title")
+        ]}
+
+    return {"safetyMeasures": [
+        {"id": f"sm_{uuid.uuid4().hex[:8]}",
+         "name": str(m.get("name", "")).strip(),
+         "description": str(m.get("description", "")).strip(),
+         "source": "image"}
+        for m in parsed if isinstance(m, dict) and m.get("name")
+    ]}
