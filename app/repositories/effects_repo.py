@@ -17,11 +17,18 @@ from bson.errors import InvalidId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 COLLECTION = "reliability_documents"
-EMPTY: dict[str, list] = {"systemEffects": [], "safetyMeasures": []}
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _empty() -> dict[str, list]:
+    """A fresh empty shape, never a shared constant -- a module-level dict
+    would hand every malformed-id caller the SAME two list objects, so one
+    caller mutating its "empty" result would corrupt what every other caller
+    sees for the rest of the process."""
+    return {"systemEffects": [], "safetyMeasures": []}
 
 
 class EffectsRepo:
@@ -30,7 +37,13 @@ class EffectsRepo:
         self.col = db[COLLECTION]
 
     @staticmethod
-    def _oid(value: str) -> Optional[ObjectId]:
+    def _oid(value: Optional[str]) -> Optional[ObjectId]:
+        # ObjectId(None) does NOT raise -- bson's contract for a None argument
+        # is "generate a fresh id", not "signal absence". Left unguarded, a
+        # missing id would silently address a random, almost-certainly-empty
+        # document instead of hitting the None branch below.
+        if not value:
+            return None
         try:
             return ObjectId(value)
         except (InvalidId, TypeError):
@@ -39,7 +52,7 @@ class EffectsRepo:
     async def get(self, document_id: str) -> dict[str, Any]:
         oid = self._oid(document_id)
         if oid is None:
-            return dict(EMPTY)
+            return _empty()
         doc = await self.col.find_one({"_id": oid}, {"effects": 1})
         effects = (doc or {}).get("effects") or {}
         return {
@@ -51,14 +64,19 @@ class EffectsRepo:
                       effects: dict[str, Any]) -> dict[str, Any]:
         oid = self._oid(document_id)
         if oid is None:
-            return dict(EMPTY)
+            return _empty()
         payload = {
             "systemEffects": effects.get("systemEffects") or [],
             "safetyMeasures": effects.get("safetyMeasures") or [],
         }
-        await self.col.update_one(
+        # No upsert: a document_id that matches nothing must not invent a
+        # reliability_documents record containing only _id/effects/updatedAt --
+        # every real document also carries projectId/name/status/baseNorm.
+        # Matches reliability_document_repo.update()'s matched_count check.
+        result = await self.col.update_one(
             {"_id": oid},
             {"$set": {"effects": payload, "updatedAt": _now()}},
-            upsert=True,
         )
+        if result.matched_count == 0:
+            return _empty()
         return payload

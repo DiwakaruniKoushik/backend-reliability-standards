@@ -11,6 +11,7 @@ import asyncio
 import os
 
 import pytest
+from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorClient
 
 from app.repositories.effects_repo import EffectsRepo
@@ -72,6 +73,12 @@ def test_a_document_with_nothing_stored_returns_empty_lists(check):
 
 def test_replacing_stores_both_lists(check):
     async def body(repo):
+        # replace() no longer upserts (Finding 1) -- it updates a document
+        # that already exists, same as every other field on a
+        # reliability_documents record. In production that document was
+        # created earlier by ReliabilityDocumentRepo.create(); here a bare
+        # stub is enough since only the effects subdocument is under test.
+        await repo.col.insert_one({"_id": ObjectId(DOC)})
         await repo.replace(DOC, {
             "systemEffects": [{"id": "se1", "title": "SE1",
                                "description": "Loss of output"}],
@@ -88,6 +95,7 @@ def test_replacing_stores_both_lists(check):
 def test_replace_is_a_replace_not_a_merge(check):
     """The editor sends the whole list. A merge would make deletion impossible."""
     async def body(repo):
+        await repo.col.insert_one({"_id": ObjectId(DOC)})
         await repo.replace(DOC, {"systemEffects": [{"id": "a", "title": "A",
                                                     "description": ""}],
                                  "safetyMeasures": []})
@@ -98,3 +106,34 @@ def test_replace_is_a_replace_not_a_merge(check):
 
     got = check(body)
     assert [e["id"] for e in got["systemEffects"]] == ["b"]
+
+
+def test_get_with_a_malformed_id_returns_a_fresh_empty_list_each_time(check):
+    """Regression: get() on a malformed id used to hand back a shared
+    module-level constant, so mutating one caller's "empty" result corrupted
+    every later caller's result for the rest of the process."""
+    async def body(repo):
+        first = await repo.get("not-an-objectid")
+        first["systemEffects"].append("MUTATED")
+        second = await repo.get("not-an-objectid")
+        return second
+
+    got = check(body)
+    assert got == {"systemEffects": [], "safetyMeasures": []}
+
+
+def test_replace_against_a_missing_document_does_not_create_one(check):
+    """Regression: replace() used to upsert, so a document_id matching nothing
+    silently inserted a bare {_id, effects, updatedAt} record -- missing every
+    field (projectId, name, status, baseNorm) a real document has."""
+    async def body(repo):
+        result = await repo.replace(DOC, {
+            "systemEffects": [{"id": "x", "title": "X", "description": ""}],
+            "safetyMeasures": [],
+        })
+        count = await repo.col.count_documents({})
+        return result, count
+
+    result, count = check(body)
+    assert result == {"systemEffects": [], "safetyMeasures": []}
+    assert count == 0
