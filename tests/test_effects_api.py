@@ -124,6 +124,44 @@ def test_importing_when_the_project_has_no_fmea_is_empty_not_an_error(client):
     assert r.json()["systemEffects"] == []
 
 
+def test_importing_when_this_documents_projectid_is_stored_as_an_objectid(
+    client, mongo_url
+):
+    """Regression: the projectId candidate lookup used to only cover both
+    storage types when THIS document's own projectId happened to be a string
+    (str + ObjectId(str)). When reliability_documents stores it as an
+    ObjectId instead, the old code derived two ObjectId candidates and no
+    string one, so a string-typed analyses.projectId matched nothing --
+    indistinguishable from "no FMEA" even though one exists. The fixture
+    above seeds matching types on both sides, which is why it never caught
+    this; here the two sides are deliberately different types."""
+    import asyncio
+
+    doc_id = "6a1f0d50deffe78f6ae2addd"
+    project_id_str = "6a1f0d50deffe78f6ae2adee"
+
+    async def seed():
+        db = AsyncIOMotorClient(mongo_url)[TEST_DB]
+        await db.reliability_documents.insert_one({
+            "_id": ObjectId(doc_id),
+            "projectId": ObjectId(project_id_str),   # stored as ObjectId
+            "name": "doc with ObjectId projectId",
+        })
+        await db.analyses.insert_one({
+            "projectId": project_id_str,             # stored as string
+            "systemEffects": [
+                {"id": "fe9", "title": "Cross-type match", "description": ""},
+            ],
+        })
+
+    asyncio.new_event_loop().run_until_complete(seed())
+
+    r = client.get(f"/api/v1/reliability-standards/{doc_id}/effects/from-fmea")
+    assert r.status_code == 200
+    titles = [e["title"] for e in r.json()["systemEffects"]]
+    assert titles == ["Cross-type match"]
+
+
 # ---- PUT against a document that is not there -------------------------------
 #
 # EffectsRepo.replace() no longer upserts (Task 1 review): a write against a

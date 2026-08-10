@@ -88,10 +88,15 @@ async def effects_from_fmea(
         return {"systemEffects": []}
 
     # FMEA stores projectId as a string in some documents and an ObjectId in
-    # others, so try both rather than silently finding nothing.
-    candidates: list[Any] = [project_id]
+    # others -- and reliability_documents' own projectId can be stored as
+    # either type too, so which side is which cannot be assumed. Normalize to
+    # the string form first (str() is a no-op if project_id already is one)
+    # and derive the ObjectId form from THAT, so both candidates are produced
+    # regardless of which type this document's projectId happens to be.
+    project_id_str = str(project_id)
+    candidates: list[Any] = [project_id_str]
     try:
-        candidates.append(ObjectId(project_id))
+        candidates.append(ObjectId(project_id_str))
     except (InvalidId, TypeError):
         pass
 
