@@ -18,6 +18,9 @@ from app.repositories.effects_repo import EffectsRepo
 
 TEST_DB = "slikworks_effects_test"
 DOC = "6a1f0d50deffe78f6ae2ad9a"
+# Valid 24-hex id, deliberately never inserted -- stands in for "a document_id
+# that matches nothing", distinct from DOC (which the `check` fixture seeds).
+MISSING_DOC = "6a1f0d50deffe78f6ae2ad9b"
 
 
 def _local_mongo() -> str | None:
@@ -54,6 +57,15 @@ def check(mongo_url):
         async def main():
             db = AsyncIOMotorClient(mongo_url)[TEST_DB]
             await db.reliability_documents.delete_many({})
+            # replace() no longer upserts (Finding 1) -- it only ever updates a
+            # document that already exists. Seed one shaped like a real record
+            # (not just a bare _id) so the tests below exercise the same
+            # matched_count path production traffic takes.
+            await db.reliability_documents.insert_one({
+                "_id": ObjectId(DOC),
+                "projectId": "proj-1",
+                "name": "Test Document",
+            })
             return await body(EffectsRepo(db))
 
         return asyncio.run(main())
@@ -73,12 +85,6 @@ def test_a_document_with_nothing_stored_returns_empty_lists(check):
 
 def test_replacing_stores_both_lists(check):
     async def body(repo):
-        # replace() no longer upserts (Finding 1) -- it updates a document
-        # that already exists, same as every other field on a
-        # reliability_documents record. In production that document was
-        # created earlier by ReliabilityDocumentRepo.create(); here a bare
-        # stub is enough since only the effects subdocument is under test.
-        await repo.col.insert_one({"_id": ObjectId(DOC)})
         await repo.replace(DOC, {
             "systemEffects": [{"id": "se1", "title": "SE1",
                                "description": "Loss of output"}],
@@ -95,7 +101,6 @@ def test_replacing_stores_both_lists(check):
 def test_replace_is_a_replace_not_a_merge(check):
     """The editor sends the whole list. A merge would make deletion impossible."""
     async def body(repo):
-        await repo.col.insert_one({"_id": ObjectId(DOC)})
         await repo.replace(DOC, {"systemEffects": [{"id": "a", "title": "A",
                                                     "description": ""}],
                                  "safetyMeasures": []})
@@ -127,13 +132,23 @@ def test_replace_against_a_missing_document_does_not_create_one(check):
     silently inserted a bare {_id, effects, updatedAt} record -- missing every
     field (projectId, name, status, baseNorm) a real document has."""
     async def body(repo):
-        result = await repo.replace(DOC, {
+        before = await repo.col.count_documents({})
+        result = await repo.replace(MISSING_DOC, {
             "systemEffects": [{"id": "x", "title": "X", "description": ""}],
             "safetyMeasures": [],
         })
-        count = await repo.col.count_documents({})
-        return result, count
+        after = await repo.col.count_documents({})
+        return result, before, after
 
-    result, count = check(body)
+    result, before, after = check(body)
     assert result == {"systemEffects": [], "safetyMeasures": []}
-    assert count == 0
+    assert after == before
+
+
+def test_oid_of_a_falsy_value_returns_none():
+    """Regression: ObjectId(None) does not raise -- it manufactures a fresh,
+    random id, so an unguarded _oid() would turn "no id at all" into "a
+    real-looking id that happens to match nothing" instead of signaling
+    absence to the caller."""
+    assert EffectsRepo._oid(None) is None
+    assert EffectsRepo._oid("") is None
