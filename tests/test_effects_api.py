@@ -1,0 +1,145 @@
+# tests/test_effects_api.py
+"""The effects routes, and the FMEA import in particular.
+
+The import reads the SHARED database directly rather than calling the FMEA
+service over HTTP -- every SLIKWORKS backend points at one Mongo, and
+slikworks-fmeda-backend already sources its effects the same way. A network hop
+would add a failure mode for data that is already local.
+"""
+from __future__ import annotations
+
+import os
+
+import pytest
+from bson import ObjectId
+from motor.motor_asyncio import AsyncIOMotorClient
+from fastapi.testclient import TestClient
+
+from app.deps import get_db, verify_supabase_token
+from app.main import app
+
+TEST_DB = "slikworks_effects_api_test"
+DOC_ID = "6a1f0d50deffe78f6ae2ad9a"
+PROJECT_ID = "6a1f0d50deffe78f6ae2adaa"
+FAKE_USER = {"id": "effects-user", "email": "t@slikworks.app"}
+BASE = f"/api/v1/reliability-standards/{DOC_ID}"
+
+
+def _local_mongo() -> str | None:
+    import pymongo
+
+    url = os.getenv("TEST_MONGO_URL", "mongodb://localhost:27017")
+    try:
+        pymongo.MongoClient(url, serverSelectionTimeoutMS=1500).admin.command("ping")
+        return url
+    except Exception:                                           # noqa: BLE001
+        return None
+
+
+@pytest.fixture(scope="module")
+def mongo_url():
+    url = _local_mongo()
+    if url:
+        yield url
+        return
+    try:
+        from testcontainers.mongodb import MongoDbContainer
+    except ImportError:
+        pytest.skip("no local mongod and testcontainers is not installed")
+    try:
+        with MongoDbContainer("mongo:7.0") as container:
+            yield container.get_connection_url()
+    except Exception as exc:                                    # noqa: BLE001
+        pytest.skip(f"no local mongod, and no container: {exc}")
+
+
+@pytest.fixture(scope="module")
+def client(mongo_url):
+    import asyncio
+
+    async def _fake_user():
+        return FAKE_USER
+
+    async def _override_db():
+        yield AsyncIOMotorClient(mongo_url)[TEST_DB]
+
+    app.dependency_overrides[verify_supabase_token] = _fake_user
+    app.dependency_overrides[get_db] = _override_db
+
+    async def seed():
+        db = AsyncIOMotorClient(mongo_url)[TEST_DB]
+        await db.reliability_documents.delete_many({})
+        await db.analyses.delete_many({})
+        await db.reliability_documents.insert_one({
+            "_id": ObjectId(DOC_ID), "projectId": PROJECT_ID, "name": "doc",
+        })
+        # An FMEA analysis shaped as the FMEA backend stores it.
+        await db.analyses.insert_one({
+            "projectId": PROJECT_ID,
+            "systemEffects": [
+                {"id": "fe1", "title": "Loss of assist",
+                 "description": "Driver loses steering assist"},
+                {"id": "fe2", "title": "Unintended output", "description": ""},
+            ],
+        })
+
+    asyncio.new_event_loop().run_until_complete(seed())
+    with TestClient(app) as c:
+        yield c
+    app.dependency_overrides.clear()
+
+
+def test_effects_start_empty(client):
+    got = client.get(f"{BASE}/effects").json()
+    assert got == {"systemEffects": [], "safetyMeasures": []}
+
+
+def test_saving_and_reading_back(client):
+    payload = {
+        "systemEffects": [{"id": "se1", "title": "SE1", "description": "d"}],
+        "safetyMeasures": [{"id": "sm1", "name": "Window comparator",
+                            "description": ""}],
+    }
+    assert client.put(f"{BASE}/effects", json=payload).status_code == 200
+    got = client.get(f"{BASE}/effects").json()
+    assert got["systemEffects"][0]["title"] == "SE1"
+    assert got["safetyMeasures"][0]["name"] == "Window comparator"
+
+
+def test_importing_from_the_projects_fmea(client):
+    """Reads the shared `analyses` collection by projectId, exactly as
+    slikworks-fmeda-backend does."""
+    got = client.get(f"{BASE}/effects/from-fmea").json()
+    titles = [e["title"] for e in got["systemEffects"]]
+    assert titles == ["Loss of assist", "Unintended output"]
+    assert all(e["source"] == "fmea" for e in got["systemEffects"])
+    assert got["systemEffects"][0]["linkedFmeaEffectId"] == "fe1"
+
+
+def test_importing_when_the_project_has_no_fmea_is_empty_not_an_error(client):
+    """A project without an FMEA is normal, not a failure."""
+    r = client.get("/api/v1/reliability-standards/6a1f0d50deffe78f6ae2adbb"
+                   "/effects/from-fmea")
+    assert r.status_code == 200
+    assert r.json()["systemEffects"] == []
+
+
+# ---- PUT against a document that is not there -------------------------------
+#
+# EffectsRepo.replace() no longer upserts (Task 1 review): a write against a
+# document_id that matches nothing returns the SAME {[], []} shape as a
+# legitimate write of two empty lists, so the repo result alone cannot tell
+# "saved" from "silently discarded" apart. The route must check existence
+# itself and fail loudly rather than pass that ambiguity on to the caller.
+
+def test_put_against_an_unknown_document_is_404_not_a_silent_200(client):
+    unknown = "6a1f0d50deffe78f6ae2adcc"  # well-formed id, never seeded
+    r = client.put(f"/api/v1/reliability-standards/{unknown}/effects",
+                   json={"systemEffects": [], "safetyMeasures": []})
+    assert r.status_code == 404
+
+
+def test_put_against_a_malformed_document_id_is_404(client):
+    r = client.put("/api/v1/reliability-standards/not-an-objectid/effects",
+                   json={"systemEffects": [], "safetyMeasures": []})
+    assert r.status_code == 404

@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1 import (
+    effects,
     failure_rate,
     fault_simulation,
     reliability_documents,
@@ -51,6 +52,9 @@ app.include_router(fault_simulation.router, prefix="/api/v1", tags=["fault-simul
 # container in production and cannot run it, and cannot reach a laptop either,
 # so laptops connect out and poll for work here.
 app.include_router(runners.router, prefix="/api/v1", tags=["runners"])
+# System effects and safety measures: the two lists the FMEDA form sheet is
+# judged against. Neither can be derived from a netlist.
+app.include_router(effects.router, prefix="/api/v1", tags=["reliability-standards"])
 
 
 @app.get("/")
