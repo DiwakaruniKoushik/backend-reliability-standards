@@ -22,4 +22,7 @@ WHY IT SHARES THE SERVER'S CODE
     implementation, not two that have to be kept in agreement.
 """
 
-RUNNER_VERSION = "1.0.0"
+# 1.0.1: the job payload no longer carries tstep/tstop -- the deck's own .tran
+# is authoritative. A 1.0.0 runner does float(job["tstep"]) and dies with
+# KeyError on the new payload, so every paired machine must move to this build.
+RUNNER_VERSION = "1.0.1"
