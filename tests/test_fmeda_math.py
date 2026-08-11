@@ -47,3 +47,19 @@ def test_an_unknown_coverage_word_is_treated_as_no_coverage():
     better diagnostics than None."""
     residual, _ = row_failure_rates(100.0, True, "Excellent", False, "None")
     assert residual == pytest.approx(100.0)
+
+
+def test_none_residual_coverage_falls_back_to_no_coverage():
+    """residual_coverage is typed str | None. The `or "None"` fallback must
+    handle the literal Python None -- a row whose coverage word was never
+    set is None, not the string "None" -- and not just an unrecognised word."""
+    residual, _ = row_failure_rates(100.0, True, None, False, "None")
+    assert residual == pytest.approx(100.0)
+
+
+def test_none_latent_coverage_falls_back_to_no_coverage():
+    """Same fallback, exercised on the latent side. cov_r is real here (0.9)
+    so a latent_coverage of None must still zero out cov_l -- not error, and
+    not silently inherit the residual coverage."""
+    _, latent = row_failure_rates(100.0, True, "Medium", True, None)
+    assert latent == pytest.approx(90.0)             # 100 x 0.9 x (1 - 0)

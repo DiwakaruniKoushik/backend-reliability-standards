@@ -46,7 +46,15 @@ class FmedaRow(BaseModel):
     system_effect_title: str = Field("", alias="systemEffectTitle")
 
     # -- AI-filled ------------------------------------------------------------
-    residual_safety_violation: bool = Field(False, alias="residualSafetyViolation")
+    #: Defaults True ("needs evaluation"), not False. row_failure_rates() gates
+    #: entirely on this flag, so a row left at its default must keep carrying
+    #: its full failure rate rather than silently computing (0.0, 0.0) -- which
+    #: would read as "assessed, and this mode cannot violate the safety goal"
+    #: for a row nobody has looked at yet. An unassessed sheet must look
+    #: unassessed, not report a perfect SPFM. Mirrors slikworks-fmeda-backend's
+    #: FormSheetRow, which defaults this same field True: "Default: Yes (needs
+    #: evaluation)".
+    residual_safety_violation: bool = Field(True, alias="residualSafetyViolation")
     residual_rationale: str = Field("", alias="residualRationale")
     residual_safety_measure_id: Optional[str] = Field(None, alias="residualSafetyMeasureId")
     residual_safety_measure_name: str = Field("", alias="residualSafetyMeasureName")
