@@ -105,3 +105,61 @@ def test_row_numbers_are_contiguous_from_one():
                                      ("drift", 50.0, 5.0)])]
     sheet = FmedaSheetService().generate("doc1", comps, EFFECTS, None)
     assert [r.row_number for r in sheet.rows] == [1, 2, 3, 4]
+
+
+def test_rows_accumulate_across_multiple_components_with_different_mode_counts():
+    """Every other test in this file uses a single component, so none of them
+    can tell a correct implementation from one that only reads
+    components[0] or restarts row numbering at each component. Two
+    components with DIFFERENT mode counts close both gaps at once: the
+    total must be the sum of each component's own mode x effect product,
+    and row numbers must run contiguously across the whole sheet, not
+    restart per component.
+    """
+    comps = [
+        comp("c1", "R1", 10.0, [("open_circuit", 60.0, 6.0),
+                                 ("drift", 40.0, 4.0)]),
+        comp("c2", "C1", 5.0, [("open_circuit", 50.0, 2.5),
+                                ("drift", 30.0, 1.5),
+                                ("short_circuit", 20.0, 1.0)]),
+    ]
+    sheet = FmedaSheetService().generate("doc1", comps, EFFECTS, None)
+    # c1: 2 modes x 2 effects = 4 rows. c2: 3 modes x 2 effects = 6 rows.
+    assert len(sheet.rows) == 4 + 6
+    assert [r.row_number for r in sheet.rows] == list(range(1, 11))
+    assert sum(1 for r in sheet.rows if r.component_id == "c1") == 4
+    assert sum(1 for r in sheet.rows if r.component_id == "c2") == 6
+
+
+def test_designator_matching_is_case_insensitive():
+    """The netlist and the BOM disagree about case ("RB" vs "Rb"); the
+    lookup normalises both sides to lower(). Losing that normalisation would
+    make every row for a mismatched-case component silently read as not
+    simulated even though a campaign ran and produced evidence.
+    """
+    comps = [comp("c1", "Rb", 10.0, [("open_circuit", 100.0, 10.0)])]
+    run = {"id": "run1", "runs": [
+        {"designator": "RB", "mode": "open_circuit", "status": "ok",
+         "detected": True, "reasons": ["pp out of band on i(RB)"]},
+    ]}
+    row = FmedaSheetService().generate("doc1", comps, EFFECTS[:1], run).rows[0]
+    assert row.simulated is True
+    assert "pp out of band on i(RB)" in row.local_effect
+
+
+def test_a_failed_simulation_is_not_confused_with_never_attempted():
+    """A fault the campaign tried and that errored is an open risk -- nobody
+    has verified its effect -- not an accepted structural limitation. The
+    two must not render as the same text: collapsing them would let a
+    safety reviewer read "not simulated" for a fault that actually broke
+    the tooling.
+    """
+    comps = [comp("c1", "D1", 20.0, [("open_circuit", 100.0, 20.0)])]
+    run = {"id": "run1", "runs": [
+        {"designator": "D1", "mode": "open_circuit", "status": "failed",
+         "error": "convergence failure at t=1.2ms"},
+    ]}
+    row = FmedaSheetService().generate("doc1", comps, EFFECTS[:1], run).rows[0]
+    assert row.simulated is False
+    assert "convergence failure at t=1.2ms" in row.local_effect
+    assert "not simulated" not in row.local_effect.lower()

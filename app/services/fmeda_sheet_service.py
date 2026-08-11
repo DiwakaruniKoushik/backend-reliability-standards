@@ -14,9 +14,19 @@ WHAT GENERATION DOES AND DOES NOT DECIDE
     is visibly undecided rather than quietly claiming everything is safe.
 
 THE LOCAL EFFECT
-    For a simulated mode it is the campaign's own reason string, the same text
-    the results table shows. For a mode with no circuit representation it says
-    so, because the row still carries failure rate and must appear.
+    Three situations, three distinct texts -- a safety reviewer must be able
+    to tell them apart, because they carry different consequences:
+      - measured: the campaign exercised this mode and reached a verdict.
+        The text is the campaign's own reason string, the same text the
+        results table shows.
+      - attempted but produced no result: the campaign tried this mode and
+        it errored or failed to converge. This is an open risk -- nobody has
+        verified the effect -- and the text names what happened so it is
+        never mistaken for an accepted limitation.
+      - never runnable: no circuit representation, or not part of the last
+        campaign. This is the accepted-limitation case.
+    All three carry failure rate and must appear as a row regardless of
+    which applies; only "measured" sets simulated True.
 """
 
 from __future__ import annotations
@@ -74,6 +84,11 @@ class FmedaSheetService:
                 alpha = float(m.get("percent") or 0.0)
                 fm_rate = float(m.get("lambda_mode") or m.get("lambdaMode") or 0.0)
                 observed = by_fault.get((name.lower(), mode))
+                # "ok" means the campaign reached a verdict. A non-ok entry
+                # is still present in the index (see _index_simulation) but
+                # must not read as simulated=True -- no measurement was
+                # obtained, only an attempt.
+                measured = bool(observed and observed["ok"])
 
                 for eff in effects:
                     number += 1
@@ -87,8 +102,8 @@ class FmedaSheetService:
                         failureModeDistribution=alpha,
                         failureRateFm=fm_rate,
                         localEffect=(observed["text"] if observed else NOT_SIMULATED),
-                        simulated=observed is not None,
-                        simulationDetected=(observed["detected"] if observed else None),
+                        simulated=measured,
+                        simulationDetected=(observed["detected"] if measured else None),
                         systemEffectId=str(eff.get("id", "")),
                         systemEffectTitle=str(eff.get("title", "")),
                     ))
@@ -97,19 +112,35 @@ class FmedaSheetService:
 
     @staticmethod
     def _index_simulation(run: Optional[dict[str, Any]]) -> dict:
-        """(designator, mode) -> what the campaign observed.
+        """(designator, mode) -> what the campaign observed or attempted.
 
         Keyed case-insensitively on the designator: the netlist and the BOM
         disagree about case ("RB" vs "Rb") and a case-sensitive lookup would
         silently mark every simulated mode as not simulated.
+
+        A non-"ok" entry is kept, not discarded. A fault the campaign tried
+        that then errored or failed to converge is a different situation from
+        one with no circuit representation at all: the first is an open risk
+        that should prompt a re-run or manual analysis, the second is an
+        accepted structural limitation. Discarding the entry here would
+        collapse both into the same "not simulated" text and hide that
+        difference from a safety reviewer.
         """
         out: dict[tuple[str, str], dict[str, Any]] = {}
         for r in (run or {}).get("runs") or []:
-            if r.get("status") != "ok":
-                continue
-            reasons = r.get("reasons") or []
-            out[(str(r.get("designator", "")).lower(), r.get("mode", ""))] = {
-                "text": reasons[0] if reasons else "simulated",
-                "detected": bool(r.get("detected")),
-            }
+            key = (str(r.get("designator", "")).lower(), r.get("mode", ""))
+            if r.get("status") == "ok":
+                reasons = r.get("reasons") or []
+                out[key] = {
+                    "ok": True,
+                    "text": reasons[0] if reasons else "simulated",
+                    "detected": bool(r.get("detected")),
+                }
+            else:
+                detail = r.get("error") or r.get("status") or "unknown error"
+                out[key] = {
+                    "ok": False,
+                    "text": f"simulation attempted but produced no result: {detail}",
+                    "detected": None,
+                }
         return out
