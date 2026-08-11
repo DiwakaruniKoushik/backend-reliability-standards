@@ -220,7 +220,7 @@ def test_without_a_paired_machine_the_campaign_is_refused_up_front(server):
 
     r = httpx.post(f"{_api(server)}/reliability-standards/{DOC_ID}/simulation",
                    headers={"Authorization": "Bearer user"}, timeout=30,
-                   json={"tstop": 1e-3, "tstep": 1e-6, "tsettle": 5e-4,
+                   json={"tsettle": 5e-4,
                          "signals": [{"kind": "v", "a": "nled"}]})
     assert r.status_code == 503
     assert "runner" in r.text.lower()
@@ -341,7 +341,7 @@ def runner_result(server):
         started = httpx.post(
             f"{_api(server)}/reliability-standards/{DOC_ID}/simulation",
             headers=auth, timeout=30,
-            json={"tstop": 1e-3, "tstep": 1e-6, "tsettle": 5e-4,
+            json={"tsettle": 5e-4,
                   "signals": [{"kind": "v", "a": "nled"},
                               {"kind": "i", "device": "VCC", "a": "VCC"}]})
         assert started.status_code == 202, started.text

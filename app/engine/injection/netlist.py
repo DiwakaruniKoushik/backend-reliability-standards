@@ -40,10 +40,37 @@ _NODE_COUNT = {
 }
 
 # Directives that describe a SIMULATION rather than a circuit. Stripped before
-# injection so the deck carries only topology; the analysis directive is added
-# back by whoever runs it, from the run's own settings.
+# injection so the deck carries only topology and the one analysis that will run.
+#
+# `.tran` IS DELIBERATELY NOT IN THIS SET
+#     It used to be, and the run's own tstep/tstop were written back in its
+#     place. That silently discarded everything the second and later fields of
+#     the user's directive carried -- above all Tmaxstep, which is the FOURTH
+#     positional field (`.tran <Tstep> <Tstop> [<Tstart> [<Tmaxstep>]]`) and the
+#     only one that bounds the integrator. The SECOND field is a plotting
+#     increment LTspice does not step to, so the two-field line set no ceiling
+#     at all and LTspice fell back to its own default of Tstop/1024.
+#
+#     Measured on a real LTspice 26.0.2, with the UI's old default tstop=1ms
+#     (ceiling 976ns): a 5.5MHz Clapp oscillator collapsed to pp=0.000V -- a
+#     flat DC line -- and a 2.25MHz Colpitts survived but reported 3.71V DC
+#     against a true 11.80V. So the damage scales with how fast the circuit is
+#     relative to Tstop/1024, and it is silent: LTspice exits 0 with no warning.
+#     Both decks, run with their own `.tran 0 100u 0 1n`, now reproduce a direct
+#     LTspice run to the sample.
+#
+#     The modifiers (`uic`, `startup`) were lost to the same rewrite and are
+#     preserved for the same reason -- a deck that needs one must get it. They
+#     are NOT the mechanism here, and adding one is not the repair: appending
+#     `startup` to the regenerated line made both oscillators flatter, not
+#     healthier, because the resolution ceiling is untouched by it.
+#
+#     So the deck's own `.tran` is now authoritative and passes through
+#     untouched. Every OTHER analysis is still stripped: a campaign is a
+#     transient comparison, and a stray `.ac`/`.op`/`.step` would either produce
+#     a .raw this code cannot read or multiply one run into many.
 _STRIP_DIRECTIVES = {
-    ".tran", ".ac", ".dc", ".op", ".meas", ".measure", ".save", ".print",
+    ".ac", ".dc", ".op", ".meas", ".measure", ".save", ".print",
     ".plot", ".four", ".fourier", ".wrdata", ".probe", ".noise", ".tf",
     ".sens", ".step", ".backanno",
 }

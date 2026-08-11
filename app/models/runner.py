@@ -112,8 +112,8 @@ class JobRequest(BaseModel):
 
     job_id: str = Field(..., alias="jobId")
     decks: list[DeckSpec]
-    tstop: float
-    tstep: float
+    #: No tstop/tstep: each deck carries its own `.tran`, so a runner cannot
+    #: apply a time window the server did not simulate against.
     tsettle: float
     signals: list[dict[str, Any]]
     #: Runaway guards, sent rather than hard-coded in the runner so they can be

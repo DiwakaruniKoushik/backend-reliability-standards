@@ -37,6 +37,7 @@ from typing import Any, Callable, Optional
 from app.models.fault_simulation import MeasurementSignal
 from app.services.simulators.ltspice import (
     LTspiceSimulator,
+    MissingAnalysis,
     SimResult,
     SimulatorUnavailable,
 )
@@ -86,9 +87,8 @@ class LocalExecutor:
         #: a simulator build is not evidence a reviewer can check.
         self.provenance: dict[str, Any] = {"ranOn": "server"}
 
-    def execute(self, decks: list[Deck], *, tstep: float, tstop: float,
-                tsettle: float, signals: list[MeasurementSignal],
-                workdir: Path,
+    def execute(self, decks: list[Deck], *, tsettle: float,
+                signals: list[MeasurementSignal], workdir: Path,
                 progress: Optional[Callable[[int, int], None]] = None,
                 ) -> dict[int, SimResult]:
         results: dict[int, SimResult] = {}
@@ -99,10 +99,18 @@ class LocalExecutor:
 
         for n, deck in enumerate(ordered, start=1):
             timeout = GOLDEN_TIMEOUT if deck.fault_id == 0 else fault_timeout
-            res = self.simulator.run(
-                deck.netlist, tstep=tstep, tstop=tstop, tsettle=tsettle,
-                signals=signals, workdir=workdir / f"deck_{deck.fault_id:04d}",
-                timeout=timeout)
+            try:
+                res = self.simulator.run(
+                    deck.netlist, tsettle=tsettle, signals=signals,
+                    workdir=workdir / f"deck_{deck.fault_id:04d}",
+                    timeout=timeout)
+            except MissingAnalysis as exc:
+                # A deck problem, not an environment one, so it becomes a FAILED
+                # result rather than aborting the executor. On the golden deck
+                # that is what the campaign's gate reads to stop with a reason;
+                # SimulatorUnavailable still propagates, because "no LTspice
+                # here" is not something a single deck can be judged on.
+                res = SimResult("failed", error=str(exc))
             results[deck.fault_id] = res
             if deck.fault_id == 0 and res.status == "ok":
                 fault_timeout = max(FAULT_TIMEOUT_FLOOR,
@@ -143,15 +151,18 @@ class AgentExecutor:
     def _await(self, coro, timeout: float = 30.0):
         return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout)
 
-    def execute(self, decks: list[Deck], *, tstep: float, tstop: float,
-                tsettle: float, signals: list[MeasurementSignal],
-                workdir: Path,
+    def execute(self, decks: list[Deck], *, tsettle: float,
+                signals: list[MeasurementSignal], workdir: Path,
                 progress: Optional[Callable[[int, int], None]] = None,
                 ) -> dict[int, SimResult]:
+        # No tstop/tstep: the analysis directive travels inside each deck, so a
+        # runner cannot apply a different time window to the netlist it was
+        # handed. Older runners read `job["tstep"]`/`job["tstop"]` and will
+        # KeyError on this payload -- they must be updated alongside the server.
         payload: dict[str, Any] = {
             "decks": [{"faultId": d.fault_id, "label": d.label,
                        "netlist": d.netlist} for d in decks],
-            "tstop": tstop, "tstep": tstep, "tsettle": tsettle,
+            "tsettle": tsettle,
             "signals": [s.model_dump(by_alias=True) for s in signals],
             "goldenTimeout": GOLDEN_TIMEOUT,
             "faultTimeoutFloor": FAULT_TIMEOUT_FLOOR,

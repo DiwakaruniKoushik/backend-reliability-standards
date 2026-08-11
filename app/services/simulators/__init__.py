@@ -11,16 +11,20 @@ backend rather than reworking the campaign logic.
 
 from app.services.simulators.ltspice import (
     LTspiceSimulator,
+    MissingAnalysis,
     SimResult,
     SimulatorUnavailable,
     UnmeasurableSignal,
     find_ltspice,
+    tran_directive,
 )
 
 __all__ = [
     "LTspiceSimulator",
+    "MissingAnalysis",
     "SimResult",
     "SimulatorUnavailable",
     "UnmeasurableSignal",
     "find_ltspice",
+    "tran_directive",
 ]

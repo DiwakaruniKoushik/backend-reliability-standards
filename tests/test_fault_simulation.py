@@ -22,12 +22,16 @@ from app.services.fault_simulation_service import (
 )
 from app.services.simulators import find_ltspice
 
+# The `.tran` belongs to the DECK, not to the request: stop time, maximum
+# timestep (the fourth field) and any modifiers are the user's to set, and
+# regenerating them here is what used to flatten fast circuits.
 NET = """* fault-injection e2e
 VCC vcc 0 DC 5
 Rs vcc nled 100
 D1 nled 0 DLED
 Rload nled 0 10k
 .model DLED D(IS=1e-20 N=2 RS=5)
+.tran 0 1m 0 1u
 .end
 """
 
@@ -36,8 +40,7 @@ SIGNALS = [{"kind": "v", "a": "nled"}, {"kind": "i", "device": "VCC", "a": "VCC"
 
 def _request(**kw):
     return SimulationRequest.model_validate(
-        {"tstop": 1e-3, "tstep": 1e-6, "tsettle": 5e-4,
-         "signals": SIGNALS, **kw})
+        {"tsettle": 5e-4, "signals": SIGNALS, **kw})
 
 
 def _comp(cid, name, modes, group=""):

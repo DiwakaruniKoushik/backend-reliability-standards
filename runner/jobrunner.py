@@ -55,7 +55,6 @@ def execute_job(job: dict[str, Any], exe: str, work_root: Path,
     try:
         results = LocalExecutor(LTspiceSimulator(exe)).execute(
             decks,
-            tstep=float(job["tstep"]), tstop=float(job["tstop"]),
             tsettle=float(job.get("tsettle") or 0.0),
             signals=_signals(job), workdir=workdir, progress=on_progress,
         )

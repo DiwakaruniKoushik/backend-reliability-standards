@@ -208,8 +208,14 @@ class SimulationRequest(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True)
 
-    tstop: float = Field(..., gt=0)
-    tstep: float = Field(..., gt=0)
+    #: No tstop/tstep. The time window is the deck's own `.tran` directive,
+    #: passed through untouched -- regenerating it here discarded the maximum
+    #: timestep and the `uic`/`startup` modifiers, which is what made
+    #: fast circuits (oscillators above a few hundred kHz) simulate as a flat
+    #: line. See app/services/simulators/ltspice.py.
+    #:
+    #: `tsettle` stays, because it is not a deck setting: it selects the window
+    #: that is MEASURED once the simulation has run.
     tsettle: float = Field(0.0, ge=0)
     signals: list[MeasurementSignal] = Field(..., min_length=1)
     supply_net: Optional[str] = Field(None, alias="supplyNet")

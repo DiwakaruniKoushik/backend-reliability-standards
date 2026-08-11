@@ -73,11 +73,24 @@ def test_designator_lookup_is_case_insensitive():
 
 
 def test_simulation_directives_are_stripped_and_reported():
-    text = "* t\n.tran 1u 1m\nR1 a 0 1k\n.control\nrun\n.endc\n.end\n"
+    text = "* t\n.ac dec 10 1 1meg\nR1 a 0 1k\n.control\nrun\n.endc\n.end\n"
     net, removed = strip_simulation_directives(text)
-    assert ".tran" not in net and "run" not in net
+    assert ".ac" not in net and "run" not in net
     assert "R1 a 0 1k" in net
     assert len(removed) == 2      # reported, not silently dropped
+
+
+def test_the_decks_own_tran_survives_stripping():
+    """The time window belongs to the deck, not to the run settings.
+
+    Rewriting it dropped the maximum timestep and any `uic`/`startup`, which is
+    what made a fast circuit simulate as a flat line.
+    """
+    text = "* t\n.tran 0 200u 0 1n uic\nR1 a 0 1k\n.ac dec 10 1 1meg\n.end\n"
+    net, removed = strip_simulation_directives(text)
+    assert ".tran 0 200u 0 1n uic" in net
+    assert ".ac" not in net
+    assert not any(".tran" in r for r in removed)
 
 
 # ---- the recipe table -------------------------------------------------------

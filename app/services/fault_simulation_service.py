@@ -171,8 +171,7 @@ class FaultSimulationService:
             decks.append(Deck(i, planned.label, apply_fault(netlist, spec)))
 
         results = self.executor.execute(
-            decks, tstep=request.tstep, tstop=request.tstop,
-            tsettle=request.tsettle, signals=request.signals,
+            decks, tsettle=request.tsettle, signals=request.signals,
             workdir=workdir, progress=progress)
 
         golden = results.get(0)

@@ -25,6 +25,7 @@ Rin a vss 100Meg
 Rout a y 100
 .ends
 .tran 1u 1m
+.backanno
 .end
 """
 
@@ -196,6 +197,9 @@ def test_restricting_to_nothing_leaves_the_plan_alone():
 def test_simulation_directives_are_stripped_and_reported():
     plan = build([comp("c1", "R1", [("open_circuit", 100.0, 1.0)])])
     assert any("stripped" in w for w in plan.warnings)
+    # ...but never the analysis. The deck's time window is the user's, and
+    # regenerating it is what used to flatten fast circuits.
+    assert not any(".tran" in w for w in plan.warnings)
 
 
 # ---- preview ----------------------------------------------------------------
@@ -204,4 +208,4 @@ def test_preview_returns_the_faulted_deck_for_inspection():
     out = FaultPlanService().preview(
         NET, InjectionSpec(designator="R1", mode="open_circuit"))
     assert "R1_pin0_open" in out
-    assert ".tran" not in out          # analysis comes from run settings
+    assert ".tran" in out              # the deck's own analysis, carried through

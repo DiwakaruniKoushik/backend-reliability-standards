@@ -23,6 +23,33 @@ FOUR THINGS HERE EXIST BECAUSE THEY WERE BUGS
        through a stiff transient and report success; reading only "did a .raw
        appear" cannot tell that apart from a clean solve.
 
+THE DECK OWNS ITS OWN .TRAN
+    This module used to delete the user's `.tran` and write `.tran <tstep>
+    <tstop>` from two numbers typed into the UI. That is a two-field directive,
+    and LTspice's is four: `.tran <Tstep> <Tstop> [<Tstart> [<Tmaxstep>]]`
+    [modifiers]. The field that bounds the integrator is the FOURTH one --
+    Tmaxstep. The second is a plotting increment LTspice does not step to.
+
+    So the regenerated line set no maximum timestep at all and LTspice fell back
+    to its own default ceiling of Tstop/1024. Measured against LTspice 26.0.2 at
+    the UI's old default tstop=1ms (ceiling 976ns): a 5.5MHz Clapp oscillator
+    came back with pp=0.000V -- a flat DC line -- and a 2.25MHz Colpitts still
+    oscillated but read 3.71V DC against a true 11.80V. The failure therefore
+    scales with the circuit's speed relative to Tstop/1024, and it is silent:
+    LTspice exits 0 and logs no warning, so nothing downstream could tell a
+    flattened run from a healthy one.
+
+    `uic` and `startup` were lost to the same rewrite and are preserved for the
+    same reason, but they are not the mechanism and adding one is not the fix --
+    appending `startup` to the regenerated line flattened BOTH oscillators. Nor
+    do these circuits need one: with the ceiling restored they start unaided
+    from the DC operating point, exactly as they do in the LTspice GUI.
+
+    The user's directive is therefore passed through verbatim and the run
+    carries no tstep/tstop of its own. Only `.save` and `.end` are managed here.
+    `tsettle` stays a RUN setting rather than a deck one: it selects the window
+    that gets MEASURED, and changing it must not change what was simulated.
+
 RUNAWAY GUARDS
     A fault that breaks a circuit sends LTspice's adaptive timestep into a
     spiral: it churns indefinitely and balloons the .raw to hundreds of MB. Two
@@ -94,10 +121,37 @@ class UnmeasurableSignal(ValueError):
     """A requested measurement LTspice cannot express."""
 
 
+class MissingAnalysis(ValueError):
+    """The deck carries no `.tran`, so there is nothing to run.
+
+    Raised rather than defaulted. A guessed time window is not a neutral choice
+    -- it is the single setting that decides whether a circuit's behaviour is
+    resolved at all -- and a guess that silently produced a flat trace is
+    exactly the failure this module now exists to prevent.
+    """
+
+
+def tran_directive(netlist: str) -> Optional[str]:
+    """The deck's `.tran` line, or None.
+
+    The LAST one wins if a deck somehow carries several: that is what a reader
+    scanning top to bottom would take as the effective directive.
+    """
+    found = _TRAN.findall(netlist or "")
+    return found[-1].strip() if found else None
+
+
 #: Target buckets per stored waveform. Two points per bucket (the min and the
-#: max sample in it), so ~800 points -- enough for a chart to be
-#: indistinguishable from the full trace, small enough to keep in the database.
-WAVE_BUCKETS = 400
+#: max sample in it), so ~4000 points per trace.
+#:
+#: Raised from 400 (~800 points) so the stored trace survives ZOOM, not just a
+#: full-width view. At 400 buckets a whole run is legible but zooming into a
+#: window has nothing finer to reveal; at 2000, a window a few percent of the
+#: run wide still resolves individual cycles of a fast oscillator. The full
+#: .raw is still discarded -- this is ~4000 floats per signal, a few tens of KB,
+#: not the megabytes of the raw -- so the storage cost stays negligible while
+#: the client-side zoom (FaultWaveChart) becomes worth having.
+WAVE_BUCKETS = 2000
 
 
 @dataclass
@@ -182,18 +236,25 @@ def save_vectors(signals: Iterable) -> tuple[list[str], dict[str, tuple[str, str
     return ordered, derived
 
 
-def prepare_deck(netlist: str, tstep: float, tstop: float, signals) -> str:
-    """Set the analysis directive and save the measured signals.
+def prepare_deck(netlist: str, signals) -> str:
+    """Save the measured signals. The deck's own `.tran` is left alone.
 
-    Device lines, models and subcircuits are left exactly as written -- only
-    `.tran` and `.save` are managed.
+    Device lines, models, subcircuits AND the analysis directive are left
+    exactly as written -- only `.save` and `.end` are managed. See the module
+    docstring for why the `.tran` is no longer rewritten.
     """
+    if tran_directive(netlist) is None:
+        raise MissingAnalysis(
+            "this netlist has no .tran directive, so there is no analysis to "
+            "run. Add one to the deck before uploading it -- for example "
+            "'.tran 0 200u 0 1n', where the fourth field is the maximum "
+            "timestep. LTspice writes this line into the .net it exports when "
+            "you set a simulation command on the schematic."
+        )
     vectors, _ = save_vectors(signals)
-    net = _TRAN.sub("", netlist)
-    net = _END.sub("", net).rstrip("\n")
+    net = _END.sub("", netlist).rstrip("\n")
     save_line = ".save " + " ".join(vectors) if vectors else ""
-    tran = f".tran {tstep:.9g} {tstop:.9g}"
-    return "\n".join(x for x in [net, tran, save_line, ".end"] if x) + "\n"
+    return "\n".join(x for x in [net, save_line, ".end"] if x) + "\n"
 
 
 def parse_raw(path: Path, wanted: Optional[list[str]] = None) -> dict[str, np.ndarray]:
@@ -296,9 +357,8 @@ class LTspiceSimulator:
     def available(self) -> bool:
         return bool(self.exe)
 
-    def run(self, netlist: str, *, tstep: float, tstop: float, tsettle: float,
-            signals, workdir: Path, timeout: float = 600.0,
-            capture_waves: bool = True) -> SimResult:
+    def run(self, netlist: str, *, tsettle: float, signals, workdir: Path,
+            timeout: float = 600.0, capture_waves: bool = True) -> SimResult:
         if not self.exe:
             raise SimulatorUnavailable(
                 "LTspice was not found. Set LTSPICE_PATH, or run this campaign "
@@ -307,8 +367,7 @@ class LTspiceSimulator:
         workdir = Path(workdir)
         workdir.mkdir(parents=True, exist_ok=True)
         deck = workdir / "run.net"
-        deck.write_text(prepare_deck(netlist, tstep, tstop, signals),
-                        encoding="utf-8")
+        deck.write_text(prepare_deck(netlist, signals), encoding="utf-8")
         raw, log = deck.with_suffix(".raw"), deck.with_suffix(".log")
 
         started = time.monotonic()

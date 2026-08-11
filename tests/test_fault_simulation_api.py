@@ -240,7 +240,7 @@ def test_preview_returns_the_faulted_deck(client):
     assert r.status_code == 200, r.text
     net = r.json()["netlist"]
     assert "Rs_pin0_open" in net
-    assert ".tran" not in net      # analysis comes from the run settings
+    assert ".tran" in net          # the deck's own analysis, carried through
 
 
 def test_preview_of_an_impossible_fault_explains_itself(client):
@@ -257,7 +257,7 @@ def finished_run(client):
     if find_ltspice() is None:
         pytest.skip("LTspice not installed")
     r = client.post(f"{BASE}/simulation", json={
-        "tstop": 1e-3, "tstep": 1e-6, "tsettle": 5e-4,
+        "tsettle": 5e-4,
         "signals": [{"kind": "v", "a": "nled"},
                     {"kind": "i", "device": "VCC", "a": "VCC"}],
     })
@@ -311,7 +311,7 @@ def test_the_run_records_the_settings_that_produced_it(finished_run):
     living only in the browser that launched it.
     """
     s = finished_run["settings"]
-    assert s["tstop"] == 1e-3 and s["tsettle"] == 5e-4
+    assert s["tran"] == ".tran 1u 1m" and s["tsettle"] == 5e-4
     assert {sig["a"] for sig in s["signals"]} == {"nled", "VCC"}
     assert set(s["faults"]) == {"Rs:open_circuit", "D1:short_circuit"}
 

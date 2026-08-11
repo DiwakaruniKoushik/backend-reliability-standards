@@ -53,7 +53,7 @@ from app.services.fault_simulation_service import (
     GoldenFailed,
 )
 from app.services.simulators import SimulatorUnavailable, UnmeasurableSignal, find_ltspice
-from app.services.simulators.ltspice import can_measure_current
+from app.services.simulators.ltspice import can_measure_current, tran_directive
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -174,6 +174,11 @@ async def measurables(
     net, _ = strip_simulation_directives(netlist)
     inv = build_inventory(net)
     return {
+        #: The deck's own analysis directive, shown rather than asked for: the
+        #: time window is whatever the uploaded netlist says, and a user who
+        #: cannot see it has no way to tell why a run resolved what it did.
+        #: null means the deck has none and cannot be simulated.
+        "tran": tran_directive(net),
         "nodes": [n for n in inv.nodes if n != "0"],
         "devices": [
             {"designator": c.designator, "type": c.ctype,
@@ -260,6 +265,21 @@ async def start_simulation(
     except UnmeasurableSignal as exc:
         raise HTTPException(422, str(exc)) from exc
 
+    # Same reasoning for the analysis directive: the deck supplies it now, so a
+    # deck without one can be refused here instead of becoming a campaign that
+    # starts, runs the golden deck and only then discovers there is nothing to
+    # simulate. Checked against the STRIPPED text, because a `tran` written
+    # inside a `.control` block is an ngspice idiom that does not survive.
+    tran = tran_directive(strip_simulation_directives(netlist)[0])
+    if tran is None:
+        raise HTTPException(
+            422,
+            "this document's netlist has no .tran directive, so there is no "
+            "analysis to run. The time window comes from the deck itself -- add "
+            "a line such as '.tran 0 200u 0 1n' (the fourth field is the "
+            "maximum timestep) and re-upload it.",
+        )
+
     repo = FaultRunRepo(db)
     run = await repo.create(
         document_id=document_id, project_id=str(doc.get("projectId", "")),
@@ -271,8 +291,12 @@ async def start_simulation(
         # (meaning "all"), and what actually ran is the useful thing to restore.
         settings={
             "signals": [s.model_dump(by_alias=True) for s in request.signals],
-            "tstop": request.tstop,
-            "tstep": request.tstep,
+            #: The directive the decks actually carried, not a pair of numbers
+            #: this service chose. Recorded verbatim because it is the whole
+            #: time window -- stop time, maximum timestep and any `uic` /
+            #: `startup` modifier -- and a stored coverage figure is not
+            #: interpretable without it.
+            "tran": tran,
             "tsettle": request.tsettle,
             "supplyNet": request.supply_net,
             "faults": [f.label for f in plan.faults],
