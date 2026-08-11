@@ -24,5 +24,8 @@ WHY IT SHARES THE SERVER'S CODE
 
 # 1.0.1: the job payload no longer carries tstep/tstop -- the deck's own .tran
 # is authoritative. A 1.0.0 runner does float(job["tstep"]) and dies with
-# KeyError on the new payload, so every paired machine must move to this build.
-RUNNER_VERSION = "1.0.1"
+# KeyError on the new payload, so every paired machine must move off 1.0.0.
+# 1.0.2: re-pairing while the runner was already polling did not take effect
+# (Supervisor.start() saw the live thread and returned), so the loop kept using
+# the deleted token and the machine stayed offline. restart() now swaps it.
+RUNNER_VERSION = "1.0.2"

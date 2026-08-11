@@ -64,22 +64,50 @@ class Supervisor:
     # -- lifecycle ------------------------------------------------------------
 
     def start(self) -> None:
-        """Begin polling in a daemon thread. A no-op while unpaired."""
+        """Begin polling in a daemon thread.
+
+        A no-op while unpaired, and a no-op if a loop is already running. To
+        SWAP IN a freshly-paired token, call restart(), not start(): start()
+        deliberately refuses to spawn a second loop beside a live one, so on its
+        own it can never replace the token the running loop is already using.
+        """
         cfg = self.reload_config()
         if cfg is None or not cfg.runner_token:
             self._set(RunnerState.UNPAIRED)
             return
         if self._thread is not None and self._thread.is_alive():
             return
-        self._stopping.clear()
-        self._thread = threading.Thread(target=self._run, args=(cfg,), daemon=True)
+        # A FRESH stop event per loop, handed to the thread explicitly rather
+        # than read from self inside _run. restart() sets the previous loop's
+        # event to end it; one shared flag would let the two loops race across a
+        # restart -- clearing it for the new loop would un-stop the old one, and
+        # setting it to stop the old one would stop the new one too.
+        self._stopping = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run, args=(cfg, self._stopping), daemon=True)
         self._thread.start()
 
-    def _run(self, cfg) -> None:
+    def restart(self) -> None:
+        """Replace the running loop with one that uses the current config token.
+
+        Called after re-pairing. start() alone sees the old thread still alive
+        and returns, so without this the loop keeps polling with the previous
+        (now-deleted) token and the machine never comes back online -- the exact
+        failure a re-pair is meant to cure. The old loop is signalled and
+        forgotten; it exits after its next poll (immediate once its stale token
+        is rejected), while the new loop starts straight away on the reloaded
+        token.
+        """
+        if self._thread is not None and self._thread.is_alive():
+            self._stopping.set()
+            self._thread = None
+        self.start()
+
+    def _run(self, cfg, stop) -> None:
         from runner.__main__ import run_loop
 
         try:
-            run_loop(cfg, on_state=self._set, stop=self._stopping)
+            run_loop(cfg, on_state=self._set, stop=stop)
         except Exception:                                        # noqa: BLE001
             log.exception("supervisor thread died")
             self._set(RunnerState.OFFLINE, "stopped after an error — see log")

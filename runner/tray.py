@@ -77,8 +77,11 @@ class TrayApp:
             log.exception("could not launch the pairing dialog")
             return
         if rc == 0:
-            log.info("paired; starting the poll loop")
-            self.sup.start()
+            # restart(), not start(): a loop may already be running with the
+            # PREVIOUS token (a re-pair after the old machine was deleted), and
+            # start() would see it alive and never pick up the new token.
+            log.info("paired; restarting the poll loop with the new token")
+            self.sup.restart()
         self._on_state(self.sup.state, self.sup.detail)
 
     def _on_open_web(self) -> None:
