@@ -1,0 +1,79 @@
+# app/models/fmeda_sheet.py
+"""
+One FMEDA form-sheet row: component x failure mode x system effect.
+
+CARTESIAN BY DESIGN
+    Every system effect gets a row for every failure mode, matching
+    slikworks-fmeda-backend. The AI does not choose which effect applies -- it
+    answers, per row, whether THIS mode can cause THIS effect, and says so
+    through residualSafetyViolation plus a rationale. "No" is how a row records
+    that the effect does not apply.
+"""
+
+from __future__ import annotations
+
+from typing import Optional
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class FmedaRow(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: str
+    row_number: int = Field(..., alias="rowNumber")
+
+    # -- generated from the document -----------------------------------------
+    component_id: str = Field(..., alias="componentId")
+    component_name: str = Field(..., alias="componentName")
+    component_failure_rate: float = Field(..., alias="componentFailureRate")   # lambda
+    failure_mode: str = Field(..., alias="failureMode")
+    failure_mode_distribution: float = Field(..., alias="failureModeDistribution")  # alpha
+    failure_rate_fm: float = Field(..., alias="failureRateFm")                 # lambda x alpha
+
+    # -- from the fault simulation -------------------------------------------
+    #: What was observed, e.g. "pp out of band on i(D1): 2.134e-10 -> 1.465e-15",
+    #: or why nothing was, e.g. "not simulated - no circuit representation".
+    local_effect: str = Field("", alias="localEffect")
+    #: True only when a campaign actually exercised this mode.
+    simulated: bool = False
+    #: The campaign's verdict, kept as EVIDENCE. It is not coverage: the
+    #: measured node is an observation point, not a declared safety mechanism.
+    simulation_detected: Optional[bool] = Field(None, alias="simulationDetected")
+
+    # -- the row's system effect ---------------------------------------------
+    system_effect_id: str = Field(..., alias="systemEffectId")
+    system_effect_title: str = Field("", alias="systemEffectTitle")
+
+    # -- AI-filled ------------------------------------------------------------
+    residual_safety_violation: bool = Field(False, alias="residualSafetyViolation")
+    residual_rationale: str = Field("", alias="residualRationale")
+    residual_safety_measure_id: Optional[str] = Field(None, alias="residualSafetyMeasureId")
+    residual_safety_measure_name: str = Field("", alias="residualSafetyMeasureName")
+    residual_coverage: str = Field("None", alias="residualCoverage")
+    #: "ai" until a human edits the row, then "user". Nothing generated should
+    #: be indistinguishable from something a person decided.
+    residual_source: str = Field("ai", alias="residualSource")
+
+    # -- user-filled, as in FMEDA today --------------------------------------
+    latent_safety_violation: bool = Field(False, alias="latentSafetyViolation")
+    latent_safety_measure_id: Optional[str] = Field(None, alias="latentSafetyMeasureId")
+    latent_safety_measure_name: str = Field("", alias="latentSafetyMeasureName")
+    latent_coverage: str = Field("None", alias="latentCoverage")
+
+    # -- computed -------------------------------------------------------------
+    residual_failure_rate: float = Field(0.0, alias="residualFailureRate")
+    latent_failure_rate: float = Field(0.0, alias="latentFailureRate")
+
+    notes: str = ""
+
+
+class FmedaSheet(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    document_id: str = Field(..., alias="documentId")
+    rows: list[FmedaRow] = Field(default_factory=list)
+    generated_at: Optional[str] = Field(None, alias="generatedAt")
+    #: Which simulation run supplied the local effects, if any.
+    simulation_run_id: Optional[str] = Field(None, alias="simulationRunId")
+    warnings: list[str] = Field(default_factory=list)
