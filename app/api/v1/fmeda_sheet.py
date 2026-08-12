@@ -26,6 +26,7 @@ from app.repositories.fmeda_sheet_repo import FmedaSheetRepo
 from app.repositories.reliability_component_repo import ReliabilityComponentRepo
 from app.services.fmeda_ai_service import FmedaAiService
 from app.services.fmeda_math import row_failure_rates
+from app.services.fmeda_metrics import compute_metrics
 from app.services.fmeda_sheet_service import FmedaSheetService
 
 logger = logging.getLogger(__name__)
@@ -141,3 +142,31 @@ async def put_sheet(
     _apply_rates(sheet)
     return await FmedaSheetRepo(db).replace(
         document_id, sheet.model_dump(by_alias=True))
+
+
+@router.get("/reliability-standards/{document_id}/fmeda/metrics")
+async def get_metrics(
+    document_id: str,
+    user: Annotated[dict, Depends(verify_supabase_token)],
+    lifetimeHours: float = 10000.0,
+    db=Depends(get_db),
+) -> dict[str, Any]:
+    """Metrics computed from the STORED sheet.
+
+    Recomputed on read rather than cached: the sheet is edited constantly and a
+    stale metric is worse than a slow one. Same 404-before-work reasoning as
+    generate_sheet/put_sheet: an unknown or malformed document_id must not
+    silently compute a "no data" response indistinguishable from a real,
+    empty document.
+    """
+    await _require_document(document_id, db)
+
+    effects = await EffectsRepo(db).get(document_id)
+    sheet = await FmedaSheetRepo(db).get(document_id) or {"rows": []}
+    # rows are stored via FmedaSheet.model_dump(by_alias=True) (see
+    # generate_sheet/put_sheet), so they are already plain dicts keyed by the
+    # same camelCase names compute_metrics indexes by (systemEffectId,
+    # failureRateFm, residualFailureRate, ...) -- no reshaping needed, and
+    # NEVER recompute rates here: compute_metrics consumes what is stored.
+    return compute_metrics(sheet.get("rows") or [],
+                           effects["systemEffects"], lifetimeHours)

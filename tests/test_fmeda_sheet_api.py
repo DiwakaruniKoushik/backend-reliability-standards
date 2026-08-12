@@ -31,6 +31,20 @@ COMPONENTS = [{
                              "lambda_mode": 20.0}]},
 }]
 
+# The document's one system effect plus its one safety measure, exactly as
+# seeded below. Also reused by the metrics tests to re-seed this document's
+# effects: test_generating_without_system_effects_explains_itself clears them
+# via a direct DB write partway through the file and never restores them, and
+# the `client` fixture is module-scoped -- one shared Mongo instance across
+# every test here, in file order -- so a later test cannot assume this
+# document still has a system effect unless it puts one back itself.
+EFFECTS_SEED = {
+    "systemEffects": [{"id": "se1", "title": "Loss of output",
+                       "description": ""}],
+    "safetyMeasures": [{"id": "sm1", "name": "Window comparator",
+                        "description": ""}],
+}
+
 
 def _local_mongo() -> str | None:
     import pymongo
@@ -80,12 +94,7 @@ def client(mongo_url):
             await db[c].delete_many({})
         await db.reliability_documents.insert_one({
             "_id": ObjectId(DOC_ID), "projectId": PROJECT_ID, "name": "doc",
-            "effects": {
-                "systemEffects": [{"id": "se1", "title": "Loss of output",
-                                   "description": ""}],
-                "safetyMeasures": [{"id": "sm1", "name": "Window comparator",
-                                    "description": ""}],
-            },
+            "effects": EFFECTS_SEED,
         })
         await db.reliability_components.insert_many(COMPONENTS)
 
@@ -213,3 +222,69 @@ def test_generating_against_a_malformed_document_id_is_404(client):
     r = client.post(
         "/api/v1/reliability-standards/not-an-objectid/fmeda/generate")
     assert r.status_code == 404
+
+
+# ---- GET .../fmeda/metrics against a document that is not there --------------
+#
+# Unlike get_sheet, the metrics route must tell "unknown document" apart from
+# "a real document with no rows yet" -- both would otherwise look identical
+# (an empty systemEffectMetrics/all-hasData-false response), so it calls
+# _require_document like the write routes above, even though it never writes.
+
+def test_metrics_against_an_unknown_document_is_404(client):
+    unknown = "6a1f0d50deffe78f6ae2adee"  # well-formed id, never seeded
+    r = client.get(f"/api/v1/reliability-standards/{unknown}/fmeda/metrics")
+    assert r.status_code == 404
+
+
+def test_metrics_against_a_malformed_document_id_is_404(client):
+    r = client.get(
+        "/api/v1/reliability-standards/not-an-objectid/fmeda/metrics")
+    assert r.status_code == 404
+
+
+def test_metrics_are_served_for_each_system_effect(client, mongo_url):
+    import asyncio
+
+    async def restore_effects():
+        # test_generating_without_system_effects_explains_itself (above)
+        # clears this document's effects via a direct DB write and never
+        # restores them. Re-seed rather than depend on running only right
+        # after a specific earlier test -- see EFFECTS_SEED's docstring.
+        db = AsyncIOMotorClient(mongo_url)[TEST_DB]
+        await db.reliability_documents.update_one(
+            {"_id": ObjectId(DOC_ID)}, {"$set": {"effects": EFFECTS_SEED}})
+
+    asyncio.new_event_loop().run_until_complete(restore_effects())
+
+    client.post(f"{BASE}/fmeda/generate")
+    got = client.get(f"{BASE}/fmeda/metrics?lifetimeHours=10000").json()
+    assert got["lifetimeHours"] == 10000
+    m = got["systemEffectMetrics"][0]
+    assert m["systemEffectTitle"] == "Loss of output"
+    # stub AI set Medium coverage on a 20 FIT mode -> residual 2.0 of 20.0
+    assert m["totalFailureRate"] == pytest.approx(20.0)
+    assert m["totalResidualFailureRate"] == pytest.approx(2.0)
+    assert m["spfm"] == pytest.approx(0.9)
+
+
+def test_metrics_before_any_sheet_exists_report_no_data(client, mongo_url):
+    import asyncio
+
+    async def restore_effects():
+        db = AsyncIOMotorClient(mongo_url)[TEST_DB]
+        await db.reliability_documents.update_one(
+            {"_id": ObjectId(DOC_ID)}, {"$set": {"effects": EFFECTS_SEED}})
+
+    async def clear_sheet():
+        db = AsyncIOMotorClient(mongo_url)[TEST_DB]
+        await db.fmeda_sheets.delete_many({})
+
+    asyncio.new_event_loop().run_until_complete(restore_effects())
+    asyncio.new_event_loop().run_until_complete(clear_sheet())
+    got = client.get(f"{BASE}/fmeda/metrics").json()
+    # all() over an empty list is vacuously True, so a broken effects lookup
+    # (e.g. this same document-effects-pollution hazard) would silently pass
+    # this assertion -- pin a real, non-empty list first.
+    assert got["systemEffectMetrics"], "expected the seeded system effect"
+    assert all(not m["hasData"] for m in got["systemEffectMetrics"])
