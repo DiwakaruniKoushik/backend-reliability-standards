@@ -13,7 +13,10 @@ from __future__ import annotations
 import logging
 from typing import Annotated, Any
 
+from bson import ObjectId
+from bson.errors import InvalidId
 from fastapi import APIRouter, Depends, HTTPException
+from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.deps import get_db, verify_supabase_token
 from app.models.fmeda_sheet import FmedaSheet
@@ -27,6 +30,29 @@ from app.services.fmeda_sheet_service import FmedaSheetService
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+async def _require_document(document_id: str, db: AsyncIOMotorDatabase) -> None:
+    """404 a document_id that is malformed OR simply matches nothing.
+
+    FmedaSheetRepo.replace() upserts, so without this check a PUT (or a
+    generate) against an unknown or mistyped id would silently create a
+    sheet keyed to nothing and return 200 -- the same defect Task 1's review
+    found in EffectsRepo, fixed there by dropping the upsert and adding this
+    exact check in put_effects. Malformed reads as 404, not 400, matching
+    the convention ReliabilityDocumentRepo and reliability_documents.py
+    already established: a caller cannot tell "no such id" from "not even a
+    valid id" apart, and both mean the same thing here -- there is nothing
+    to act on.
+    """
+    try:
+        oid = ObjectId(document_id)
+    except (InvalidId, TypeError):
+        raise HTTPException(404, "unknown document")
+
+    exists = await db.reliability_documents.find_one({"_id": oid}, {"_id": 1})
+    if exists is None:
+        raise HTTPException(404, "unknown document")
 
 
 def _apply_rates(sheet: FmedaSheet) -> FmedaSheet:
@@ -53,6 +79,15 @@ async def generate_sheet(
     modes, effects and simulation as they stand now, so merging would leave
     rows describing a state that no longer exists.
     """
+    # Before anything else: EffectsRepo.get() on an unknown id returns the
+    # SAME empty shape as a real document that just has no effects yet, so
+    # the 422 below would otherwise fire for "this document doesn't exist"
+    # and tell the caller to go add an effect on a document they can't open.
+    # Checking existence first, and before any component/simulation reads or
+    # a call to the assistant, means there is no work spent on a document
+    # that isn't there.
+    await _require_document(document_id, db)
+
     effects = await EffectsRepo(db).get(document_id)
     if not effects["systemEffects"]:
         raise HTTPException(
@@ -98,6 +133,11 @@ async def put_sheet(
     db=Depends(get_db),
 ) -> dict[str, Any]:
     """Save edits. Rates are recomputed from the columns, never taken as sent."""
+    # Same reasoning as generate_sheet: FmedaSheetRepo.replace() upserts, so
+    # without this check a PUT against an unknown or malformed document_id
+    # would silently create a sheet keyed to nothing and return 200.
+    await _require_document(document_id, db)
+
     _apply_rates(sheet)
     return await FmedaSheetRepo(db).replace(
         document_id, sheet.model_dump(by_alias=True))

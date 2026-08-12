@@ -165,3 +165,51 @@ def test_generating_without_system_effects_explains_itself(client, mongo_url):
     r = client.post(f"{BASE}/fmeda/generate")
     assert r.status_code == 422
     assert "system effect" in r.json()["detail"].lower()
+
+
+# ---- generate/PUT against a document that is not there -----------------------
+#
+# FmedaSheetRepo.replace() upserts, so the routes themselves must refuse a
+# document_id that matches nothing or is malformed -- exactly like
+# effects.py's put_effects -- otherwise a stale tab or a typo'd id would
+# silently create a sheet keyed to nothing and come back 200.
+
+def test_put_against_an_unknown_document_is_404_and_does_not_create_a_sheet(
+    client, mongo_url
+):
+    """The status code alone can't catch an upsert regression: a 404 that
+    still lets the repo write would leave a phantom sheet behind. Count the
+    collection before and after so a wrongly-created document fails the test
+    even if someone "fixes" only the status code."""
+    import asyncio
+
+    unknown = "6a1f0d50deffe78f6ae2adcc"  # well-formed id, never seeded
+
+    async def sheet_count() -> int:
+        db = AsyncIOMotorClient(mongo_url)[TEST_DB]
+        return await db.fmeda_sheets.count_documents({})
+
+    before = asyncio.new_event_loop().run_until_complete(sheet_count())
+    r = client.put(f"/api/v1/reliability-standards/{unknown}/fmeda",
+                   json={"documentId": unknown, "rows": []})
+    assert r.status_code == 404
+    after = asyncio.new_event_loop().run_until_complete(sheet_count())
+    assert after == before
+
+
+def test_generating_against_an_unknown_document_is_404(client):
+    unknown = "6a1f0d50deffe78f6ae2addd"  # well-formed id, never seeded
+    r = client.post(f"/api/v1/reliability-standards/{unknown}/fmeda/generate")
+    assert r.status_code == 404
+
+
+def test_put_against_a_malformed_document_id_is_404(client):
+    r = client.put("/api/v1/reliability-standards/not-an-objectid/fmeda",
+                   json={"documentId": "not-an-objectid", "rows": []})
+    assert r.status_code == 404
+
+
+def test_generating_against_a_malformed_document_id_is_404(client):
+    r = client.post(
+        "/api/v1/reliability-standards/not-an-objectid/fmeda/generate")
+    assert r.status_code == 404
