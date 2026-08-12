@@ -231,6 +231,25 @@ def test_generating_against_a_malformed_document_id_is_404(client):
 # (an empty systemEffectMetrics/all-hasData-false response), so it calls
 # _require_document like the write routes above, even though it never writes.
 
+def test_metrics_requires_authentication(client):
+    """get_metrics keeps Depends(verify_supabase_token) like the write routes
+    in this file (fmeda_sheet.py:150) -- nothing else here defends that,
+    because the `client` fixture overrides the dependency for every request
+    in the module. Popping the override for exactly one request exercises
+    the REAL dependency (its missing-header branch, so no live Supabase call
+    is needed) and restoring it in `finally` keeps every other test in this
+    file unaffected. Same pop-then-restore idiom as test_runner_e2e.py's
+    test_the_installer_download_requires_a_session, which establishes that
+    toggling this particular module-scoped override mid-run is safe.
+    """
+    override = app.dependency_overrides.pop(verify_supabase_token)
+    try:
+        r = client.get(f"{BASE}/fmeda/metrics")
+    finally:
+        app.dependency_overrides[verify_supabase_token] = override
+    assert r.status_code == 401
+
+
 def test_metrics_against_an_unknown_document_is_404(client):
     unknown = "6a1f0d50deffe78f6ae2adee"  # well-formed id, never seeded
     r = client.get(f"/api/v1/reliability-standards/{unknown}/fmeda/metrics")
@@ -246,29 +265,158 @@ def test_metrics_against_a_malformed_document_id_is_404(client):
 def test_metrics_are_served_for_each_system_effect(client, mongo_url):
     import asyncio
 
+    # A second effect, not in EFFECTS_SEED: this test is named "for each
+    # system effect" but a route that silently returned only
+    # systemEffectMetrics[0] would still pass it against a single seeded
+    # effect -- the reviewer confirmed exactly that mutant survives.
+    SECOND_EFFECT = {"id": "se2", "title": "Loss of input", "description": ""}
+
     async def restore_effects():
         # test_generating_without_system_effects_explains_itself (above)
         # clears this document's effects via a direct DB write and never
         # restores them. Re-seed rather than depend on running only right
         # after a specific earlier test -- see EFFECTS_SEED's docstring.
         db = AsyncIOMotorClient(mongo_url)[TEST_DB]
+        effects = {
+            "systemEffects": EFFECTS_SEED["systemEffects"] + [SECOND_EFFECT],
+            "safetyMeasures": EFFECTS_SEED["safetyMeasures"],
+        }
         await db.reliability_documents.update_one(
-            {"_id": ObjectId(DOC_ID)}, {"$set": {"effects": EFFECTS_SEED}})
+            {"_id": ObjectId(DOC_ID)}, {"$set": {"effects": effects}})
 
     asyncio.new_event_loop().run_until_complete(restore_effects())
 
-    client.post(f"{BASE}/fmeda/generate")
-    got = client.get(f"{BASE}/fmeda/metrics?lifetimeHours=10000").json()
-    assert got["lifetimeHours"] == 10000
-    m = got["systemEffectMetrics"][0]
-    assert m["systemEffectTitle"] == "Loss of output"
+    gen = client.post(f"{BASE}/fmeda/generate")
+    assert gen.status_code == 200, gen.text
+
+    # Generation is Cartesian (one component x one mode x each effect), so
+    # this now produces 2 rows, one per effect. Give the se1 row a latent
+    # violation so ITS pmhf actually depends on lifetimeHours -- with
+    # latent == 0 (all generate alone leaves it at; the AI stub never sets
+    # latentSafetyViolation) pmhf collapses to `residual` for every lifetime,
+    # which is exactly how "lifetimeHours never reaches compute_metrics" and
+    # "the query param silently renamed" both survived mutation testing.
+    sheet = client.get(f"{BASE}/fmeda").json()
+    se1_row = next(r for r in sheet["rows"] if r["systemEffectId"] == "se1")
+    se1_row["latentSafetyViolation"] = True
+    se1_row["latentCoverage"] = "Low"
+    saved = client.put(f"{BASE}/fmeda", json=sheet).json()
+    se1_saved = next(r for r in saved["rows"] if r["systemEffectId"] == "se1")
+    # residualCoverage is still "Medium" (set by the AI stub at generate time
+    # and left untouched here) -> cov_r 0.9, residual = 20 x (1-0.9) = 2.0
+    # latentCoverage "Low" -> cov_l 0.6, latent = 20 x 0.9 x (1-0.6) = 7.2
+    assert se1_saved["residualFailureRate"] == pytest.approx(2.0)
+    assert se1_saved["latentFailureRate"] == pytest.approx(7.2)
+
+    # A NON-default lifetime: 10000 is both the route's own default
+    # (fmeda_sheet.py) and compute_metrics's default (fmeda_metrics.py), so
+    # requesting it cannot tell "the query value reached compute_metrics"
+    # apart from "compute_metrics quietly fell back to its own default".
+    # 25000 can.
+    got = client.get(f"{BASE}/fmeda/metrics?lifetimeHours=25000").json()
+    assert got["lifetimeHours"] == 25000
+
+    metrics = got["systemEffectMetrics"]
+    assert len(metrics) == 2, "expected one metrics block per system effect"
+
+    m1 = next(m for m in metrics if m["systemEffectId"] == "se1")
+    assert m1["systemEffectTitle"] == "Loss of output"
     # stub AI set Medium coverage on a 20 FIT mode -> residual 2.0 of 20.0
-    assert m["totalFailureRate"] == pytest.approx(20.0)
-    assert m["totalResidualFailureRate"] == pytest.approx(2.0)
-    assert m["spfm"] == pytest.approx(0.9)
+    assert m1["totalFailureRate"] == pytest.approx(20.0)
+    assert m1["totalResidualFailureRate"] == pytest.approx(2.0)
+    assert m1["spfm"] == pytest.approx(0.9)
+    # pmhf = residual + (dpf_detected x latent x lifetimeHours x 1e-9)
+    #   dpf_detected = failureRateFm x cov_r(residual) = 20 x 0.9 = 18.0
+    #   pmhf = 2.0 + (18.0 x 7.2 x 25000 x 1e-9)
+    #        = 2.0 + (129.6 x 25000 x 1e-9)
+    #        = 2.0 + (3240000 x 1e-9)
+    #        = 2.0 + 0.00324
+    #        = 2.00324
+    # At the 10000 default this would instead be
+    # 2.0 + (18.0 x 7.2 x 10000 x 1e-9) = 2.001296 -- a different number, so
+    # this assertion actually depends on 25000 having reached compute_metrics.
+    assert m1["pmhf"] == pytest.approx(2.00324)
+
+    m2 = next(m for m in metrics if m["systemEffectId"] == "se2")
+    assert m2["systemEffectTitle"] == "Loss of input"
+    assert m2["hasData"] is True
+
+
+def test_metrics_report_the_stored_rate_not_a_recomputed_one(client, mongo_url):
+    """The commit's headline claim, from its own message and get_metrics's
+    docstring (fmeda_sheet.py): rates are never recomputed on read, only on
+    generate/PUT. Every other test's seeded data is self-consistent --
+    residualFailureRate already equals what row_failure_rates() would derive
+    from that same row's own columns -- so a route that WRONGLY recomputed on
+    every read would still pass all of them; the reviewer confirmed this by
+    writing that exact regression and watching every other test in this file
+    pass anyway. Only a row whose STORED rate deliberately disagrees with its
+    own columns can tell "served as stored" apart from "recomputed on read".
+    """
+    import asyncio
+
+    async def seed_inconsistent_row():
+        db = AsyncIOMotorClient(mongo_url)[TEST_DB]
+        await db.reliability_documents.update_one(
+            {"_id": ObjectId(DOC_ID)}, {"$set": {"effects": EFFECTS_SEED}})
+        row = {
+            "id": "row_inconsistent", "rowNumber": 1,
+            "componentId": "c1", "componentName": "D1",
+            "componentFailureRate": 20.0, "failureMode": "open_circuit",
+            "failureModeDistribution": 100.0, "failureRateFm": 20.0,
+            "localEffect": "", "simulated": False, "simulationDetected": None,
+            "systemEffectId": "se1", "systemEffectTitle": "Loss of output",
+            "residualSafetyViolation": True, "residualRationale": "",
+            "residualSafetyMeasureId": None, "residualSafetyMeasureName": "",
+            # If these columns were ever recomputed: cov_r("None") == 0, so
+            # row_failure_rates would derive residual = 20 x (1-0) = 20.0 --
+            # NOT the 999.0 stored below.
+            "residualCoverage": "None", "residualSource": "user",
+            "latentSafetyViolation": False, "latentSafetyMeasureId": None,
+            "latentSafetyMeasureName": "", "latentCoverage": "None",
+            "residualFailureRate": 999.0, "latentFailureRate": 0.0,
+            "notes": "",
+        }
+        await db.fmeda_sheets.replace_one(
+            {"documentId": DOC_ID},
+            {"documentId": DOC_ID, "rows": [row], "generatedAt": None,
+             "simulationRunId": None, "warnings": []},
+            upsert=True)
+
+    asyncio.new_event_loop().run_until_complete(seed_inconsistent_row())
+
+    got = client.get(f"{BASE}/fmeda/metrics").json()
+    m = next(m for m in got["systemEffectMetrics"]
+            if m["systemEffectId"] == "se1")
+    # A recompute-on-read bug would report 20.0 here (derived fresh from the
+    # columns above). What was actually stored is 999.0.
+    assert m["totalResidualFailureRate"] == pytest.approx(999.0)
+
+
+def test_a_non_positive_lifetime_is_rejected(client):
+    """pmhf = residual + (dpf_detected x latent x lifetimeHours x 1e-9)
+    (fmeda_metrics.py) and, unlike spfm/lfm, pmhf has no clamp of its own. A
+    zero or negative lifetime would not error -- it would silently produce a
+    pmhf at or below the residual sum, a "response looks healthier than
+    reality" bug. The route rejects it (fmeda_sheet.py's Query(gt=0)) before
+    compute_metrics ever runs.
+    """
+    r = client.get(f"{BASE}/fmeda/metrics?lifetimeHours=0")
+    assert r.status_code == 422
+    r = client.get(f"{BASE}/fmeda/metrics?lifetimeHours=-1")
+    assert r.status_code == 422
 
 
 def test_metrics_before_any_sheet_exists_report_no_data(client, mongo_url):
+    """Also restores whatever it deletes. fmeda_sheets.delete_many({}) used to
+    wipe the WHOLE collection and never put anything back -- harmless only
+    because this happened to be the last test in file order, which is exactly
+    the hazard EFFECTS_SEED's docstring documents one collection over (a test
+    that clears system effects and never restores them). Scoped to DOC_ID
+    only, not every document's sheet, and restored in `finally` so a test
+    appended after this one in the future cannot be surprised by a sheet that
+    silently vanished.
+    """
     import asyncio
 
     async def restore_effects():
@@ -276,15 +424,30 @@ def test_metrics_before_any_sheet_exists_report_no_data(client, mongo_url):
         await db.reliability_documents.update_one(
             {"_id": ObjectId(DOC_ID)}, {"$set": {"effects": EFFECTS_SEED}})
 
-    async def clear_sheet():
+    async def snapshot_and_clear_sheet():
         db = AsyncIOMotorClient(mongo_url)[TEST_DB]
-        await db.fmeda_sheets.delete_many({})
+        existing = await db.fmeda_sheets.find_one({"documentId": DOC_ID})
+        await db.fmeda_sheets.delete_many({"documentId": DOC_ID})
+        return existing
+
+    async def restore_sheet(doc):
+        if doc is None:
+            return
+        db = AsyncIOMotorClient(mongo_url)[TEST_DB]
+        doc.pop("_id", None)
+        await db.fmeda_sheets.replace_one(
+            {"documentId": DOC_ID}, doc, upsert=True)
 
     asyncio.new_event_loop().run_until_complete(restore_effects())
-    asyncio.new_event_loop().run_until_complete(clear_sheet())
-    got = client.get(f"{BASE}/fmeda/metrics").json()
-    # all() over an empty list is vacuously True, so a broken effects lookup
-    # (e.g. this same document-effects-pollution hazard) would silently pass
-    # this assertion -- pin a real, non-empty list first.
-    assert got["systemEffectMetrics"], "expected the seeded system effect"
-    assert all(not m["hasData"] for m in got["systemEffectMetrics"])
+    existing_sheet = asyncio.new_event_loop().run_until_complete(
+        snapshot_and_clear_sheet())
+    try:
+        got = client.get(f"{BASE}/fmeda/metrics").json()
+        # all() over an empty list is vacuously True, so a broken effects lookup
+        # (e.g. this same document-effects-pollution hazard) would silently pass
+        # this assertion -- pin a real, non-empty list first.
+        assert got["systemEffectMetrics"], "expected the seeded system effect"
+        assert all(not m["hasData"] for m in got["systemEffectMetrics"])
+    finally:
+        asyncio.new_event_loop().run_until_complete(
+            restore_sheet(existing_sheet))

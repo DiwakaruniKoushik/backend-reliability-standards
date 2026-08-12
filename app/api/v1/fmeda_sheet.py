@@ -15,7 +15,7 @@ from typing import Annotated, Any
 
 from bson import ObjectId
 from bson.errors import InvalidId
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.deps import get_db, verify_supabase_token
@@ -148,7 +148,15 @@ async def put_sheet(
 async def get_metrics(
     document_id: str,
     user: Annotated[dict, Depends(verify_supabase_token)],
-    lifetimeHours: float = 10000.0,
+    # gt=0: pmhf = residual + (dpf_detected x latent x lifetimeHours x 1e-9)
+    # (fmeda_metrics.py) and, unlike spfm/lfm, pmhf is never clamped there. A
+    # zero or negative lifetime would not error -- it would silently pull
+    # pmhf down to (or below) the residual sum, a "response looks healthier
+    # than reality" bug instead of a visible one. Rejected here, at the one
+    # and only caller of compute_metrics, rather than inside that pure
+    # function: this value is externally supplied, and a 422 tells the
+    # caller it sent something invalid instead of quietly reinterpreting it.
+    lifetimeHours: float = Query(10000.0, gt=0),
     db=Depends(get_db),
 ) -> dict[str, Any]:
     """Metrics computed from the STORED sheet.
