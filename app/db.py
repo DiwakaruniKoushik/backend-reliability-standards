@@ -75,6 +75,10 @@ _INDEXES: dict[str, list[tuple[list[tuple[str, int]], str, dict[str, Any]]]] = {
     "fault_simulation_waves": [
         ([("runId", 1), ("faultId", 1), ("signal", 1)], "runId_faultId_signal", {}),
     ],
+    # One sheet per document, fetched on every visit to the FMEDA step.
+    "fmeda_sheets": [
+        ([("documentId", 1)], "documentId_unique", {"unique": True}),
+    ],
     # A runner authenticates by presenting a token on every poll, so this lookup
     # is the hottest one in the runner path.
     "runners": [

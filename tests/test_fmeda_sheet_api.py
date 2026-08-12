@@ -1,0 +1,167 @@
+# tests/test_fmeda_sheet_api.py
+"""The form sheet over HTTP: generate, read, edit, and the recalculation that
+must happen on every save.
+
+Recalculating server-side on save is the point -- a client that computed the
+rates itself could disagree with the metrics endpoint, and the disagreement
+would only show up as a wrong SPFM.
+"""
+from __future__ import annotations
+
+import os
+
+import pytest
+from bson import ObjectId
+from fastapi.testclient import TestClient
+from motor.motor_asyncio import AsyncIOMotorClient
+
+import app.api.v1.fmeda_sheet as sheet_module
+from app.deps import get_db, verify_supabase_token
+from app.main import app
+
+TEST_DB = "slikworks_fmeda_sheet_test"
+DOC_ID = "6a1f0d50deffe78f6ae2ad9a"
+PROJECT_ID = "proj-1"
+BASE = f"/api/v1/reliability-standards/{DOC_ID}"
+
+COMPONENTS = [{
+    "_id": "c1", "documentId": DOC_ID, "projectId": PROJECT_ID, "name": "D1",
+    "lambdaOp": 20.0, "order": 0,
+    "breakdown": {"modes": [{"mode": "open_circuit", "percent": 100.0,
+                             "lambda_mode": 20.0}]},
+}]
+
+
+def _local_mongo() -> str | None:
+    import pymongo
+
+    url = os.getenv("TEST_MONGO_URL", "mongodb://localhost:27017")
+    try:
+        pymongo.MongoClient(url, serverSelectionTimeoutMS=1500).admin.command("ping")
+        return url
+    except Exception:                                           # noqa: BLE001
+        return None
+
+
+@pytest.fixture(scope="module")
+def mongo_url():
+    url = _local_mongo()
+    if url:
+        yield url
+        return
+    try:
+        from testcontainers.mongodb import MongoDbContainer
+    except ImportError:
+        pytest.skip("no local mongod and testcontainers is not installed")
+    try:
+        with MongoDbContainer("mongo:7.0") as container:
+            yield container.get_connection_url()
+    except Exception as exc:                                    # noqa: BLE001
+        pytest.skip(f"no local mongod, and no container: {exc}")
+
+
+@pytest.fixture(scope="module")
+def client(mongo_url):
+    import asyncio
+
+    async def _fake_user():
+        return {"id": "u", "email": "t@slikworks.app"}
+
+    async def _override_db():
+        yield AsyncIOMotorClient(mongo_url)[TEST_DB]
+
+    app.dependency_overrides[verify_supabase_token] = _fake_user
+    app.dependency_overrides[get_db] = _override_db
+
+    async def seed():
+        db = AsyncIOMotorClient(mongo_url)[TEST_DB]
+        for c in ("reliability_documents", "reliability_components",
+                  "fmeda_sheets", "fault_simulation_runs"):
+            await db[c].delete_many({})
+        await db.reliability_documents.insert_one({
+            "_id": ObjectId(DOC_ID), "projectId": PROJECT_ID, "name": "doc",
+            "effects": {
+                "systemEffects": [{"id": "se1", "title": "Loss of output",
+                                   "description": ""}],
+                "safetyMeasures": [{"id": "sm1", "name": "Window comparator",
+                                    "description": ""}],
+            },
+        })
+        await db.reliability_components.insert_many(COMPONENTS)
+
+    asyncio.new_event_loop().run_until_complete(seed())
+    with TestClient(app) as c:
+        yield c
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def no_real_ai(monkeypatch):
+    """Generation must not depend on a live model in tests."""
+    async def fake_fill(rows, effects, measures):
+        for r in rows:
+            r.residual_safety_violation = True
+            r.residual_rationale = "stubbed"
+            r.residual_safety_measure_id = "sm1"
+            r.residual_safety_measure_name = "Window comparator"
+            r.residual_coverage = "Medium"
+        return rows
+
+    monkeypatch.setattr(sheet_module.FmedaAiService, "fill_rows",
+                        staticmethod(fake_fill))
+
+
+def test_generating_creates_rows_and_computes_rates(client):
+    r = client.post(f"{BASE}/fmeda/generate")
+    assert r.status_code == 200, r.text
+    rows = r.json()["rows"]
+    assert len(rows) == 1
+    # base 20 FIT, Medium residual coverage -> 20 x (1 - 0.9)
+    assert rows[0]["residualFailureRate"] == pytest.approx(2.0)
+    assert rows[0]["latentFailureRate"] == 0.0
+
+
+def test_the_sheet_is_read_back_after_generation(client):
+    client.post(f"{BASE}/fmeda/generate")
+    got = client.get(f"{BASE}/fmeda").json()
+    assert len(got["rows"]) == 1
+    assert got["rows"][0]["componentName"] == "D1"
+
+
+def test_editing_a_row_recomputes_the_rates_server_side(client):
+    """The client sends columns, never rates."""
+    client.post(f"{BASE}/fmeda/generate")
+    sheet = client.get(f"{BASE}/fmeda").json()
+    sheet["rows"][0]["residualCoverage"] = "None"
+    sheet["rows"][0]["latentSafetyViolation"] = True
+    sheet["rows"][0]["latentCoverage"] = "Low"
+
+    saved = client.put(f"{BASE}/fmeda", json=sheet).json()
+    row = saved["rows"][0]
+    assert row["residualFailureRate"] == pytest.approx(20.0)   # 20 x (1 - 0)
+    assert row["latentFailureRate"] == pytest.approx(0.0)      # cov_r 0 -> latent 0
+
+
+def test_a_client_supplied_failure_rate_is_ignored(client):
+    """Rates are derived. Accepting them would let a stale client poison the
+    metrics with numbers that no longer match the columns."""
+    client.post(f"{BASE}/fmeda/generate")
+    sheet = client.get(f"{BASE}/fmeda").json()
+    sheet["rows"][0]["residualFailureRate"] = 12345.0
+    saved = client.put(f"{BASE}/fmeda", json=sheet).json()
+    assert saved["rows"][0]["residualFailureRate"] == pytest.approx(2.0)
+
+
+def test_generating_without_system_effects_explains_itself(client, mongo_url):
+    import asyncio
+
+    async def clear_effects():
+        db = AsyncIOMotorClient(mongo_url)[TEST_DB]
+        await db.reliability_documents.update_one(
+            {"_id": ObjectId(DOC_ID)},
+            {"$set": {"effects": {"systemEffects": [], "safetyMeasures": []}}})
+
+    asyncio.new_event_loop().run_until_complete(clear_effects())
+    r = client.post(f"{BASE}/fmeda/generate")
+    assert r.status_code == 422
+    assert "system effect" in r.json()["detail"].lower()

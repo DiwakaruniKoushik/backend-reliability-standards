@@ -8,6 +8,7 @@ from app.api.v1 import (
     effects,
     failure_rate,
     fault_simulation,
+    fmeda_sheet,
     reliability_documents,
     reliability_components,
     runners,
@@ -55,6 +56,9 @@ app.include_router(runners.router, prefix="/api/v1", tags=["runners"])
 # System effects and safety measures: the two lists the FMEDA form sheet is
 # judged against. Neither can be derived from a netlist.
 app.include_router(effects.router, prefix="/api/v1", tags=["reliability-standards"])
+# The FMEDA form sheet: failure modes judged against system effects.
+app.include_router(fmeda_sheet.router, prefix="/api/v1",
+                   tags=["reliability-standards"])
 
 
 @app.get("/")
