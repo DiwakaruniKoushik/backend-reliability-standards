@@ -3,7 +3,8 @@
 
 Claude is stubbed. What is under test is the contract: which columns it may
 write, what happens when it answers badly, and that a refusal is recorded as
-"no violation" rather than silently leaving a row half-filled.
+unassessed -- still True, still carrying its full failure rate -- rather
+than silently reading as "no violation".
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import pytest
 import app.services.fmeda_ai_service as ai_module
 from app.models.fmeda_sheet import FmedaRow
 from app.services.fmeda_ai_service import FmedaAiService
+from app.services.fmeda_math import row_failure_rates
 
 EFFECTS = [{"id": "se1", "title": "Loss of output", "description": ""}]
 MEASURES = [{"id": "sm1", "name": "Window comparator", "description": "ADC range"}]
@@ -90,16 +92,43 @@ def test_a_measure_id_that_does_not_exist_is_discarded(monkeypatch):
 
 
 def test_a_failed_call_leaves_the_row_undecided_and_says_so(monkeypatch):
-    """Never silently claim "no violation" because the model errored -- that
-    would remove failure rate from the metrics on a technical fault."""
+    """An unassessed row must read as unsafe, not safe: violation stays True
+    (FmedaRow's own "needs evaluation" default), and coverage is forced to
+    "None" since no measure was ever identified. Never silently claim "no
+    violation" because the model errored -- that would remove failure rate
+    from the metrics on a technical fault."""
     async def boom(prompt, *, system=None, max_tokens=1024):
         raise RuntimeError("upstream unavailable")
 
     monkeypatch.setattr(ai_module, "complete_json", boom)
     r = asyncio.run(FmedaAiService().fill_rows([make_row()], EFFECTS, MEASURES))[0]
-    assert r.residual_safety_violation is False
+    assert r.residual_safety_violation is True
+    assert r.residual_coverage == "None"
     assert "could not be assessed" in r.residual_rationale.lower()
     assert r.residual_source == "unavailable"
+
+
+def test_an_unassessed_row_still_carries_its_failure_rate_into_the_metrics(monkeypatch):
+    """The property that actually matters, not just the row's own fields:
+    feed the unavailable-path row into the real arithmetic and confirm it
+    contributes its FULL rate, not zero. row_failure_rates() only looks at
+    violation/coverage -- it has no idea residualSource is "unavailable" --
+    so this is the test that would have caught a False-on-failure regression
+    that the row's fields alone could hide."""
+    async def boom(prompt, *, system=None, max_tokens=1024):
+        raise RuntimeError("upstream unavailable")
+
+    monkeypatch.setattr(ai_module, "complete_json", boom)
+    row = make_row()
+    asyncio.run(FmedaAiService().fill_rows([row], EFFECTS, MEASURES))
+
+    residual, latent = row_failure_rates(
+        row.failure_rate_fm,
+        row.residual_safety_violation, row.residual_coverage,
+        row.latent_safety_violation, row.latent_coverage,
+    )
+    assert residual == row.failure_rate_fm   # full rate, NOT zeroed out
+    assert latent == 0.0                     # no latent measure was ever claimed
 
 
 def test_the_prompt_carries_the_local_effect_and_the_two_lists(monkeypatch):

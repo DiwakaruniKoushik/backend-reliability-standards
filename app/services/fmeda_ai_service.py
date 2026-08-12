@@ -18,10 +18,19 @@ THE SIMULATION IS EVIDENCE, NOT THE ANSWER
     set coverage: the measured node is an observation point, not a declared
     safety mechanism, and coverage is judged against the real measure.
 
-A FAILURE LEAVES THE ROW UNDECIDED
-    If the call fails the row keeps violation False with a rationale saying so,
-    and residualSource "unavailable". Silently defaulting to "no violation"
-    would drop failure rate out of the metrics because of a network error.
+A FAILURE LEAVES THE ROW UNDECIDED, NOT SAFE
+    If the call fails, residualSafetyViolation stays at FmedaRow's pessimistic
+    default, True ("needs evaluation" -- the same ruling that makes an
+    unassessed row default True instead of False). residualCoverage is forced
+    to "None" (no measure was identified, so none may be claimed), and
+    residualSource becomes "unavailable" with a rationale saying the row
+    needs manual review. row_failure_rates() only ever sees violation and
+    coverage, never residualSource -- so this is what makes an unassessed row
+    carry its FULL failure rate into SPFM/LFM rather than zero. A broken call
+    makes the metrics look WORSE, never better. Setting violation False here
+    -- which reads identically to "assessed, no violation" to every caller
+    downstream of this module -- would instead let a network error quietly
+    improve the numbers.
 """
 
 from __future__ import annotations
@@ -109,18 +118,26 @@ class FmedaAiService:
                                         max_tokens=600)
         except Exception as exc:                                 # noqa: BLE001
             logger.warning("AI assessment failed for row %s: %s", row.id, exc)
-            row.residual_safety_violation = False
+            # Pessimistic, not silent: violation stays True (FmedaRow's own
+            # "needs evaluation" default) so row_failure_rates() still counts
+            # this row's full rate. Setting it False here would look exactly
+            # like an assessed "no violation" to every downstream caller.
+            row.residual_safety_violation = True
             row.residual_rationale = (
                 "This row could not be assessed automatically -- the assistant "
                 "was unavailable. Review it by hand.")
+            row.residual_coverage = "None"
             row.residual_source = "unavailable"
             return
 
         if not isinstance(reply, dict):
-            row.residual_safety_violation = False
+            # Same reasoning as the exception branch above -- an unusable
+            # reply is unassessed, not "no violation".
+            row.residual_safety_violation = True
             row.residual_rationale = (
                 "This row could not be assessed automatically -- the reply was "
                 "not usable. Review it by hand.")
+            row.residual_coverage = "None"
             row.residual_source = "unavailable"
             return
 
