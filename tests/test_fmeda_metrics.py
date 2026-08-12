@@ -90,3 +90,81 @@ def test_an_effect_with_no_rows_reports_no_data_rather_than_a_perfect_score():
     m = compute_metrics([], EFFECTS, 10000)["systemEffectMetrics"][0]
     assert m["hasData"] is False
     assert m["spfm"] == 0
+
+
+# ---- pinning the two deliberate ISO deviations against a "fix" back to the
+# standard -- a single-row fixture cannot tell these conventions apart from
+# the ISO-correct ones, so these use two rows where they diverge ----
+
+def test_spfm_uses_the_total_denominator_not_the_safety_related_one():
+    """DELIBERATE copy of slikworks-fmeda-backend's convention (see the
+    module docstring): SPFM divides by safety-related PLUS non-safety-
+    related failure rate, not by the safety-related rate alone as ISO
+    26262-5 defines it. A single safety-related row cannot distinguish the
+    two conventions (the denominators are equal); two rows -- one safety-
+    related, one not -- make them diverge: switching the denominator to
+    safety_related alone would compute 0.9 here, not 0.95. If this ever
+    starts asserting 0.9, the denominator was "fixed" toward ISO and must be
+    reverted.
+    """
+    rows = [
+        row(residualSafetyViolation=True, residualCoverage="Medium",
+            residualFailureRate=10.0),
+        row(),  # non-safety-related: counts toward the TOTAL denominator only
+    ]
+    m = compute_metrics(rows, EFFECTS, 10000)["systemEffectMetrics"][0]
+    assert m["spfm"] == pytest.approx(0.95)   # 1 - 10/200, NOT 1 - 10/100
+
+
+def test_pmhf_uses_the_aggregate_form_not_a_per_row_sum():
+    """PMHF must use (Sigma dpfDet) x (Sigma latent) across every row in the
+    effect, not Sigma(dpfDet_i x latent_i) computed row-by-row. A single row
+    cannot distinguish the two forms (there is nothing to sum across); two
+    rows make them diverge.
+    """
+    rows = [
+        row(residualSafetyViolation=True, residualCoverage="Medium",
+            residualFailureRate=10.0, latentSafetyViolation=True,
+            latentFailureRate=20.0),
+        row(residualSafetyViolation=True, residualCoverage="Low",
+            residualFailureRate=5.0, latentSafetyViolation=True,
+            latentFailureRate=5.0),
+    ]
+    m = compute_metrics(rows, EFFECTS, 10000)["systemEffectMetrics"][0]
+    # dpfDet: 100x0.9=90 and 100x0.6=60 -> Sigma dpfDet=150; Sigma latent=25
+    # aggregate (correct):  15 + (150 x 25 x 10000 x 1e-9)        = 15.0375
+    # per-row (wrong):      15 + (90x20 + 60x5) x 10000 x 1e-9    = 15.021
+    assert m["pmhf"] == pytest.approx(15.0375)
+
+
+# ---- a row whose system effect was deleted after the sheet was generated ----
+
+def test_a_row_pointing_at_a_deleted_effect_is_reported_not_dropped():
+    """A row's systemEffectId can outlive the effect it named. It must not
+    vanish silently from every total -- a sheet-wide rollup shrinking for
+    that reason is indistinguishable from the design having actually gotten
+    safer unless the orphan is surfaced somewhere.
+    """
+    rows = [row(systemEffectId="se-deleted", failureRateFm=42.0)]
+    m = compute_metrics(rows, EFFECTS, 10000)
+    assert m["orphanedRows"]["count"] == 1
+    assert m["orphanedRows"]["failureRate"] == pytest.approx(42.0)
+    # and it must not have been folded into the one real effect either
+    assert m["systemEffectMetrics"][0]["hasData"] is False
+
+
+# ---- a negative residual/latent rate is corrupted input (a rate can never
+# be negative); PMHF has no clamp of its own, so it is the one that would
+# silently read as "better than any real row justifies" without a floor ----
+
+def test_a_negative_residual_rate_cannot_pull_pmhf_below_what_the_valid_rows_justify():
+    rows = [row(residualSafetyViolation=True, residualFailureRate=-50.0)]
+    m = compute_metrics(rows, EFFECTS, 10000)["systemEffectMetrics"][0]
+    assert m["pmhf"] == 0          # floored to 0, not -50
+
+
+def test_a_negative_latent_rate_cannot_pull_pmhf_below_what_the_valid_rows_justify():
+    rows = [row(residualSafetyViolation=True, residualCoverage="Medium",
+                residualFailureRate=10.0, latentFailureRate=-30.0)]
+    m = compute_metrics(rows, EFFECTS, 10000)["systemEffectMetrics"][0]
+    assert m["pmhf"] == pytest.approx(10.0)   # latent floored to 0, not -30

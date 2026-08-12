@@ -40,8 +40,14 @@ def _metrics_for_effect(rows: list[dict[str, Any]], effect_id: str,
             dpf_detected += distributed * cov_r
 
     total = safety_related + non_safety_related
-    residual = sum(float(r.get("residualFailureRate") or 0.0) for r in mine)
-    latent = sum(float(r.get("latentFailureRate") or 0.0) for r in mine)
+    # Floored at 0: a failure rate can never be negative, so a negative sum
+    # here is corrupted input, not a real reading. Left unfloored it pushes
+    # the SPFM/LFM ratio above 1 -- caught by the clamp below -- but it also
+    # feeds PMHF's formula directly, which has NO clamp of its own, so it
+    # would pull PMHF below what the valid rows justify instead of leaving
+    # the corrupted row inert.
+    residual = max(0.0, sum(float(r.get("residualFailureRate") or 0.0) for r in mine))
+    latent = max(0.0, sum(float(r.get("latentFailureRate") or 0.0) for r in mine))
 
     spfm = 1 - (residual / total) if total > 0 else 0
     denominator = total - residual
@@ -73,7 +79,18 @@ def _metrics_for_effect(rows: list[dict[str, Any]], effect_id: str,
 
 def compute_metrics(rows: list[dict[str, Any]], effects: list[dict[str, Any]],
                     lifetime_hours: float = 10000.0) -> dict[str, Any]:
-    """One metric block per system effect, plus the lifetime they used."""
+    """One metric block per system effect, plus the lifetime they used.
+
+    A row's systemEffectId can outlive the effect it named -- the effect was
+    deleted after the sheet was generated. Such a row is excluded from every
+    effect's totals (reassigning it to some other effect would misattribute
+    a failure rate that was never really that effect's) and instead counted
+    under `orphanedRows`, so a shrinking rollup can be told apart from a
+    design that actually got safer.
+    """
+    known_ids = {str(e.get("id", "")) for e in effects}
+    orphaned = [r for r in rows if r.get("systemEffectId") not in known_ids]
+
     return {
         "lifetimeHours": lifetime_hours,
         "systemEffectMetrics": [
@@ -81,4 +98,9 @@ def compute_metrics(rows: list[dict[str, Any]], effects: list[dict[str, Any]],
                                 str(e.get("title", "")), lifetime_hours)
             for e in effects
         ],
+        "orphanedRows": {
+            "count": len(orphaned),
+            "failureRate": round(
+                sum(float(r.get("failureRateFm") or 0.0) for r in orphaned), 6),
+        },
     }
