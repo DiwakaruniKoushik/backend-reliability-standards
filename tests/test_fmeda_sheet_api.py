@@ -161,6 +161,185 @@ def test_a_client_supplied_failure_rate_is_ignored(client):
     assert saved["rows"][0]["residualFailureRate"] == pytest.approx(2.0)
 
 
+# ---- what a PUT is and is not allowed to author -----------------------------
+#
+# "Rates are always recomputed" was true and still narrower than it sounded:
+# only residualFailureRate/latentFailureRate were re-derived, while everything
+# the formula CONSUMES was taken from the client verbatim. Recomputing from
+# inputs the caller supplied is not recomputing.
+
+def test_a_client_supplied_failure_rate_input_is_ignored_too(client):
+    """The headline case: a stale or wrong client sends failureRateFm 0 on
+    every row. The rates are then dutifully "recomputed" -- from zero -- and
+    the totals, and pmhf, come out a clean 0.0 that the metrics panel renders
+    as a real answer with hasData true. lambda and alpha go the same way, and
+    all three come from the failure-rate calculation, not from the editor.
+
+    Each column is compared against what generation actually stored rather
+    than a number written here, so the test cannot drift from the fixture --
+    note that COMPONENTS above carries lambdaOp at the component ROOT, which
+    generation deliberately ignores (lambda_op lives inside `breakdown`), so
+    the stored componentFailureRate is legitimately 0.0.
+    """
+    client.post(f"{BASE}/fmeda/generate")
+    sheet = client.get(f"{BASE}/fmeda").json()
+    stored = dict(sheet["rows"][0])
+    assert stored["failureRateFm"] == pytest.approx(20.0)   # pin the premise
+
+    sheet["rows"][0]["failureRateFm"] = 0.0                 # the headline case
+    sheet["rows"][0]["componentFailureRate"] = 999.0
+    sheet["rows"][0]["failureModeDistribution"] = 1.0
+
+    row = client.put(f"{BASE}/fmeda", json=sheet).json()["rows"][0]
+    assert row["failureRateFm"] == pytest.approx(stored["failureRateFm"])
+    assert row["componentFailureRate"] == pytest.approx(
+        stored["componentFailureRate"])
+    assert row["failureModeDistribution"] == pytest.approx(
+        stored["failureModeDistribution"])
+    # 20 FIT at Medium coverage, as generated -- not the 0.0 a zeroed
+    # failureRateFm would have "recomputed" to.
+    assert row["residualFailureRate"] == pytest.approx(2.0)
+
+
+def test_a_client_cannot_rewrite_the_simulation_evidence_or_the_row_identity(
+    client,
+):
+    """The local effect, the simulated flag and which system effect the row is
+    judged against are findings, not opinions. A save that could rewrite them
+    could relabel an unsimulated mode as simulated, or move a judgement onto a
+    different safety goal, and the rationale beside it would still read as if
+    it were about the original row."""
+    client.post(f"{BASE}/fmeda/generate")
+    sheet = client.get(f"{BASE}/fmeda").json()
+    original = dict(sheet["rows"][0])
+    sheet["rows"][0]["simulated"] = True
+    sheet["rows"][0]["localEffect"] = "looks fine to me"
+    sheet["rows"][0]["systemEffectTitle"] = "Something else entirely"
+    sheet["rows"][0]["componentName"] = "Q9"
+
+    row = client.put(f"{BASE}/fmeda", json=sheet).json()["rows"][0]
+    assert row["simulated"] == original["simulated"]
+    assert row["localEffect"] == original["localEffect"]
+    assert row["systemEffectTitle"] == original["systemEffectTitle"]
+    assert row["componentName"] == "D1"
+
+
+def test_a_client_cannot_claim_the_assistant_assessed_an_unassessed_row(
+    client, mongo_url
+):
+    """residualSource is provenance, and "unavailable" is the only thing
+    standing between a row nobody could assess and a row that reads assessed.
+    The editor guards this carefully -- only a verdict or a coverage word
+    retires the marker, not a note typed beside it -- but the server used to
+    take residualSource straight from the request body, so a PUT could assert
+    "ai" and the badge, tint and banner all disappeared with no verdict made.
+    """
+    import asyncio
+
+    async def mark_unavailable():
+        db = AsyncIOMotorClient(mongo_url)[TEST_DB]
+        await db.fmeda_sheets.update_one(
+            {"documentId": DOC_ID},
+            {"$set": {"rows.$[].residualSource": "unavailable",
+                      "rows.$[].residualCoverage": "None",
+                      "rows.$[].residualSafetyViolation": True}})
+
+    client.post(f"{BASE}/fmeda/generate")
+    asyncio.new_event_loop().run_until_complete(mark_unavailable())
+
+    sheet = client.get(f"{BASE}/fmeda").json()
+    assert sheet["rows"][0]["residualSource"] == "unavailable"
+
+    # A note about the row, plus a claim that the assistant decided it.
+    sheet["rows"][0]["residualRationale"] = "chased this up with the supplier"
+    sheet["rows"][0]["residualSource"] = "ai"
+    row = client.put(f"{BASE}/fmeda", json=sheet).json()["rows"][0]
+    assert row["residualSource"] == "unavailable"
+    assert row["residualRationale"] == "chased this up with the supplier"
+
+    # An actual verdict does retire it -- and lands as the human's, never
+    # as the assistant's, however the request labelled it.
+    sheet = client.get(f"{BASE}/fmeda").json()
+    sheet["rows"][0]["residualCoverage"] = "High"
+    sheet["rows"][0]["residualSource"] = "ai"
+    row = client.put(f"{BASE}/fmeda", json=sheet).json()["rows"][0]
+    assert row["residualSource"] == "user"
+
+
+def test_saving_an_untouched_row_leaves_the_assistants_attribution_alone(client):
+    """The other direction: a save that changes nothing about the residual
+    assessment -- a latent edit, a note, or just an autosave -- must not
+    relabel the assistant's verdict as a human's. Attribution that drifts on
+    every autosave is attribution nobody can rely on."""
+    client.post(f"{BASE}/fmeda/generate")
+    sheet = client.get(f"{BASE}/fmeda").json()
+    assert sheet["rows"][0]["residualSource"] == "ai"
+
+    sheet["rows"][0]["notes"] = "ask the supplier about the derating"
+    sheet["rows"][0]["latentSafetyViolation"] = True
+    row = client.put(f"{BASE}/fmeda", json=sheet).json()["rows"][0]
+    assert row["residualSource"] == "ai"
+    assert row["notes"] == "ask the supplier about the derating"
+
+    # A real residual edit still moves it.
+    sheet = client.get(f"{BASE}/fmeda").json()
+    sheet["rows"][0]["residualSafetyViolation"] = False
+    row = client.put(f"{BASE}/fmeda", json=sheet).json()["rows"][0]
+    assert row["residualSource"] == "user"
+
+
+def test_a_save_cannot_erase_the_sheets_generation_record(client, mongo_url):
+    """warnings carries "these components are not covered by this sheet"
+    (fmeda_sheet_service.py). It is generation's finding, not part of the
+    edit, so a client that omits it -- an older build, or a tab that never
+    round-tripped the field -- must not be able to make a partial sheet look
+    complete. Same for generatedAt and simulationRunId."""
+    import asyncio
+
+    async def plant_warning():
+        db = AsyncIOMotorClient(mongo_url)[TEST_DB]
+        await db.fmeda_sheets.update_one(
+            {"documentId": DOC_ID},
+            {"$set": {"warnings": ["1 of 2 components are not covered by this "
+                                   "sheet: U7."],
+                      "generatedAt": "2026-01-01T00:00:00+00:00",
+                      "simulationRunId": "run-42"}})
+
+    client.post(f"{BASE}/fmeda/generate")
+    asyncio.new_event_loop().run_until_complete(plant_warning())
+
+    sheet = client.get(f"{BASE}/fmeda").json()
+    sheet["warnings"] = []
+    sheet["generatedAt"] = None
+    sheet["simulationRunId"] = None
+
+    saved = client.put(f"{BASE}/fmeda", json=sheet).json()
+    assert saved["warnings"] == ["1 of 2 components are not covered by this "
+                                 "sheet: U7."]
+    assert saved["generatedAt"] == "2026-01-01T00:00:00+00:00"
+    assert saved["simulationRunId"] == "run-42"
+
+
+def test_a_row_the_stored_sheet_does_not_have_is_refused(client):
+    """A row id the server never generated is a row whose component, failure
+    rate and system effect cannot be checked against anything -- accepting it
+    would reopen every hole above under a new id. It also means the tab is
+    stale: generation replaces the sheet and mints fresh ids, so these rows
+    describe a state that no longer exists."""
+    client.post(f"{BASE}/fmeda/generate")
+    sheet = client.get(f"{BASE}/fmeda").json()
+    sheet["rows"][0]["id"] = "row_invented"
+    sheet["rows"][0]["failureRateFm"] = 0.0
+
+    r = client.put(f"{BASE}/fmeda", json=sheet)
+    assert r.status_code == 422
+    assert "stored sheet" in r.json()["detail"].lower()
+
+    # And nothing was written: the real row is untouched.
+    row = client.get(f"{BASE}/fmeda").json()["rows"][0]
+    assert row["failureRateFm"] == pytest.approx(20.0)
+
+
 def test_generating_without_system_effects_explains_itself(client, mongo_url):
     import asyncio
 

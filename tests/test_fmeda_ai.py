@@ -131,6 +131,94 @@ def test_an_unassessed_row_still_carries_its_failure_rate_into_the_metrics(monke
     assert latent == 0.0                     # no latent measure was ever claimed
 
 
+# ---- a reply without an explicit verdict is not an assessment ----------------
+#
+# complete_json validates no schema, so a reply can be a perfectly good dict
+# and still contain no answer. bool(reply.get("residualSafetyViolation")) made
+# every one of those False -- and False is not "unknown", it is the assessed
+# claim that this failure mode CANNOT cause this system effect: the row's rate
+# drops out of the safety-related total (row_failure_rates returns (0,0)),
+# SPFM improves, and the row is badged "AI" as though the assistant had cleared
+# it. That is the exact inversion this module exists to prevent, arrived at
+# through a partial reply rather than a failed call.
+
+@pytest.mark.parametrize("payload, why", [
+    ({"rationale": "hmm"}, "the key is missing entirely"),
+    ({}, "the reply is empty"),
+    ({"residualSafetyViolation": None}, "the verdict is null"),
+    ({"residualSafetyViolation": "false"}, "the verdict is a string"),
+    ({"residualSafetyViolation": "true"}, "a TRUE-ish string is no better"),
+    ({"residualSafetyViolation": 0}, "the verdict is a number"),
+    ({"residualSafetyViolation": 1}, "1 is not True either"),
+])
+def test_a_reply_with_no_boolean_verdict_is_unassessed_not_a_clean_bill(
+    monkeypatch, payload, why
+):
+    """Every one of these used to produce violation False, source "ai" and
+    rates (0.0, 0.0) -- a row reading "assessed and safe" that nobody assessed.
+
+    The strings and the numbers are rejected deliberately rather than parsed:
+    "false" and 0 are a model formatting an answer instead of giving one, and
+    inferring a safety verdict from a formatting accident is exactly the kind
+    of helpfulness a functional-safety artifact cannot afford. Note that
+    Python's isinstance(1, bool) is False, so the ints land here too.
+    """
+    stub(monkeypatch, payload)
+    row = asyncio.run(FmedaAiService().fill_rows([make_row()], EFFECTS, MEASURES))[0]
+
+    assert row.residual_safety_violation is True, why
+    assert row.residual_source == "unavailable", why
+    assert row.residual_coverage == "None", why
+    assert "could not be assessed" in row.residual_rationale.lower()
+
+    # The property that actually matters: the row keeps its full failure rate
+    # rather than silently vanishing from the metrics.
+    residual, latent = row_failure_rates(
+        row.failure_rate_fm,
+        row.residual_safety_violation, row.residual_coverage,
+        row.latent_safety_violation, row.latent_coverage,
+    )
+    assert residual == row.failure_rate_fm
+    assert latent == 0.0
+
+
+def test_a_missing_verdict_does_not_keep_a_coverage_the_reply_still_offered(
+    monkeypatch,
+):
+    """A reply can omit the verdict and still name a measure and a coverage
+    band. Keeping those would leave a row claiming High diagnostic coverage
+    from a measure nothing decided applies -- and if a human later flips the
+    violation flag to True, that unearned coverage is what the residual rate
+    is computed from. An unassessed row claims no diagnostics at all."""
+    stub(monkeypatch, {"rationale": "r", "safetyMeasureId": "sm1",
+                       "coverage": "High"})
+    row = asyncio.run(FmedaAiService().fill_rows([make_row()], EFFECTS, MEASURES))[0]
+    assert row.residual_coverage == "None"
+    assert row.residual_safety_measure_id is None
+    assert row.residual_safety_measure_name == ""
+
+
+def test_an_explicit_false_is_a_real_verdict_and_is_honoured(monkeypatch):
+    """The other side of the strictness, and the reason this cannot simply
+    treat "not True" as unassessed: "this mode cannot cause this effect" is a
+    legitimate, common and useful answer. A JSON boolean false IS an
+    assessment -- it keeps source "ai", its rationale, and the (0.0, 0.0)
+    rates that follow from it."""
+    stub(monkeypatch, {"residualSafetyViolation": False,
+                       "rationale": "An open LED cannot raise the output.",
+                       "safetyMeasureId": None, "coverage": "None"})
+    row = asyncio.run(FmedaAiService().fill_rows([make_row()], EFFECTS, MEASURES))[0]
+
+    assert row.residual_safety_violation is False
+    assert row.residual_source == "ai"
+    assert "open LED" in row.residual_rationale
+    assert row_failure_rates(
+        row.failure_rate_fm,
+        row.residual_safety_violation, row.residual_coverage,
+        row.latent_safety_violation, row.latent_coverage,
+    ) == (0.0, 0.0)
+
+
 def test_the_prompt_carries_the_local_effect_and_the_two_lists(monkeypatch):
     """The whole point is that the judgement is made against the observed
     behaviour and the user's own effect/measure vocabulary."""

@@ -31,6 +31,25 @@ A FAILURE LEAVES THE ROW UNDECIDED, NOT SAFE
     -- which reads identically to "assessed, no violation" to every caller
     downstream of this module -- would instead let a network error quietly
     improve the numbers.
+
+NO EXPLICIT VERDICT IS A FAILURE, NOT A "NO"
+    "The call failed" is not the only way to come back without an answer.
+    complete_json does no schema validation, so a reply can arrive that is a
+    well-formed dict and still contain no verdict: the key missing entirely
+    (a truncated or chatty answer), or present as null. Those are the SAME
+    situation as a network error -- nobody assessed the row -- and are routed
+    to the same unavailable path, because the alternative is the exact
+    inversion this module exists to prevent: the row would read False, drop
+    out of the safety-related total, IMPROVE SPFM, and be badged "AI" as
+    though a safety engineer's assistant had cleared it.
+
+    The verdict must be a JSON boolean and nothing else. `true` and `false`
+    are both real answers -- "false" is how a row records that this mode
+    cannot cause this effect, which is a legitimate and common outcome. The
+    string "false", or 0/1, is a model formatting an answer rather than
+    giving one, and is rejected: guessing at intent here is guessing at a
+    safety verdict. (Python's isinstance(1, bool) is False, so integers fall
+    through to the same branch.)
 """
 
 from __future__ import annotations
@@ -94,6 +113,26 @@ Guidance:
   diagnostic exists."""
 
 
+def _mark_unassessed(row: FmedaRow, because: str) -> None:
+    """Record that nobody assessed this row -- the one shape that state takes.
+
+    Every "we did not get an answer" branch funnels through here so they
+    cannot drift apart: violation True (FmedaRow's "needs evaluation"
+    default, which keeps the row's FULL rate in SPFM/LFM), coverage "None"
+    and no measure (none was ever identified, so none may be claimed), and
+    residualSource "unavailable" so the editor badges the row unassessed
+    instead of attributing a verdict to the assistant.
+    """
+    row.residual_safety_violation = True
+    row.residual_rationale = (
+        f"This row could not be assessed automatically -- {because}. "
+        "Review it by hand.")
+    row.residual_safety_measure_id = None
+    row.residual_safety_measure_name = ""
+    row.residual_coverage = "None"
+    row.residual_source = "unavailable"
+
+
 class FmedaAiService:
     async def fill_rows(
         self,
@@ -122,26 +161,32 @@ class FmedaAiService:
             # "needs evaluation" default) so row_failure_rates() still counts
             # this row's full rate. Setting it False here would look exactly
             # like an assessed "no violation" to every downstream caller.
-            row.residual_safety_violation = True
-            row.residual_rationale = (
-                "This row could not be assessed automatically -- the assistant "
-                "was unavailable. Review it by hand.")
-            row.residual_coverage = "None"
-            row.residual_source = "unavailable"
+            _mark_unassessed(row, "the assistant was unavailable")
             return
 
         if not isinstance(reply, dict):
             # Same reasoning as the exception branch above -- an unusable
             # reply is unassessed, not "no violation".
-            row.residual_safety_violation = True
-            row.residual_rationale = (
-                "This row could not be assessed automatically -- the reply was "
-                "not usable. Review it by hand.")
-            row.residual_coverage = "None"
-            row.residual_source = "unavailable"
+            _mark_unassessed(row, "the reply was not usable")
             return
 
-        row.residual_safety_violation = bool(reply.get("residualSafetyViolation"))
+        # A dict is not yet an answer. complete_json validates no schema, so
+        # the verdict key can be missing (truncated or chatty reply) or null,
+        # and bool() turned every one of those into False -- an assessed "this
+        # mode cannot violate the safety goal", which zeroes the row's
+        # contribution, raises SPFM and badges the row "AI". A verdict is an
+        # explicit JSON boolean or it is not a verdict; see the file header for
+        # why "false"/0/1 are rejected rather than coerced.
+        verdict = reply.get("residualSafetyViolation")
+        if not isinstance(verdict, bool):
+            logger.warning(
+                "AI reply for row %s carried no boolean verdict (%r)",
+                row.id, verdict)
+            _mark_unassessed(
+                row, "the assistant returned no explicit safety verdict")
+            return
+
+        row.residual_safety_violation = verdict
         row.residual_rationale = str(reply.get("rationale") or "").strip()
 
         measure_id = reply.get("safetyMeasureId")

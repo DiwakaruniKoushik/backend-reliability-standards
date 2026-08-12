@@ -2,10 +2,37 @@
 """
 The FMEDA form sheet: generate it, read it, edit it.
 
-RATES ARE ALWAYS RECOMPUTED HERE
-    A client sends columns; it never sends residualFailureRate. If the browser
-    computed rates, a stale tab could save numbers that no longer match its own
-    columns and the metrics endpoint would disagree with the table on screen.
+WHAT A PUT MAY AND MAY NOT CHANGE
+    A PUT is an engineer saving judgements, so the judgement columns are
+    genuinely theirs to send: residualSafetyViolation, residualRationale, the
+    chosen residual measure, residualCoverage, all four latent columns, and
+    notes. Everything else on a row is either derived or a record of what the
+    server did, and the server -- not the client -- owns it:
+
+    RATES ARE RECOMPUTED, AND SO ARE THEIR INPUTS
+        residualFailureRate/latentFailureRate have always been re-derived here
+        rather than taken as sent, so a stale tab cannot save numbers that no
+        longer match its own columns. That guarantee was narrower than it
+        sounded, though: everything the formula CONSUMES was still accepted
+        verbatim. A PUT with failureRateFm 0 on every row drove the totals,
+        and pmhf, to a clean 0.000e+0 that the panel then presented as a real
+        answer with hasData true. So the generated columns (lambda, alpha,
+        lambda x alpha, the local effect, whether it was simulated, and which
+        system effect the row is judged against) are restored from the stored
+        sheet before the rates are recomputed. Recomputing from inputs the
+        caller supplied is not recomputing.
+
+    PROVENANCE IS THE SERVER'S
+        residualSource says WHO decided: "ai", "user", or "unavailable" for a
+        row nobody assessed. The editor is careful about this -- only a verdict
+        or a coverage word retires an "unavailable" marker, not a note typed
+        beside it -- but a PUT could simply assert residualSource "ai" on rows
+        the assistant never managed to assess and the unassessed badge, tint
+        and banner would all vanish with no verdict behind them. The server
+        derives it instead, from what actually changed against the stored row.
+        Same for the sheet's own generatedAt, simulationRunId and warnings:
+        they record what generation found (including which components it could
+        not cover), and a save must not be able to quietly erase them.
 """
 
 from __future__ import annotations
@@ -54,6 +81,65 @@ async def _require_document(document_id: str, db: AsyncIOMotorDatabase) -> None:
     exists = await db.reliability_documents.find_one({"_id": oid}, {"_id": 1})
     if exists is None:
         raise HTTPException(404, "unknown document")
+
+
+#: (attribute, stored alias) for every column a PUT may not author. These are
+#: derived from the BOM, the failure-rate calculation, the simulation run and
+#: the document's effects list -- generation is the only thing that may write
+#: them, and _restore_generated puts them back before the rates are recomputed.
+_GENERATED_COLUMNS = (
+    ("row_number", "rowNumber"),
+    ("component_id", "componentId"),
+    ("component_name", "componentName"),
+    ("component_failure_rate", "componentFailureRate"),
+    ("failure_mode", "failureMode"),
+    ("failure_mode_distribution", "failureModeDistribution"),
+    ("failure_rate_fm", "failureRateFm"),
+    ("local_effect", "localEffect"),
+    ("simulated", "simulated"),
+    ("simulation_detected", "simulationDetected"),
+    ("system_effect_id", "systemEffectId"),
+    ("system_effect_title", "systemEffectTitle"),
+)
+
+
+def _restore_generated(row, stored: dict[str, Any]) -> None:
+    """Put the generated columns back to what generation recorded."""
+    for attr, alias in _GENERATED_COLUMNS:
+        if alias in stored:
+            setattr(row, attr, stored[alias])
+
+
+def _residual_source(row, stored: dict[str, Any]) -> str:
+    """Who decided this row's residual assessment, judged by what changed.
+
+    Mirrors the editor's own rule (FmedaSheetPhase's `isJudgement`) rather
+    than inventing a second one, so the badge the user sees while editing and
+    the badge the server stores agree: only a VERDICT -- the violation flag or
+    the coverage word -- retires an "unavailable" marker. A rationale typed
+    beside an unassessed row is a note about the absence of an assessment, not
+    an assessment, and must not make the row read as reviewed.
+
+    A row whose residual block is untouched keeps whatever source it had, so
+    saving a latent edit or a note does not relabel the assistant's work as a
+    human's. Anything else a save changes is "user": a PUT is a person.
+    """
+    previous = str(stored.get("residualSource") or "ai")
+
+    verdict_changed = (
+        row.residual_safety_violation != bool(
+            stored.get("residualSafetyViolation", True))
+        or row.residual_coverage != str(stored.get("residualCoverage") or "None"))
+
+    if previous == "unavailable":
+        return "user" if verdict_changed else "unavailable"
+
+    touched = verdict_changed or (
+        row.residual_rationale != str(stored.get("residualRationale") or "")
+        or row.residual_safety_measure_id != stored.get("residualSafetyMeasureId")
+        or row.residual_safety_measure_name != str(
+            stored.get("residualSafetyMeasureName") or ""))
+    return "user" if touched else previous
 
 
 def _apply_rates(sheet: FmedaSheet) -> FmedaSheet:
@@ -133,11 +219,46 @@ async def put_sheet(
     user: Annotated[dict, Depends(verify_supabase_token)],
     db=Depends(get_db),
 ) -> dict[str, Any]:
-    """Save edits. Rates are recomputed from the columns, never taken as sent."""
+    """Save the judgement columns. Everything else comes from the stored sheet.
+
+    See the module header for the full split. In short: the client may send
+    verdicts, coverage, measures, rationale, the latent columns and notes; the
+    generated columns, the residual provenance and the sheet's own generation
+    record are restored from what was stored, and the rates are then recomputed
+    from those restored inputs.
+    """
     # Same reasoning as generate_sheet: FmedaSheetRepo.replace() upserts, so
     # without this check a PUT against an unknown or malformed document_id
     # would silently create a sheet keyed to nothing and return 200.
     await _require_document(document_id, db)
+
+    stored_sheet = await FmedaSheetRepo(db).get(document_id) or {}
+    stored_rows = {str(r.get("id")): r for r in (stored_sheet.get("rows") or [])}
+
+    # A row the stored sheet does not have is a row whose generated columns
+    # cannot be verified against anything, so accepting it would mean
+    # accepting a client-authored failure rate -- the whole hole this closes.
+    # It also means the tab is out of date: generation replaces the sheet and
+    # mints new row ids, so these rows describe a state that no longer exists.
+    unknown = [r.id for r in sheet.rows if r.id not in stored_rows]
+    if unknown:
+        raise HTTPException(
+            422,
+            f"{len(unknown)} of the {len(sheet.rows)} rows in this save are "
+            "not part of the stored sheet, which was regenerated or removed "
+            "since this tab loaded it. Reload the sheet and reapply the edit "
+            "-- a row's component, failure rate and system effect come from "
+            "generation and cannot be created by a save.")
+
+    for row in sheet.rows:
+        stored_row = stored_rows[row.id]
+        row.residual_source = _residual_source(row, stored_row)
+        _restore_generated(row, stored_row)
+
+    # The record of what generation did, not part of the edit.
+    sheet.generated_at = stored_sheet.get("generatedAt")
+    sheet.simulation_run_id = stored_sheet.get("simulationRunId")
+    sheet.warnings = list(stored_sheet.get("warnings") or [])
 
     _apply_rates(sheet)
     return await FmedaSheetRepo(db).replace(

@@ -102,19 +102,48 @@ async def effects_from_fmea(
     except (InvalidId, TypeError):
         pass
 
-    analysis = await db.analyses.find_one({"projectId": {"$in": candidates}})
-    raw = (analysis or {}).get("systemEffects") or []
+    # The FMEA backend keeps BOTH lists in an "effects" subdocument. There is
+    # no top-level systemEffects and never has been: analysis_repo.create()
+    # writes {"effects": None} and every reader in that service goes through
+    # analysis["effects"]["systemEffects"] (fmea.py, fmea_service.py,
+    # models/fmea.py EffectsData). slikworks-fmeda-backend reads its own copy
+    # the same way (fmeda_generation_service.py). Verified against the shared
+    # database: of 47 `analyses` documents ZERO have a top-level
+    # systemEffects and 36 have effects.systemEffects -- so reading the top
+    # level returned [] every single time and this import has never once
+    # produced an effect.
+    #
+    # Requiring effects.systemEffects[0] in the query, rather than picking any
+    # analysis for the project and hoping it is the populated one, closes the
+    # second half of the same "import silently comes back empty" defect: one
+    # project in the shared database has 12 analyses of which 5 carry no
+    # effects at all, and an unqualified find_one is free to return one of
+    # those five. Newest first, so a project that really does have several
+    # offers the FMEA most recently worked on. When nothing matches the result
+    # is {"systemEffects": []} -- the same answer an unqualified lookup would
+    # have produced, since no analysis has anything to import.
+    analysis = await db.analyses.find_one(
+        {"projectId": {"$in": candidates},
+         "effects.systemEffects.0": {"$exists": True}},
+        sort=[("updatedAt", -1)],
+    )
+    effects = (analysis or {}).get("effects")
+    raw = effects.get("systemEffects") or [] if isinstance(effects, dict) else []
 
     return {
         "systemEffects": [
             {
                 "id": f"se_{uuid.uuid4().hex[:8]}",
-                "title": e.get("title") or e.get("name") or "",
-                "description": e.get("description") or "",
+                "title": str(e.get("title") or e.get("name") or "").strip(),
+                "description": str(e.get("description") or "").strip(),
                 "source": "fmea",
                 "linkedFmeaEffectId": e.get("id"),
             }
+            # Same filter as the image-extraction path below: an entry with no
+            # title imports as a blank row the user then has to hunt down and
+            # delete, which is worse than not offering it.
             for e in raw
+            if isinstance(e, dict) and (e.get("title") or e.get("name"))
         ]
     }
 

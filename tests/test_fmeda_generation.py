@@ -93,6 +93,86 @@ def test_an_unassessed_row_keeps_its_failure_rate_rather_than_reading_as_safe():
     assert row.residual_source == "ai"      # not yet run; the AI overwrites it
 
 
+# ---- components that produce no rows must not vanish silently ---------------
+#
+# A component only becomes rows if it has a failure-mode breakdown. One that
+# does not -- still a draft, or calculated but never split into modes -- used
+# to leave NO trace: fewer rows, warnings still [], and a `total` in every
+# metric that quietly omits that part's entire failure rate. A 12-component
+# netlist with 4 uncomputed produced a sheet covering 8, and the numbers
+# described a smaller circuit than the one being certified -- reading BETTER
+# than the real one, which is the one direction a safety artifact must never
+# be wrong in.
+
+def test_a_component_with_no_breakdown_is_reported_rather_than_dropped():
+    """The draft case: no failure rate has been calculated for it at all."""
+    comps = [
+        comp("c1", "R1", 10.0, [("open_circuit", 100.0, 10.0)]),
+        {"id": "c2", "name": "U7", "breakdown": None},   # draft, as stored
+    ]
+    sheet = FmedaSheetService().generate("doc1", comps, EFFECTS[:1], None)
+
+    assert len(sheet.rows) == 1
+    assert sheet.warnings, "a skipped component must not leave warnings empty"
+    joined = " ".join(sheet.warnings)
+    assert "U7" in joined, "the warning must name the component, not just count it"
+    assert "1 of 2" in joined
+
+
+def test_a_component_calculated_with_an_empty_mode_split_is_reported_too():
+    """Distinct from the draft case, and distinct in the text: this one HAS a
+    failure rate, so "calculate it" is the wrong instruction -- the split is
+    what is missing."""
+    comps = [
+        comp("c1", "R1", 10.0, [("open_circuit", 100.0, 10.0)]),
+        {"id": "c2", "name": "C9", "breakdown": {"lambda_op": 4.0, "modes": []}},
+    ]
+    sheet = FmedaSheetService().generate("doc1", comps, EFFECTS[:1], None)
+
+    assert len(sheet.rows) == 1
+    joined = " ".join(sheet.warnings)
+    assert "C9" in joined
+    assert "failure mode" in joined.lower()
+
+
+def test_the_two_skip_reasons_are_reported_separately():
+    """Three components in, one row out -- the reviewer's exact scenario. A
+    reviewer has to be able to tell which parts need calculating from which
+    need recalculating, so the two reasons are not collapsed into one line."""
+    comps = [
+        comp("c1", "R1", 10.0, [("open_circuit", 100.0, 10.0)]),
+        {"id": "c2", "name": "U7", "breakdown": {}},      # never calculated
+        {"id": "c3", "name": "C9",                        # calculated, no split
+         "breakdown": {"lambda_op": 4.0, "modes": []}},
+    ]
+    sheet = FmedaSheetService().generate("doc1", comps, EFFECTS[:1], None)
+
+    assert len(sheet.rows) == 1
+    assert "2 of 3" in " ".join(sheet.warnings)
+    draft_line = next(w for w in sheet.warnings if "U7" in w)
+    split_line = next(w for w in sheet.warnings if "C9" in w)
+    assert draft_line is not split_line, (
+        "the not-calculated and no-mode-split cases carry different "
+        "instructions and must not share a line")
+
+
+def test_a_sheet_that_covers_every_component_carries_no_warnings():
+    """The channel has to stay quiet when there is nothing wrong, or a real
+    warning is just more noise above the table."""
+    comps = [comp("c1", "R1", 10.0, [("open_circuit", 100.0, 10.0)]),
+             comp("c2", "C1", 5.0, [("short_circuit", 100.0, 5.0)])]
+    sheet = FmedaSheetService().generate("doc1", comps, EFFECTS[:1], None)
+    assert len(sheet.rows) == 2
+    assert sheet.warnings == []
+
+
+def test_a_document_with_no_components_at_all_says_so():
+    comps: list = []
+    sheet = FmedaSheetService().generate("doc1", comps, EFFECTS[:1], None)
+    assert sheet.rows == []
+    assert any("component" in w.lower() for w in sheet.warnings)
+
+
 def test_no_system_effects_yields_no_rows_and_says_why():
     comps = [comp("c1", "R1", 10.0, [("open_circuit", 100.0, 10.0)])]
     sheet = FmedaSheetService().generate("doc1", comps, [], None)

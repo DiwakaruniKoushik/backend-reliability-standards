@@ -24,6 +24,38 @@ PROJECT_ID = "6a1f0d50deffe78f6ae2adaa"
 FAKE_USER = {"id": "effects-user", "email": "t@slikworks.app"}
 BASE = f"/api/v1/reliability-standards/{DOC_ID}"
 
+# An FMEA analysis shaped as the FMEA backend REALLY stores it: both lists live
+# in an "effects" subdocument, and there is no top-level systemEffects anywhere.
+# This fixture used to seed the effects at the top level, which is why the
+# import passed its tests for a shape that does not exist in the database and
+# returned nothing at all in production.
+#
+# Checked against the shared database (fmea_db_preview) rather than inferred:
+# of 47 `analyses` documents, ZERO have a top-level systemEffects, 36 have
+# effects.systemEffects and the same 36 have effects.safetyMeasures. The
+# producer side agrees -- analysis_repo.create() writes {"effects": None} and
+# there is no top-level writer; fmea.py, fmea_service.py and models/fmea.py's
+# EffectsData all read analysis["effects"]["systemEffects"].
+#
+# Safety measures are seeded here because the FMEA backend stores them right
+# alongside, keyed by `title` (not `name`, which is what THIS service's
+# SafetyMeasure model uses) -- a difference any future measures import has to
+# translate, and one an invented fixture would have hidden.
+FMEA_ANALYSIS = {
+    "projectId": PROJECT_ID,
+    "effects": {
+        "systemEffects": [
+            {"id": "fe1", "title": "Loss of assist",
+             "description": "Driver loses steering assist"},
+            {"id": "fe2", "title": "Unintended output", "description": ""},
+        ],
+        "safetyMeasures": [
+            {"id": "fsm1", "title": "Torque monitor",
+             "description": "Compares commanded against measured torque"},
+        ],
+    },
+}
+
 
 def _local_mongo() -> str | None:
     import pymongo
@@ -73,15 +105,7 @@ def client(mongo_url):
         await db.reliability_documents.insert_one({
             "_id": ObjectId(DOC_ID), "projectId": PROJECT_ID, "name": "doc",
         })
-        # An FMEA analysis shaped as the FMEA backend stores it.
-        await db.analyses.insert_one({
-            "projectId": PROJECT_ID,
-            "systemEffects": [
-                {"id": "fe1", "title": "Loss of assist",
-                 "description": "Driver loses steering assist"},
-                {"id": "fe2", "title": "Unintended output", "description": ""},
-            ],
-        })
+        await db.analyses.insert_one(FMEA_ANALYSIS)
 
     asyncio.new_event_loop().run_until_complete(seed())
     with TestClient(app) as c:
@@ -114,6 +138,115 @@ def test_importing_from_the_projects_fmea(client):
     assert titles == ["Loss of assist", "Unintended output"]
     assert all(e["source"] == "fmea" for e in got["systemEffects"])
     assert got["systemEffects"][0]["linkedFmeaEffectId"] == "fe1"
+
+
+def test_the_import_reads_the_effects_subdocument_not_a_top_level_key(
+    client, mongo_url
+):
+    """The defect this file's fixture used to hide, pinned as its own test.
+
+    The import read analysis["systemEffects"], a key the FMEA backend has
+    never written, so it returned [] for every project that had an FMEA --
+    "Import from FMEA" produced nothing, ever, and looked exactly like "this
+    project has no FMEA".
+
+    Seeding BOTH shapes is what makes this fail loudly rather than quietly:
+    the top-level key holds a decoy, so the old path comes back with
+    "Top-level decoy" instead of an empty list. A test that seeded only the
+    correct shape would fail with [] -- indistinguishable from a lookup that
+    matched no analysis at all, and it would still pass against any future
+    change that reads BOTH paths and merges them, which would import
+    phantom effects from documents nothing writes.
+    """
+    import asyncio
+
+    doc_id = "6a1f0d50deffe78f6ae2ae11"
+    project_id = "6a1f0d50deffe78f6ae2ae22"
+
+    async def seed():
+        db = AsyncIOMotorClient(mongo_url)[TEST_DB]
+        await db.reliability_documents.insert_one({
+            "_id": ObjectId(doc_id), "projectId": project_id, "name": "doc",
+        })
+        await db.analyses.insert_one({
+            "projectId": project_id,
+            "systemEffects": [
+                {"id": "decoy", "title": "Top-level decoy", "description": ""},
+            ],
+            "effects": {"systemEffects": [
+                {"id": "fe7", "title": "Real effect", "description": ""},
+            ]},
+        })
+
+    asyncio.new_event_loop().run_until_complete(seed())
+
+    got = client.get(f"/api/v1/reliability-standards/{doc_id}/effects/from-fmea")
+    assert got.status_code == 200
+    assert [e["title"] for e in got.json()["systemEffects"]] == ["Real effect"]
+
+
+def test_an_analysis_whose_effects_are_null_imports_nothing_instead_of_erroring(
+    client, mongo_url
+):
+    """`{"effects": None}` is the shape analysis_repo.create() writes, and 11
+    of the 47 analyses in the shared database are still sitting in it -- an
+    FMEA that exists but whose Effects tab was never filled in. Reaching into
+    a None for "systemEffects" would 500 the import for every one of them."""
+    import asyncio
+
+    doc_id = "6a1f0d50deffe78f6ae2ae33"
+    project_id = "6a1f0d50deffe78f6ae2ae44"
+
+    async def seed():
+        db = AsyncIOMotorClient(mongo_url)[TEST_DB]
+        await db.reliability_documents.insert_one({
+            "_id": ObjectId(doc_id), "projectId": project_id, "name": "doc",
+        })
+        await db.analyses.insert_one({"projectId": project_id, "effects": None})
+
+    asyncio.new_event_loop().run_until_complete(seed())
+
+    r = client.get(f"/api/v1/reliability-standards/{doc_id}/effects/from-fmea")
+    assert r.status_code == 200
+    assert r.json()["systemEffects"] == []
+
+
+def test_a_project_with_several_analyses_imports_one_that_actually_has_effects(
+    client, mongo_url
+):
+    """The other half of "the import silently comes back empty".
+
+    A project may hold more than one analysis: one in the shared database has
+    12, of which 5 carry no effects at all. An unqualified find_one is free to
+    return any of them, so the import was a coin toss even once it read the
+    right key. Two effect-less analyses are seeded FIRST here so a naive
+    natural-order find_one picks one of them.
+    """
+    import asyncio
+
+    doc_id = "6a1f0d50deffe78f6ae2ae55"
+    project_id = "6a1f0d50deffe78f6ae2ae66"
+
+    async def seed():
+        db = AsyncIOMotorClient(mongo_url)[TEST_DB]
+        await db.reliability_documents.insert_one({
+            "_id": ObjectId(doc_id), "projectId": project_id, "name": "doc",
+        })
+        await db.analyses.insert_many([
+            {"projectId": project_id, "effects": None},
+            {"projectId": project_id,
+             "effects": {"systemEffects": [], "safetyMeasures": []}},
+            {"projectId": project_id,
+             "effects": {"systemEffects": [
+                 {"id": "fe8", "title": "The populated one", "description": ""},
+             ]}},
+        ])
+
+    asyncio.new_event_loop().run_until_complete(seed())
+
+    got = client.get(f"/api/v1/reliability-standards/{doc_id}/effects/from-fmea")
+    assert got.status_code == 200
+    assert [e["title"] for e in got.json()["systemEffects"]] == ["The populated one"]
 
 
 def test_importing_when_the_project_has_no_fmea_is_empty_not_an_error(client):
@@ -149,9 +282,9 @@ def test_importing_when_this_documents_projectid_is_stored_as_an_objectid(
         })
         await db.analyses.insert_one({
             "projectId": project_id_str,             # stored as string
-            "systemEffects": [
+            "effects": {"systemEffects": [
                 {"id": "fe9", "title": "Cross-type match", "description": ""},
-            ],
+            ]},
         })
 
     asyncio.new_event_loop().run_until_complete(seed())
