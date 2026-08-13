@@ -96,6 +96,28 @@ def test_a_bom_name_matches_a_subckt_instance_carrying_the_section_sign():
     assert inv.by_designator("X§U1") is not None
 
 
+def test_an_inline_pin_annotation_comment_is_not_read_as_nets():
+    # LTspice appends a `;§pnba ...` pin-annotation comment to a subcircuit line.
+    # Without stripping it, the injection tokenizer read the subckt name (AD549)
+    # and the comment tokens as if they were nets -- so stuck-at expanded onto
+    # non-existent pins and the measurement/supply pickers offered junk.
+    net = (
+        "* LTspice export\n"
+        "V1 +V 0 15\n"
+        "X§U1 0 nin +V -V OUT AD549 ;§pnba In+)In-)V+)V-)OUT\n"
+        "R2 OUT nin 1G\n"
+        ".tran 3m\n"
+        ".end\n"
+    )
+    inv = build_inventory(net)
+    ic = inv.by_designator("XU1")
+    assert ic is not None
+    assert ic.nodes == ["0", "nin", "+V", "-V", "OUT"]   # the real pins only
+    assert ic.model == "AD549"                           # subckt name, not a net
+    assert "AD549" not in inv.nodes
+    assert ";§pnba" not in inv.nodes
+
+
 def test_a_fault_planned_under_the_bom_name_injects_into_the_section_sign_card():
     # A fault the plan stored under the BOM name "XU1" must apply to "X§U1".
     out = apply_fault(

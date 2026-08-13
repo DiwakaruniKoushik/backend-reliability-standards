@@ -94,6 +94,29 @@ def normalize_designator(designator: str) -> str:
     return designator.replace("§", "")
 
 
+def _strip_inline_comment(line: str) -> str:
+    """Drop a trailing `;` or `$` comment, respecting quotes.
+
+    LTspice appends pin annotations to an element line as a `;§pnba ...` comment.
+    Left in, those tokens read as extra nets -- and for a subcircuit the subckt
+    name lands BEFORE the comment, so subckt_name()/nodes_of() would otherwise
+    take a comment word as the name and every real net after it as a pin. Mirrors
+    services/netlist_parser._remove_inline_comment so the injection tokenizer and
+    the BOM parser agree on where a card's tokens end.
+    """
+    in_single = in_double = False
+    out: list[str] = []
+    for ch in line:
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        if not in_single and not in_double and ch in ";$":
+            break
+        out.append(ch)
+    return "".join(out).rstrip()
+
+
 def fmt(x: float) -> str:
     """Deterministic %.9g formatting; collapses -0.0 to '0'.
 
@@ -233,10 +256,13 @@ def parse_cards(netlist: str) -> list[Card]:
             continue
         if s.startswith("+"):
             if continuable and cards:
-                cards[-1].tokens.extend(s[1:].split())
+                cards[-1].tokens.extend(_strip_inline_comment(s[1:]).split())
                 cards[-1].raw += "\n" + raw
             continue
-        toks = s.split()
+        toks = _strip_inline_comment(s).split()
+        if not toks:                      # the line was only an inline comment
+            continuable = False
+            continue
         cards.append(
             Card(raw=raw, designator=toks[0], ctype=toks[0][0].upper(), tokens=toks)
         )
