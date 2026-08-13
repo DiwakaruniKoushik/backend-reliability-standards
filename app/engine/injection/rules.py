@@ -44,6 +44,7 @@ from app.engine.injection.netlist import (
     fmt,
     node_count,
     nodes_of,
+    normalize_designator,
     parse_cards,
     parse_value,
 )
@@ -94,8 +95,13 @@ class InjectionSpec:
 # --------------------------------------------------------------------------
 
 def _find_card(cards: list[Card], designator: str) -> Card:
-    low = designator.lower()
-    card = next((c for c in cards if c.designator.lower() == low), None)
+    # Normalised match so a fault the plan stored under the BOM name `XU1` finds
+    # the netlist card `X§U1` (see netlist.normalize_designator). The RAW card is
+    # returned, so every downstream edit still targets the real netlist line.
+    key = normalize_designator(designator).lower()
+    card = next(
+        (c for c in cards if normalize_designator(c.designator).lower() == key),
+        None)
     if card is None:
         raise InjectionError(
             f"no netlist element named {designator!r}. The component row and the "
@@ -152,24 +158,29 @@ def _set_value(netlist: str, card: Card, value: float) -> str:
     return _replace_line(netlist, card.designator, " ".join(toks))
 
 
+def _safe(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_]", "_", name)
+
+
+# Injected element and node names embed the designator. It is _safe()'d so a
+# section sign (or any non-alphanumeric) in the raw refdes -- e.g. LTspice's
+# `X§U1` -- becomes `X_U1` in the fresh names, never a stray § in the deck. The
+# _replace_line calls below still use the RAW card.designator, because that is
+# what matches the actual netlist line being edited.
 def _add_parallel_r(netlist: str, card: Card, n1: str, n2: str, ohms: float) -> str:
     return _insert_before_end(
-        netlist, f"Rflt_{card.designator} {n1} {n2} {fmt(ohms)}"
+        netlist, f"Rflt_{_safe(card.designator)} {n1} {n2} {fmt(ohms)}"
     )
 
 
 def _open_terminal(netlist: str, card: Card, index: int, node: str) -> str:
-    new_node = f"{card.designator}_pin{index}_open"
+    new_node = f"{_safe(card.designator)}_pin{index}_open"
     toks = card.tokens[:]
     toks[1 + index] = new_node
     net = _replace_line(netlist, card.designator, " ".join(toks))
     return _insert_before_end(
-        net, f"Rflt_{card.designator} {node} {new_node} {fmt(R_OPEN)}"
+        net, f"Rflt_{_safe(card.designator)} {node} {new_node} {fmt(R_OPEN)}"
     )
-
-
-def _safe(name: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_]", "_", name)
 
 
 def _force_node(netlist: str, cards: list[Card], card: Card,
@@ -181,17 +192,17 @@ def _force_node(netlist: str, cards: list[Card], card: Card,
         )
     driven = any(c.ctype == "V" and node in nodes_of(c) for c in cards)
     if not driven:
-        name = f"Vflt_{card.designator}_{_safe(node)}"
+        name = f"Vflt_{_safe(card.designator)}_{_safe(node)}"
         return _insert_before_end(netlist, f"{name} {node} {ref_net} DC 0")
 
     # Net is hard-driven: isolate the pin and hold the DEVICE side (see module
     # docstring). Forcing the net itself would be singular.
-    stuck = f"{card.designator}_pin{index}_stuck"
+    stuck = f"{_safe(card.designator)}_pin{index}_stuck"
     toks = card.tokens[:]
     toks[1 + index] = stuck
     net = _replace_line(netlist, card.designator, " ".join(toks))
     return _insert_before_end(
-        net, f"Vflt_{card.designator}_{_safe(stuck)} {stuck} {ref_net} DC 0"
+        net, f"Vflt_{_safe(card.designator)}_{_safe(stuck)} {stuck} {ref_net} DC 0"
     )
 
 

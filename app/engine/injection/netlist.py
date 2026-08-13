@@ -82,6 +82,18 @@ def node_count(ctype: str) -> int | None:
     return _NODE_COUNT.get(ctype.upper(), 2)
 
 
+# LTspice writes a subcircuit instance name with a SECTION SIGN (U+00A7) when it
+# exports a schematic -- `X§U1`. spicelib strips it when it reads the refdes, so
+# the BOM row is `XU1` while the stored netlist card is still `X§U1`. The two are
+# joined by name (by_designator here, _find_card in rules.py), so both sides are
+# reduced to this canonical form before comparison. It is ONLY for the join: the
+# raw token is what edits the netlist text, so a fault still lands on the real
+# line, and the § never leaks into an injected name (see rules.py `_safe`).
+def normalize_designator(designator: str) -> str:
+    """Canonical refdes for matching a BOM name to a netlist card."""
+    return designator.replace("§", "")
+
+
 def fmt(x: float) -> str:
     """Deterministic %.9g formatting; collapses -0.0 to '0'.
 
@@ -142,9 +154,13 @@ class Inventory:
 
     def by_designator(self, designator: str) -> InventoryComponent | None:
         """Case-insensitive lookup: SPICE is case-insensitive but a BOM row's
-        `name` is free text, so `r1` must still find `R1`."""
-        low = designator.lower()
-        return next((c for c in self.components if c.designator.lower() == low), None)
+        `name` is free text, so `r1` must still find `R1`. Designators are also
+        normalised (see normalize_designator) so a spicelib-stripped BOM name
+        `XU1` finds a netlist card `X§U1`."""
+        key = normalize_designator(designator).lower()
+        return next(
+            (c for c in self.components
+             if normalize_designator(c.designator).lower() == key), None)
 
 
 def strip_simulation_directives(text: str) -> tuple[str, list[str]]:
