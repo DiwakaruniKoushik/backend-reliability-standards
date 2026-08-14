@@ -54,3 +54,27 @@ def row_failure_rates(
         latent = base * cov_r * (1 - cov_l)
 
     return round(residual, 6), round(latent, 6)
+
+
+def dpf_detected(
+    base: float,
+    residual_violation: bool,
+    residual_coverage: str | None,
+) -> float:
+    """The residual measure's DETECTED share of one row's base rate.
+
+    `base` is lambda x alpha. Returns base x cov_residual when the row carries
+    a residual safety violation, else 0.0. An unrecognised or missing coverage
+    word maps to zero -- the same conservative reading as row_failure_rates:
+    never assume better diagnostics than stated.
+
+    This is base x cov -- the part the diagnostic CATCHES -- NOT base x (1-cov),
+    which is the residual rate that ESCAPES it and is what row_failure_rates
+    returns. The two partition the base rate of a violating row. This is the
+    per-row quantity fmeda_metrics sums into totalDpfDet and feeds to PMHF, so
+    it lives here, computed once, rather than being open-coded in two places.
+    """
+    if not residual_violation:
+        return 0.0
+    cov_r = COVERAGE_RESIDUAL.get(residual_coverage or "None", 0)
+    return round(base * cov_r, 6)

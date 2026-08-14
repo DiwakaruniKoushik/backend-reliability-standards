@@ -7,6 +7,7 @@ effect. Getting that wrong silently changes every metric downstream.
 """
 from __future__ import annotations
 
+from app.models.fmeda_sheet import FmedaRow
 from app.services.fmeda_sheet_service import FmedaSheetService
 
 EFFECTS = [
@@ -91,6 +92,22 @@ def test_an_unassessed_row_keeps_its_failure_rate_rather_than_reading_as_safe():
     assert row.residual_safety_violation is True
     assert row.residual_rationale == ""
     assert row.residual_source == "ai"      # not yet run; the AI overwrites it
+
+
+def test_generated_rows_carry_the_workflow_defaults_and_no_notes():
+    """Generation asserts no safety judgement, but every row still starts with
+    the user-editable workflow columns at their defaults -- "In Progress", no
+    recommended action -- and the old free-text notes column is gone. The model
+    defaults supply these; the generator does not touch them. dpfDetected is
+    left 0.0 here: _apply_rates (in the route) computes it after the AI fills
+    the residual verdict, so generation alone never sets it.
+    """
+    comps = [comp("c1", "R1", 10.0, [("open_circuit", 100.0, 10.0)])]
+    row = FmedaSheetService().generate("doc1", comps, EFFECTS[:1], None).rows[0]
+    assert row.status == "In Progress"
+    assert row.recommended_action == ""
+    assert row.dpf_detected == 0.0
+    assert "notes" not in FmedaRow.model_fields
 
 
 # ---- components that produce no rows must not vanish silently ---------------

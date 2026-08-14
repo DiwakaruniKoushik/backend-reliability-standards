@@ -72,8 +72,22 @@ class FmedaRow(BaseModel):
     # -- computed -------------------------------------------------------------
     residual_failure_rate: float = Field(0.0, alias="residualFailureRate")
     latent_failure_rate: float = Field(0.0, alias="latentFailureRate")
+    #: The residual measure's DETECTED share of this row's base rate:
+    #: failureRateFm x cov_residual when residualSafetyViolation, else 0.0.
+    #: Server-computed like the two rates above -- _apply_rates owns it and a
+    #: PUT cannot author it. This is base x cov (what the diagnostic CATCHES),
+    #: the complement of residualFailureRate (what escapes it), and the
+    #: per-row quantity fmeda_metrics sums into totalDpfDet.
+    dpf_detected: float = Field(0.0, alias="dpfDetected")
 
-    notes: str = ""
+    # -- user-editable workflow, as in FMEDA ---------------------------------
+    #: Review workflow state, edited via the drawer. Not a safety judgement and
+    #: NOT a generated column, so it survives a PUT untouched. Values are
+    #: "In Progress" | "In Review" | "Completed"; defaults to the unstarted one.
+    status: str = Field("In Progress", alias="status")
+    #: Free-text action the engineer records for this row. Replaces the old
+    #: `notes` column. User-editable and survives a PUT.
+    recommended_action: str = Field("", alias="recommendedAction")
 
 
 class FmedaSheet(BaseModel):

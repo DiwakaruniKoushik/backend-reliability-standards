@@ -75,6 +75,22 @@ def test_the_ai_cannot_touch_latent_or_computed_columns(monkeypatch):
     assert r.residual_failure_rate == 0.0        # computed later, not by the AI
 
 
+def test_the_ai_leaves_the_workflow_columns_and_dpf_detected_alone(monkeypatch):
+    """status and recommendedAction are the user's workflow, and dpfDetected is
+    computed by _apply_rates -- none of the three are the assistant's to write.
+    Even when the reply tries to set them, they stay at the row's defaults."""
+    stub(monkeypatch, {
+        "residualSafetyViolation": True, "rationale": "r",
+        "safetyMeasureId": "sm1", "coverage": "High",
+        "status": "Completed", "recommendedAction": "ship it",
+        "dpfDetected": 999.0,
+    })
+    r = asyncio.run(FmedaAiService().fill_rows([make_row()], EFFECTS, MEASURES))[0]
+    assert r.status == "In Progress"
+    assert r.recommended_action == ""
+    assert r.dpf_detected == 0.0        # computed later, not by the AI
+
+
 def test_an_unknown_coverage_word_falls_back_to_none(monkeypatch):
     stub(monkeypatch, {"residualSafetyViolation": True, "rationale": "r",
                        "safetyMeasureId": "sm1", "coverage": "Excellent"})

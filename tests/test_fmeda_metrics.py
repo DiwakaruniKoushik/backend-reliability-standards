@@ -76,6 +76,32 @@ def test_dpf_detected_is_the_share_the_residual_measure_catches():
     assert none["totalDpfDet"] == 0.0                   # no violation -> 0
 
 
+def test_total_dpf_det_equals_the_sum_of_the_rows_own_dpf_detected():
+    """The anti-drift guarantee: totalDpfDet is Sigma(row.dpfDetected), summed
+    through the very fmeda_math.dpf_detected helper _apply_rates stores on each
+    row -- so the metric and the per-row column cannot disagree. Two violating
+    rows at different coverage bands plus one non-violating row (which must
+    contribute nothing); a single row could not tell a sum from a coincidence.
+    """
+    from app.services.fmeda_math import dpf_detected as row_dpf
+
+    rows = [
+        row(residualSafetyViolation=True, residualCoverage="Medium",
+            failureRateFm=100.0),                       # 100 x 0.9 = 90
+        row(residualSafetyViolation=True, residualCoverage="Low",
+            failureRateFm=40.0),                        # 40 x 0.6 = 24
+        row(residualSafetyViolation=False, residualCoverage="High",
+            failureRateFm=50.0),                        # no violation -> 0
+    ]
+    per_row_sum = sum(
+        row_dpf(r["failureRateFm"], r["residualSafetyViolation"],
+                r["residualCoverage"])
+        for r in rows)
+    m = compute_metrics(rows, EFFECTS, 10000)["systemEffectMetrics"][0]
+    assert per_row_sum == pytest.approx(114.0)          # 90 + 24 + 0
+    assert m["totalDpfDet"] == pytest.approx(per_row_sum)
+
+
 def test_pmhf_uses_dpf_detected_and_the_lifetime():
     rows = [row(residualSafetyViolation=True, residualCoverage="Medium",
                 latentSafetyViolation=True,

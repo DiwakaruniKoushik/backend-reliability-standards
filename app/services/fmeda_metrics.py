@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.services.fmeda_math import COVERAGE_RESIDUAL
+from app.services.fmeda_math import dpf_detected as row_dpf_detected
 
 
 def _metrics_for_effect(rows: list[dict[str, Any]], effect_id: str,
@@ -25,19 +25,24 @@ def _metrics_for_effect(rows: list[dict[str, Any]], effect_id: str,
     safety_related = 0.0
     non_safety_related = 0.0
     # The share of the base rate the RESIDUAL measure catches -- the detected
-    # dual-point contribution PMHF needs. FMEDA computes this in the browser
-    # (FMEDAMetricsTab.tsx:120); doing it here keeps one number from disagreeing
-    # with itself across two views.
-    dpf_detected = 0.0
+    # dual-point contribution PMHF needs. Summed through the SAME helper that
+    # _apply_rates stores on each row as dpfDetected (fmeda_math.dpf_detected),
+    # so this total and Sigma(row.dpfDetected) cannot drift apart -- they are
+    # the same arithmetic run over the same rows. FMEDA computes this in the
+    # browser (FMEDAMetricsTab.tsx:120); doing it here keeps one number from
+    # disagreeing with itself across two views.
+    dpf_det_total = 0.0
     for r in mine:
         distributed = float(r.get("failureRateFm") or 0.0)
         if r.get("residualSafetyViolation") or r.get("latentSafetyViolation"):
             safety_related += distributed
         else:
             non_safety_related += distributed
-        if r.get("residualSafetyViolation"):
-            cov_r = COVERAGE_RESIDUAL.get(r.get("residualCoverage") or "None", 0)
-            dpf_detected += distributed * cov_r
+        dpf_det_total += row_dpf_detected(
+            distributed,
+            bool(r.get("residualSafetyViolation")),
+            r.get("residualCoverage"),
+        )
 
     total = safety_related + non_safety_related
     # Floored at 0: a failure rate can never be negative, so a negative sum
@@ -59,7 +64,7 @@ def _metrics_for_effect(rows: list[dict[str, Any]], effect_id: str,
     spfm = max(0, min(1, spfm))
     lfm = max(0, min(1, lfm))
 
-    pmhf = residual + (dpf_detected * latent * lifetime_hours * 1e-9)
+    pmhf = residual + (dpf_det_total * latent * lifetime_hours * 1e-9)
 
     return {
         "systemEffectId": effect_id,
@@ -69,7 +74,7 @@ def _metrics_for_effect(rows: list[dict[str, Any]], effect_id: str,
         "totalNonSafetyRelatedFailureRate": round(non_safety_related, 6),
         "totalResidualFailureRate": round(residual, 6),
         "totalLatentFailureRate": round(latent, 6),
-        "totalDpfDet": round(dpf_detected, 6),
+        "totalDpfDet": round(dpf_det_total, 6),
         "spfm": round(spfm, 4),
         "lfm": round(lfm, 4),
         "pmhf": round(pmhf, 9),

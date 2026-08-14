@@ -128,6 +128,9 @@ def test_generating_creates_rows_and_computes_rates(client):
     # base 20 FIT, Medium residual coverage -> 20 x (1 - 0.9)
     assert rows[0]["residualFailureRate"] == pytest.approx(2.0)
     assert rows[0]["latentFailureRate"] == 0.0
+    # dpfDetected is computed on generate too (via _apply_rates): the DETECTED
+    # share, base x cov_r = 20 x 0.9 = 18.0, the complement of residual's 2.0.
+    assert rows[0]["dpfDetected"] == pytest.approx(18.0)
 
 
 def test_the_sheet_is_read_back_after_generation(client):
@@ -275,17 +278,64 @@ def test_saving_an_untouched_row_leaves_the_assistants_attribution_alone(client)
     sheet = client.get(f"{BASE}/fmeda").json()
     assert sheet["rows"][0]["residualSource"] == "ai"
 
-    sheet["rows"][0]["notes"] = "ask the supplier about the derating"
+    sheet["rows"][0]["recommendedAction"] = "ask the supplier about the derating"
     sheet["rows"][0]["latentSafetyViolation"] = True
     row = client.put(f"{BASE}/fmeda", json=sheet).json()["rows"][0]
     assert row["residualSource"] == "ai"
-    assert row["notes"] == "ask the supplier about the derating"
+    assert row["recommendedAction"] == "ask the supplier about the derating"
 
     # A real residual edit still moves it.
     sheet = client.get(f"{BASE}/fmeda").json()
     sheet["rows"][0]["residualSafetyViolation"] = False
     row = client.put(f"{BASE}/fmeda", json=sheet).json()["rows"][0]
     assert row["residualSource"] == "user"
+
+
+def test_status_and_recommended_action_round_trip_but_dpf_detected_is_server_owned(
+    client,
+):
+    """The two sides of the new columns. Status and Recommended Action are the
+    engineer's, so a PUT that sends them sees them saved verbatim -- they are
+    NOT generated columns, so _restore_generated must leave them alone. DPF
+    Detected is the opposite: server-computed like the two failure rates, so a
+    bogus value in the request body is replaced, never trusted.
+
+    DPF Detected arithmetic (fmeda_math.dpf_detected):
+        base = failureRateFm = 20.0 FIT; residualCoverage "Medium" -> cov_r 0.9;
+        residualSafetyViolation True -> dpfDetected = 20.0 x 0.9 = 18.0 FIT.
+    (The AI stub sets Medium coverage and a True verdict at generate time.)
+    """
+    client.post(f"{BASE}/fmeda/generate")
+    sheet = client.get(f"{BASE}/fmeda").json()
+
+    sheet["rows"][0]["status"] = "In Review"
+    sheet["rows"][0]["recommendedAction"] = "add a window comparator on the ADC"
+    sheet["rows"][0]["dpfDetected"] = 123456.0    # bogus: the server owns this
+
+    row = client.put(f"{BASE}/fmeda", json=sheet).json()["rows"][0]
+    # user-editable columns survive the round trip untouched
+    assert row["status"] == "In Review"
+    assert row["recommendedAction"] == "add a window comparator on the ADC"
+    # dpfDetected recomputed server-side, the client's 123456.0 discarded
+    assert row["dpfDetected"] == pytest.approx(18.0)      # 20 x 0.9
+    # and the retired free-text notes column is absent from the row entirely
+    assert "notes" not in row
+
+
+def test_dpf_detected_is_zero_when_the_row_has_no_residual_violation(client):
+    """The other half of the DPF arithmetic: with residualSafetyViolation false
+    there is nothing for a residual measure to catch, so dpfDetected is 0.0
+    regardless of the coverage word on the row -- 20 x 0.99 is NOT what a
+    non-violating row detects. Ties dpfDetected to the same gate the residual
+    rate uses (both zero here)."""
+    client.post(f"{BASE}/fmeda/generate")
+    sheet = client.get(f"{BASE}/fmeda").json()
+    sheet["rows"][0]["residualSafetyViolation"] = False
+    sheet["rows"][0]["residualCoverage"] = "High"   # would be 19.8 if it counted
+
+    row = client.put(f"{BASE}/fmeda", json=sheet).json()["rows"][0]
+    assert row["dpfDetected"] == 0.0
+    assert row["residualFailureRate"] == 0.0        # no violation -> no residual
 
 
 def test_a_save_cannot_erase_the_sheets_generation_record(client, mongo_url):
@@ -554,7 +604,7 @@ def test_metrics_report_the_stored_rate_not_a_recomputed_one(client, mongo_url):
             "latentSafetyViolation": False, "latentSafetyMeasureId": None,
             "latentSafetyMeasureName": "", "latentCoverage": "None",
             "residualFailureRate": 999.0, "latentFailureRate": 0.0,
-            "notes": "",
+            "dpfDetected": 0.0, "status": "In Progress", "recommendedAction": "",
         }
         await db.fmeda_sheets.replace_one(
             {"documentId": DOC_ID},

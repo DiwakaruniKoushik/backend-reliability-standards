@@ -51,3 +51,22 @@ def test_an_unassessed_row_does_not_report_zero():
     )
     assert (residual, latent) != (0.0, 0.0)
     assert residual == pytest.approx(row.failure_rate_fm)
+
+
+def test_the_workflow_columns_start_unstarted_and_dpf_is_zero():
+    """status and recommendedAction are user-editable workflow columns, not
+    safety judgements: a freshly generated row begins "In Progress" with no
+    action recorded. dpfDetected starts 0.0 -- _apply_rates computes the real
+    value once the residual verdict and coverage are known."""
+    row = _bare_row()
+    assert row.status == "In Progress"
+    assert row.recommended_action == ""
+    assert row.dpf_detected == 0.0
+
+
+def test_the_notes_column_is_gone():
+    """Recommended Action replaced the old free-text notes column outright, so
+    the field must no longer exist on the model -- a lingering `notes` would let
+    a client keep round-tripping a column the sheet no longer has."""
+    assert "notes" not in FmedaRow.model_fields
+    assert not hasattr(_bare_row(), "notes")

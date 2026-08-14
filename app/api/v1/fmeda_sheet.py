@@ -5,9 +5,10 @@ The FMEDA form sheet: generate it, read it, edit it.
 WHAT A PUT MAY AND MAY NOT CHANGE
     A PUT is an engineer saving judgements, so the judgement columns are
     genuinely theirs to send: residualSafetyViolation, residualRationale, the
-    chosen residual measure, residualCoverage, all four latent columns, and
-    notes. Everything else on a row is either derived or a record of what the
-    server did, and the server -- not the client -- owns it:
+    chosen residual measure, residualCoverage, all four latent columns, and the
+    workflow columns status and recommendedAction. Everything else on a row is
+    either derived or a record of what the server did, and the server -- not the
+    client -- owns it:
 
     RATES ARE RECOMPUTED, AND SO ARE THEIR INPUTS
         residualFailureRate/latentFailureRate have always been re-derived here
@@ -52,7 +53,7 @@ from app.repositories.fault_run_repo import FaultRunRepo
 from app.repositories.fmeda_sheet_repo import FmedaSheetRepo
 from app.repositories.reliability_component_repo import ReliabilityComponentRepo
 from app.services.fmeda_ai_service import FmedaAiService
-from app.services.fmeda_math import row_failure_rates
+from app.services.fmeda_math import dpf_detected, row_failure_rates
 from app.services.fmeda_metrics import compute_metrics
 from app.services.fmeda_sheet_service import FmedaSheetService
 
@@ -100,6 +101,12 @@ _GENERATED_COLUMNS = (
     ("simulation_detected", "simulationDetected"),
     ("system_effect_id", "systemEffectId"),
     ("system_effect_title", "systemEffectTitle"),
+    # Server-computed like residualFailureRate/latentFailureRate, and listed
+    # here so it reads as what it is: a column a PUT may not author. _apply_rates
+    # recomputes it fresh from failureRateFm and the residual verdict/coverage
+    # right after this restore runs, so the recompute is what truly owns the
+    # value -- this entry is the backstop that keeps it off the client's list.
+    ("dpf_detected", "dpfDetected"),
 )
 
 
@@ -151,6 +158,15 @@ def _apply_rates(sheet: FmedaSheet) -> FmedaSheet:
         )
         row.residual_failure_rate = residual
         row.latent_failure_rate = latent
+        # The detected dual-point share, same server-owned treatment as the two
+        # rates above: recomputed here so a PUT cannot author it. base is
+        # failureRateFm (lambda x alpha); zero unless the row carries a residual
+        # violation. This is the per-row value fmeda_metrics sums into
+        # totalDpfDet, computed through the one shared helper.
+        row.dpf_detected = dpf_detected(
+            row.failure_rate_fm,
+            row.residual_safety_violation, row.residual_coverage,
+        )
     return sheet
 
 
@@ -222,10 +238,11 @@ async def put_sheet(
     """Save the judgement columns. Everything else comes from the stored sheet.
 
     See the module header for the full split. In short: the client may send
-    verdicts, coverage, measures, rationale, the latent columns and notes; the
-    generated columns, the residual provenance and the sheet's own generation
-    record are restored from what was stored, and the rates are then recomputed
-    from those restored inputs.
+    verdicts, coverage, measures, rationale, the latent columns and the
+    workflow columns (status, recommendedAction); the generated columns, the
+    residual provenance and the sheet's own generation record are restored from
+    what was stored, and the rates -- residual, latent and dpfDetected -- are
+    then recomputed from those restored inputs.
     """
     # Same reasoning as generate_sheet: FmedaSheetRepo.replace() upserts, so
     # without this check a PUT against an unknown or malformed document_id

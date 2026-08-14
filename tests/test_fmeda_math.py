@@ -12,6 +12,7 @@ import pytest
 from app.services.fmeda_math import (
     COVERAGE_LATENT,
     COVERAGE_RESIDUAL,
+    dpf_detected,
     row_failure_rates,
 )
 
@@ -63,3 +64,49 @@ def test_none_latent_coverage_falls_back_to_no_coverage():
     not silently inherit the residual coverage."""
     _, latent = row_failure_rates(100.0, True, "Medium", True, None)
     assert latent == pytest.approx(90.0)             # 100 x 0.9 x (1 - 0)
+
+
+# ---- dpf_detected: the DETECTED dual-point share of a row's base rate --------
+#
+# base x cov_residual for a violating row, zero otherwise. It is the part the
+# residual diagnostic CATCHES -- base x (1 - cov) is the residual rate that
+# ESCAPES it (row_failure_rates) -- and the per-row quantity fmeda_metrics sums
+# into totalDpfDet, so it must match row_failure_rates and the metrics exactly.
+
+def test_dpf_detected_is_base_times_residual_coverage():
+    """The worked example the plan pins: base (lambda x alpha) 4.0 at High
+    residual coverage with a residual violation -> 4.0 x 0.99 = 3.96 FIT
+    detected by the residual measure."""
+    assert dpf_detected(4.0, True, "High") == pytest.approx(3.96)   # 4.0 x 0.99
+    assert dpf_detected(4.0, True, "Medium") == pytest.approx(3.6)  # 4.0 x 0.90
+    assert dpf_detected(100.0, True, "Low") == pytest.approx(60.0)  # 100 x 0.60
+
+
+def test_dpf_detected_is_zero_without_a_residual_violation():
+    """No violation means there is nothing for a residual measure to catch:
+    zero, not base x cov, however high the coverage word claims to be. Mirrors
+    row_failure_rates, which returns (0, 0) on the same condition."""
+    assert dpf_detected(4.0, False, "High") == 0.0
+
+
+def test_dpf_detected_treats_unknown_or_missing_coverage_as_none():
+    """Conservative, exactly like row_failure_rates: an unrecognised word, a
+    coverage that was never set (None), or the explicit "None" band all catch
+    nothing rather than being read as better diagnostics than stated."""
+    assert dpf_detected(4.0, True, "Excellent") == 0.0   # unknown word -> 0
+    assert dpf_detected(4.0, True, None) == 0.0          # never set -> 0
+    assert dpf_detected(4.0, True, "None") == 0.0        # explicit None band
+
+
+def test_dpf_detected_and_the_residual_rate_partition_the_base_rate():
+    """The property that ties the two together: for a violating row, what the
+    diagnostic catches (dpf_detected = base x cov) plus what escapes it
+    (residual = base x (1 - cov)) must sum back to the full base rate. Getting
+    the sign wrong -- base x (1 - cov) here -- would double-count or drop the
+    diagnostic's share and quietly desync the metrics from the row."""
+    base = 4.0
+    detected = dpf_detected(base, True, "High")
+    residual, _ = row_failure_rates(base, True, "High", False, "None")
+    assert detected == pytest.approx(3.96)               # 4.0 x 0.99
+    assert residual == pytest.approx(0.04)               # 4.0 x (1 - 0.99)
+    assert detected + residual == pytest.approx(base)    # 3.96 + 0.04 == 4.0
