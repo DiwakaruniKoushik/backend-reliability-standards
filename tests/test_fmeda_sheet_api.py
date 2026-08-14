@@ -204,27 +204,59 @@ def test_a_client_supplied_failure_rate_input_is_ignored_too(client):
     assert row["residualFailureRate"] == pytest.approx(2.0)
 
 
-def test_a_client_cannot_rewrite_the_simulation_evidence_or_the_row_identity(
+def test_a_client_cannot_rewrite_the_simulation_flag_or_the_component_identity(
     client,
 ):
-    """The local effect, the simulated flag and which system effect the row is
-    judged against are findings, not opinions. A save that could rewrite them
-    could relabel an unsimulated mode as simulated, or move a judgement onto a
-    different safety goal, and the rationale beside it would still read as if
-    it were about the original row."""
+    """The simulated flag and the component identity/rate are findings, not
+    opinions: a save that could flip `simulated` would relabel an unsimulated
+    mode as measured, and one that could rename the component or rewrite its
+    failure rate would poison the metrics. Those stay server-owned.
+
+    NOTE the local effect and the row's system effect are deliberately NOT here
+    any more -- they are editable in the drawer now (Part A). The next test
+    pins that they round-trip; this one pins what STAYED locked alongside them.
+    """
     client.post(f"{BASE}/fmeda/generate")
     sheet = client.get(f"{BASE}/fmeda").json()
     original = dict(sheet["rows"][0])
     sheet["rows"][0]["simulated"] = True
-    sheet["rows"][0]["localEffect"] = "looks fine to me"
-    sheet["rows"][0]["systemEffectTitle"] = "Something else entirely"
+    sheet["rows"][0]["simulationDetected"] = True
     sheet["rows"][0]["componentName"] = "Q9"
+    sheet["rows"][0]["failureRateFm"] = 0.0
 
     row = client.put(f"{BASE}/fmeda", json=sheet).json()["rows"][0]
     assert row["simulated"] == original["simulated"]
-    assert row["localEffect"] == original["localEffect"]
-    assert row["systemEffectTitle"] == original["systemEffectTitle"]
+    assert row["simulationDetected"] == original["simulationDetected"]
     assert row["componentName"] == "D1"
+    assert row["failureRateFm"] == pytest.approx(20.0)
+
+
+def test_global_effect_and_local_effect_round_trip_while_the_rate_is_restored(
+    client,
+):
+    """Part A: Global Effect (systemEffectId/systemEffectTitle) and Local effect
+    are edited directly in the drawer, so a PUT that changes them sees them
+    saved verbatim -- moving those three out of _GENERATED_COLUMNS is exactly
+    what makes the edit stick instead of being restored away. The failure rate
+    stays server-owned in the very same save: a bogus failureRateFm is still
+    discarded, and dpfDetected is recomputed from the restored rate.
+    """
+    client.post(f"{BASE}/fmeda/generate")
+    sheet = client.get(f"{BASE}/fmeda").json()
+
+    sheet["rows"][0]["systemEffectId"] = "se-remapped"
+    sheet["rows"][0]["systemEffectTitle"] = "Loss of braking"
+    sheet["rows"][0]["localEffect"] = "ADC reads full-scale when the divider opens"
+    sheet["rows"][0]["failureRateFm"] = 0.0     # bogus: the server owns the rate
+
+    row = client.put(f"{BASE}/fmeda", json=sheet).json()["rows"][0]
+    # the three editable fields survive the round trip, un-restored
+    assert row["systemEffectId"] == "se-remapped"
+    assert row["systemEffectTitle"] == "Loss of braking"
+    assert row["localEffect"] == "ADC reads full-scale when the divider opens"
+    # the generated rate is still restored, and dpfDetected recomputed from it
+    assert row["failureRateFm"] == pytest.approx(20.0)
+    assert row["dpfDetected"] == pytest.approx(18.0)   # 20 x 0.9 (Medium, stub)
 
 
 def test_a_client_cannot_claim_the_assistant_assessed_an_unassessed_row(
@@ -680,3 +712,191 @@ def test_metrics_before_any_sheet_exists_report_no_data(client, mongo_url):
     finally:
         asyncio.new_event_loop().run_until_complete(
             restore_sheet(existing_sheet))
+
+
+# ============================================================================
+# Feature 1 -- add a failure mode to a component (Part B).
+#
+# These run against their OWN document (DOC_B), seeded fresh inside each test,
+# for the reason EFFECTS_SEED's docstring spells out: the `client` fixture is
+# module-scoped and every test here shares one Mongo instance. Adding components
+# to the shared DOC_ID would change the row count every len(...)==1 assertion
+# above depends on. A separate document keeps these isolated and order-free.
+#
+# The components carry a real ObjectId _id (the add-mode / available-modes
+# endpoints look them up via ReliabilityComponentRepo.get, which parses the id
+# as an ObjectId -- unlike the shared "c1" string-id fixture, which is only ever
+# reached through list_by_document) and a taxonomy triple in their stored
+# request, which is what selects the Annex A table.
+# ============================================================================
+
+DOC_B = "6a1f0d50deffe78f6ae2adbb"
+PROJECT_B = "proj-b"
+CA_ID = "6a1f0d50deffe78f6ae2ad01"   # R5, metal-film resistor (A.7: open/drift)
+CB_ID = "6a1f0d50deffe78f6ae2ad02"   # C3, carbon-film resistor (untouched control)
+
+B_EFFECTS = {
+    "systemEffects": [
+        {"id": "se1", "title": "Loss of output", "description": ""},
+        {"id": "se2", "title": "Unintended output", "description": ""},
+    ],
+    "safetyMeasures": [{"id": "sm1", "name": "Window comparator",
+                        "description": ""}],
+}
+
+
+def _seed_doc_b(mongo_url):
+    """A fresh two-component document. cA is a metal-film resistor (Annex A.7
+    tabulates open circuit 40 / drift 60); it already carries the open-circuit
+    mode, so `drift` is the one available mode left. cB is a separate computed
+    component whose rows and judgements must survive an edit to cA."""
+    import asyncio
+
+    async def seed():
+        db = AsyncIOMotorClient(mongo_url)[TEST_DB]
+        await db.reliability_documents.delete_many({"_id": ObjectId(DOC_B)})
+        await db.reliability_components.delete_many({"documentId": DOC_B})
+        await db.fmeda_sheets.delete_many({"documentId": DOC_B})
+        await db.reliability_documents.insert_one({
+            "_id": ObjectId(DOC_B), "projectId": PROJECT_B, "name": "docB",
+            "effects": B_EFFECTS,
+        })
+        await db.reliability_components.insert_many([
+            {"_id": ObjectId(CA_ID), "documentId": DOC_B, "projectId": PROJECT_B,
+             "name": "R5", "order": 0,
+             "request": {"component": {"component_class": "resistor",
+                                       "technology": "metal_film",
+                                       "subtype": "standard"},
+                         "environment": "E2"},
+             "breakdown": {"lambda_op": 10.0, "modes": [
+                 {"mode": "open_circuit", "label": "Open circuit",
+                  "percent": 40.0, "lambda_mode": 4.0}]}},
+            {"_id": ObjectId(CB_ID), "documentId": DOC_B, "projectId": PROJECT_B,
+             "name": "C3", "order": 1,
+             "request": {"component": {"component_class": "resistor",
+                                       "technology": "carbon_film",
+                                       "subtype": "standard"},
+                         "environment": "E2"},
+             "breakdown": {"lambda_op": 5.0, "modes": [
+                 {"mode": "open_circuit", "label": "Open circuit",
+                  "percent": 100.0, "lambda_mode": 5.0}]}},
+        ])
+
+    asyncio.new_event_loop().run_until_complete(seed())
+
+
+def _b(path: str) -> str:
+    return f"/api/v1/reliability-standards/{DOC_B}{path}"
+
+
+def test_available_modes_excludes_modes_already_on_the_component(client, mongo_url):
+    """The read endpoint advertises the Annex A modes for the component's type,
+    MINUS the ones already on it. A metal-film resistor tabulates open circuit
+    and drift; cA already has open circuit, so only drift is offered -- each row
+    carrying its default percentage from the table."""
+    _seed_doc_b(mongo_url)
+    got = client.get(_b(f"/components/{CA_ID}/available-modes"))
+    assert got.status_code == 200, got.text
+    modes = got.json()
+    assert [m["mode"] for m in modes] == ["drift"], (
+        "open_circuit is already on the component and must be excluded")
+    assert modes[0]["defaultPercent"] == pytest.approx(60.0)
+    assert modes[0]["label"] == "Drift"
+
+
+def test_available_modes_404s_on_an_unknown_component(client, mongo_url):
+    _seed_doc_b(mongo_url)
+    unknown = "6a1f0d50deffe78f6ae2adff"     # well-formed id, never seeded
+    assert client.get(
+        _b(f"/components/{unknown}/available-modes")).status_code == 404
+    # and a component that exists but under a DIFFERENT document must not resolve
+    assert client.get(
+        f"{BASE}/components/{CA_ID}/available-modes").status_code == 404
+
+
+def test_adding_a_custom_mode_creates_rows_without_touching_other_components(
+    client, mongo_url
+):
+    """The write endpoint appends a mode to the component and rebuilds only that
+    component's rows: the new mode gets one row per system effect with computed
+    rates, while another component's rows -- and a human judgement recorded on
+    them -- are preserved untouched."""
+    _seed_doc_b(mongo_url)
+    gen = client.post(_b("/fmeda/generate"))
+    assert gen.status_code == 200, gen.text
+    # cA: 1 mode x 2 effects = 2 rows; cB: 1 mode x 2 effects = 2 rows.
+    sheet = client.get(_b("/fmeda")).json()
+    assert len(sheet["rows"]) == 4
+
+    # Record a distinctive HUMAN judgement on cB's rows: "no violation". This is
+    # what must survive editing cA -- not just the rows, the assessment on them.
+    for r in sheet["rows"]:
+        if r["componentId"] == CB_ID:
+            r["residualSafetyViolation"] = False
+    saved = client.put(_b("/fmeda"), json=sheet).json()
+    cb_before = {r["id"]: r for r in saved["rows"] if r["componentId"] == CB_ID}
+    assert cb_before and all(
+        r["residualSource"] == "user" and r["residualSafetyViolation"] is False
+        for r in cb_before.values())
+
+    # Add a pure-custom mode to cA (no `mode` key -> custom), 30% of its 10 FIT.
+    resp = client.post(
+        _b(f"/components/{CA_ID}/failure-modes"),
+        json={"name": "Thermal runaway", "distributionPct": 30.0,
+              "description": "element overheats and drifts high"})
+    assert resp.status_code == 200, resp.text
+    out = resp.json()
+
+    # cA now has open_circuit (2) + the custom mode (2) = 4 rows; cB still 2.
+    ca_rows = [r for r in out["rows"] if r["componentId"] == CA_ID]
+    cb_rows = {r["id"]: r for r in out["rows"] if r["componentId"] == CB_ID}
+    assert len(ca_rows) == 4
+    assert len(out["rows"]) == 6
+
+    # the new mode is one row per effect, with computed rates
+    custom = [r for r in ca_rows if r["failureMode"] == "Thermal runaway"]
+    assert {r["systemEffectId"] for r in custom} == {"se1", "se2"}
+    for r in custom:
+        assert r["failureRateFm"] == pytest.approx(3.0)     # 10 x 30%
+        assert r["failureModeDistribution"] == pytest.approx(30.0)
+        # stub AI set Medium coverage -> residual = 3.0 x (1 - 0.9) = 0.3
+        assert r["residualFailureRate"] == pytest.approx(0.3)
+        assert r["incomplete"] is False
+
+    # cB's rows AND their human judgement are untouched
+    assert set(cb_rows) == set(cb_before)
+    for rid, r in cb_rows.items():
+        assert r["residualSafetyViolation"] is False
+        assert r["residualSource"] == "user"
+        assert r["residualFailureRate"] == cb_before[rid]["residualFailureRate"]
+
+
+def test_a_mode_distribution_may_exceed_100_percent_and_still_computes(
+    client, mongo_url
+):
+    """Distribution is NOT renormalised. cA already carries open circuit at 40%;
+    adding a mode at 80% takes the component's alpha sum to 120%, and the new
+    mode's rate is computed straight from its own alpha (lambda x 80%), not
+    scaled down to fit under 100%."""
+    _seed_doc_b(mongo_url)
+    client.post(_b("/fmeda/generate"))
+
+    resp = client.post(
+        _b(f"/components/{CA_ID}/failure-modes"),
+        json={"name": "Cracked substrate", "distributionPct": 80.0})
+    assert resp.status_code == 200, resp.text
+    new = [r for r in resp.json()["rows"]
+           if r["failureMode"] == "Cracked substrate"]
+    assert len(new) == 2
+    for r in new:
+        # 10 FIT x 80% = 8.0 -- the un-renormalised rate
+        assert r["failureRateFm"] == pytest.approx(8.0)
+        assert r["residualFailureRate"] == pytest.approx(0.8)   # 8.0 x 0.1
+
+
+def test_adding_a_mode_404s_on_an_unknown_component(client, mongo_url):
+    _seed_doc_b(mongo_url)
+    unknown = "6a1f0d50deffe78f6ae2adfe"
+    resp = client.post(_b(f"/components/{unknown}/failure-modes"),
+                       json={"name": "X", "distributionPct": 10.0})
+    assert resp.status_code == 404

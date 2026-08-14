@@ -1259,6 +1259,58 @@ def required_mode_input(component_class: str, technology: str, subtype: str) -> 
     return None if needed == "environment" else needed
 
 
+def tabulated_modes(
+    *,
+    component_class: str,
+    technology: str,
+    subtype: str,
+    environment: Optional[Environment] = None,
+    package_type: Optional[str] = None,
+    ceramic_class: Optional[str] = None,
+    nominal_voltage_v: Optional[float] = None,
+    material: Optional[str] = None,
+) -> list[dict]:
+    """The Annex A failure modes tabulated for this component's RESOLVED table,
+    as ``[{"mode", "label", "defaultPercent"}]`` in table order.
+
+    This is the advertise-don't-compute counterpart of compute_failure_modes:
+    it lists what modes the standard tabulates for a component (so the UI can
+    offer them for Add-failure-mode), without apportioning lambda_op. It returns
+    ``[]`` -- never raises -- in two cases the caller treats identically ("this
+    part has no from-standard modes to offer"):
+      - the taxonomy triple is not mapped (outcome 2: the standard is silent);
+      - a discriminator the table splits on (environment for A.1, package for
+        A.3/A.5, ceramic class or the 350 V boundary for A.6, si/gaas for the
+        microwave-diode rows) is absent, so the SPECIFIC table cannot be pinned.
+        Pass the discriminators from the component's stored request to resolve
+        them; a computed component already carries every one it needs.
+
+    `defaultPercent` is the table's own share for that mode. It is a suggestion
+    the caller may keep or override -- adding a mode does not renormalise the
+    component's split, so these need not sum to 100 once the user edits them.
+    """
+    entry = _MODE_GROUPS.get((component_class, technology, subtype))
+    if entry is None:
+        return []
+    group, _flags = entry
+    try:
+        table_id = _resolve_table(
+            group,
+            environment=environment,
+            package_type=package_type,
+            ceramic_class=ceramic_class,
+            nominal_voltage_v=nominal_voltage_v,
+            material=material,
+        )
+    except MissingRequiredInput:
+        return []
+    rows = _TABLES.get(table_id) or []
+    return [
+        {"mode": mode, "label": label, "defaultPercent": percent}
+        for mode, label, percent in rows
+    ]
+
+
 # ---------------------------------------------------------------------------
 # IMPORT-TIME VALIDATION -- fail loud on a data defect, never at request time
 # ---------------------------------------------------------------------------

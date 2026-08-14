@@ -110,52 +110,75 @@ def test_generated_rows_carry_the_workflow_defaults_and_no_notes():
     assert "notes" not in FmedaRow.model_fields
 
 
-# ---- components that produce no rows must not vanish silently ---------------
+# ---- components with no computed mode split are IN the sheet, as placeholders
 #
-# A component only becomes rows if it has a failure-mode breakdown. One that
-# does not -- still a draft, or calculated but never split into modes -- used
-# to leave NO trace: fewer rows, warnings still [], and a `total` in every
-# metric that quietly omits that part's entire failure rate. A 12-component
-# netlist with 4 uncomputed produced a sheet covering 8, and the numbers
-# described a smaller circuit than the one being certified -- reading BETTER
-# than the real one, which is the one direction a safety artifact must never
-# be wrong in.
+# A component only becomes real rows if it has a failure-mode breakdown. One
+# that does not -- still a draft, or calculated but never split into modes --
+# used to leave NO trace: fewer rows, and a `total` in every metric that quietly
+# omitted that part's entire failure rate, so a 12-component netlist with 4
+# uncomputed produced a sheet covering 8 that read BETTER than the real circuit.
+# It is now emitted as one inert `incomplete` placeholder row per system effect
+# (zero rate, "(not analysed)", no AI), so the part is visible and can be
+# analysed -- while still being named in the warning as a gap, never coverage.
 
-def test_a_component_with_no_breakdown_is_reported_rather_than_dropped():
-    """The draft case: no failure rate has been calculated for it at all."""
+def _incomplete_rows(sheet):
+    return [r for r in sheet.rows if r.incomplete]
+
+
+def test_a_component_with_no_breakdown_becomes_an_incomplete_placeholder_row():
+    """The draft case: no failure rate calculated at all. It still appears in
+    the sheet, as an inert placeholder that carries no rate and never reads as
+    assessed, plus a warning that names it."""
     comps = [
         comp("c1", "R1", 10.0, [("open_circuit", 100.0, 10.0)]),
         {"id": "c2", "name": "U7", "breakdown": None},   # draft, as stored
     ]
     sheet = FmedaSheetService().generate("doc1", comps, EFFECTS[:1], None)
 
-    assert len(sheet.rows) == 1
-    assert sheet.warnings, "a skipped component must not leave warnings empty"
+    # one real row + one placeholder (1 effect), not the single row of before
+    assert len(sheet.rows) == 2
+    placeholder = next(r for r in sheet.rows if r.component_id == "c2")
+    assert placeholder.incomplete is True
+    assert placeholder.failure_rate_fm == 0.0
+    assert placeholder.failure_mode_distribution == 0.0
+    assert placeholder.component_failure_rate == 0.0   # a draft has no lambda
+    assert placeholder.local_effect == ""
+    assert "not analysed" in placeholder.failure_mode.lower()
+    # never read as AI-decided -- the AI is deliberately not run on a placeholder
+    assert placeholder.residual_source == "unavailable"
+    # and it is still named as a gap, not silently dropped
     joined = " ".join(sheet.warnings)
     assert "U7" in joined, "the warning must name the component, not just count it"
     assert "1 of 2" in joined
+    assert "covered" not in joined.lower(), "the warning must not read as coverage"
 
 
-def test_a_component_calculated_with_an_empty_mode_split_is_reported_too():
-    """Distinct from the draft case, and distinct in the text: this one HAS a
-    failure rate, so "calculate it" is the wrong instruction -- the split is
-    what is missing."""
+def test_a_component_calculated_with_an_empty_mode_split_carries_its_lambda():
+    """Distinct from the draft case: this one HAS a failure rate, so its
+    placeholder carries the component lambda (informational) even though the
+    per-mode rate is still 0, and the warning says the SPLIT is what is missing,
+    not the calculation."""
     comps = [
         comp("c1", "R1", 10.0, [("open_circuit", 100.0, 10.0)]),
         {"id": "c2", "name": "C9", "breakdown": {"lambda_op": 4.0, "modes": []}},
     ]
     sheet = FmedaSheetService().generate("doc1", comps, EFFECTS[:1], None)
 
-    assert len(sheet.rows) == 1
+    assert len(sheet.rows) == 2
+    placeholder = next(r for r in sheet.rows if r.component_id == "c2")
+    assert placeholder.incomplete is True
+    assert placeholder.component_failure_rate == 4.0   # the known lambda_op
+    assert placeholder.failure_rate_fm == 0.0          # no mode to apportion to
     joined = " ".join(sheet.warnings)
     assert "C9" in joined
     assert "failure mode" in joined.lower()
 
 
-def test_the_two_skip_reasons_are_reported_separately():
-    """Three components in, one row out -- the reviewer's exact scenario. A
-    reviewer has to be able to tell which parts need calculating from which
-    need recalculating, so the two reasons are not collapsed into one line."""
+def test_the_two_reasons_are_reported_separately_and_both_get_placeholders():
+    """Three components in, THREE rows out now (one real + two placeholders) --
+    the reviewer's scenario, updated. A reviewer still has to tell which parts
+    need calculating from which need recalculating, so the two reasons are not
+    collapsed into one line."""
     comps = [
         comp("c1", "R1", 10.0, [("open_circuit", 100.0, 10.0)]),
         {"id": "c2", "name": "U7", "breakdown": {}},      # never calculated
@@ -164,13 +187,26 @@ def test_the_two_skip_reasons_are_reported_separately():
     ]
     sheet = FmedaSheetService().generate("doc1", comps, EFFECTS[:1], None)
 
-    assert len(sheet.rows) == 1
+    assert len(sheet.rows) == 3
+    assert len(_incomplete_rows(sheet)) == 2
     assert "2 of 3" in " ".join(sheet.warnings)
     draft_line = next(w for w in sheet.warnings if "U7" in w)
     split_line = next(w for w in sheet.warnings if "C9" in w)
     assert draft_line is not split_line, (
         "the not-calculated and no-mode-split cases carry different "
         "instructions and must not share a line")
+
+
+def test_placeholder_rows_are_cartesian_over_effects_too():
+    """An uncomputed component gets one placeholder PER system effect, exactly
+    like a real mode, so the sheet stays uniform (one row per component x
+    effect) and per-effect metrics see the component under every effect."""
+    comps = [{"id": "c1", "name": "U7", "breakdown": None}]
+    sheet = FmedaSheetService().generate("doc1", comps, EFFECTS, None)  # 2 effects
+    assert len(sheet.rows) == 2
+    assert {r.system_effect_id for r in sheet.rows} == {"se1", "se2"}
+    assert all(r.incomplete for r in sheet.rows)
+    assert [r.row_number for r in sheet.rows] == [1, 2]
 
 
 def test_a_sheet_that_covers_every_component_carries_no_warnings():

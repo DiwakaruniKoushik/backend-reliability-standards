@@ -194,3 +194,54 @@ def test_a_negative_latent_rate_cannot_pull_pmhf_below_what_the_valid_rows_justi
                 residualFailureRate=10.0, latentFailureRate=-30.0)]
     m = compute_metrics(rows, EFFECTS, 10000)["systemEffectMetrics"][0]
     assert m["pmhf"] == pytest.approx(10.0)   # latent floored to 0, not -30
+
+
+# ---- incomplete placeholder rows: a component in the sheet but not yet
+# analysed. Surfaced under incompleteRows (mirroring orphanedRows) so the UI can
+# show the gap, they carry zero rate so they move no total, and -- the safety
+# invariant -- they are NEVER counted as detected/covered. ----
+
+def test_incomplete_rows_are_surfaced_and_do_not_move_the_metrics():
+    """A doc with an uncomputed component: its placeholder row is counted under
+    incompleteRows (count > 0, and it names the component), while the real,
+    assessed row alone drives every total -- the metrics stay honest."""
+    rows = [
+        row(residualSafetyViolation=True, residualCoverage="Medium",
+            failureRateFm=100.0, residualFailureRate=10.0),   # real, assessed
+        row(componentId="c9", incomplete=True, failureRateFm=0.0,
+            failureModeDistribution=0.0, componentFailureRate=0.0,
+            residualSafetyViolation=True, residualCoverage="None"),
+    ]
+    m = compute_metrics(rows, EFFECTS, 10000)
+    assert m["incompleteRows"]["count"] == 1
+    assert m["incompleteRows"]["componentIds"] == ["c9"]
+
+    eff = m["systemEffectMetrics"][0]
+    assert eff["totalFailureRate"] == pytest.approx(100.0)      # placeholder adds 0
+    assert eff["totalResidualFailureRate"] == pytest.approx(10.0)
+    assert eff["spfm"] == pytest.approx(0.9)                    # 1 - 10/100
+
+
+def test_an_incomplete_row_is_never_counted_as_detected_even_with_a_rate():
+    """The safety guard, made explicit: even given a (hypothetical, bad-data)
+    non-zero rate AND a coverage word, an incomplete row's detected share is
+    excluded from totalDpfDet -- the quantity that feeds PMHF -- so a not-yet-
+    analysed component can never make the numbers read safer than they are."""
+    real = row(residualSafetyViolation=True, residualCoverage="Medium",
+               failureRateFm=100.0)                    # 100 x 0.9 = 90 detected
+    bad_incomplete = row(componentId="c9", incomplete=True,
+                         residualSafetyViolation=True, residualCoverage="High",
+                         failureRateFm=100.0)          # would add 99 if counted
+    m = compute_metrics([real, bad_incomplete], EFFECTS, 10000)
+    eff = m["systemEffectMetrics"][0]
+    assert eff["totalDpfDet"] == pytest.approx(90.0)   # only the real row's 90
+    assert m["incompleteRows"]["count"] == 1
+
+
+def test_no_incomplete_rows_reports_an_empty_gap():
+    """The channel stays quiet when every row is real: count 0, no component
+    ids -- so a real gap is not lost in noise."""
+    m = compute_metrics([row(residualSafetyViolation=True,
+                             residualFailureRate=10.0)], EFFECTS, 10000)
+    assert m["incompleteRows"]["count"] == 0
+    assert m["incompleteRows"]["componentIds"] == []

@@ -41,6 +41,18 @@ class FmedaRow(BaseModel):
     #: measured node is an observation point, not a declared safety mechanism.
     simulation_detected: Optional[bool] = Field(None, alias="simulationDetected")
 
+    # -- placeholder flag (server-owned) -------------------------------------
+    #: True on a row that stands in for a component the sheet INCLUDES but has
+    #: not analysed yet -- one with no computed failure-mode split (still a
+    #: draft, or calculated but never split into modes). Such a row carries
+    #: failureRateFm 0 and is never handed to the AI, so it exists to make the
+    #: component visible (and available for Add-failure-mode or hand-filling)
+    #: without ever reading as coverage: fmeda_metrics counts it toward the gap
+    #: (incompleteRows) and NEVER toward what a diagnostic detects. Generated
+    #: only -- it is in _GENERATED_COLUMNS, so a PUT cannot clear it and make an
+    #: un-analysed component quietly read as assessed.
+    incomplete: bool = Field(False, alias="incomplete")
+
     # -- the row's system effect ---------------------------------------------
     system_effect_id: str = Field(..., alias="systemEffectId")
     system_effect_title: str = Field("", alias="systemEffectTitle")

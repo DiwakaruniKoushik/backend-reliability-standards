@@ -28,18 +28,25 @@ THE LOCAL EFFECT
     All three carry failure rate and must appear as a row regardless of
     which applies; only "measured" sets simulated True.
 
-WHAT `warnings` IS FOR
-    Everything the sheet could NOT account for. A component only becomes rows
-    if it has a failure-mode breakdown, and one that does not -- still a draft,
-    or calculated but never split into modes -- would otherwise leave no trace
-    at all: fewer rows, and a `total` in every metric that silently omits that
-    part's entire failure rate. The sheet then describes a smaller circuit than
-    the one being certified and reads BETTER than the real one, which is the
-    direction a safety artifact must never be wrong in.
+EVERY COMPONENT IS IN THE SHEET
+    A component with a computed failure-mode split becomes its Cartesian rows
+    (above). A component WITHOUT one -- still a draft, or calculated but never
+    split into modes -- is no longer dropped: it becomes one inert `incomplete`
+    placeholder row per system effect (failureRateFm 0, no AI, empty local
+    effect, failure mode "(not analysed)"). This keeps every part VISIBLE and
+    available for Add-failure-mode or hand-filling, and closes the old failure
+    mode where a sheet quietly covered fewer parts than the bill of materials
+    and so read BETTER than the real circuit -- the one direction a safety
+    artifact must never be wrong in. An incomplete row carries zero rate, so it
+    never inflates a metric, and fmeda_metrics reports it under incompleteRows,
+    never as coverage.
 
-    So every skipped component is named here, with why. These strings are shown
-    to a safety engineer above the sheet, so they say what is missing and what
-    it costs, not which branch was taken.
+WHAT `warnings` IS FOR
+    Naming which components are in the sheet but not yet analysed, and why
+    (draft vs a rate with no split), so the alert above the sheet says what is
+    missing and what it costs. The placeholder rows make those parts visible IN
+    the sheet; the warning tells the engineer they are a gap to close, not
+    coverage.
 """
 
 from __future__ import annotations
@@ -55,6 +62,11 @@ logger = logging.getLogger(__name__)
 
 NOT_SIMULATED = ("not simulated - this failure mode has no circuit "
                  "representation, or was not part of the last campaign")
+
+#: The failure-mode label on an `incomplete` placeholder row -- a component that
+#: is in the sheet but has no computed mode split yet. Reads as a plain fact, not
+#: a mode name, so it is never mistaken for a real Annex A mode.
+NOT_ANALYSED = "(not analysed)"
 
 
 class FmedaSheetService:
@@ -94,9 +106,11 @@ class FmedaSheetService:
 
         by_fault = self._index_simulation(run)
         number = 0
-        # Components that produce no rows, by reason. Named, not just counted:
-        # "9 of 12 covered" tells a reviewer the sheet is partial, but only the
-        # names tell them WHICH parts are uncertified and where to go next.
+        # Components in the sheet but not yet analysed, by reason. Named, not
+        # just counted: "9 of 12" tells a reviewer the sheet is partial, but
+        # only the names tell them WHICH parts to go analyse. These now still
+        # produce rows (inert `incomplete` placeholders, below), so nothing
+        # vanishes from the sheet -- the lists drive the warning only.
         not_calculated: list[str] = []
         no_mode_split: list[str] = []
 
@@ -113,13 +127,43 @@ class FmedaSheetService:
             modes = breakdown.get("modes") or []
 
             if not modes:
-                # No rows for this component: its whole failure rate is absent
-                # from the sheet AND from every metric's denominator. Record
-                # it -- dropping it silently is what makes a partial sheet look
-                # complete.
+                # No computed mode split -- but the component is STILL put in the
+                # sheet, as one inert placeholder row per system effect, so it is
+                # visible and can be analysed (Add-failure-mode) or hand-filled
+                # rather than silently dropped. `incomplete` marks it: zero rate,
+                # no AI, never read as coverage. Its label also drives the warning
+                # below, split by reason (draft vs a rate with no split).
                 label = name or (f"unnamed component {comp_id}" if comp_id
                                  else "an unnamed component")
                 (not_calculated if not breakdown else no_mode_split).append(label)
+                for eff in effects:
+                    number += 1
+                    sheet.rows.append(FmedaRow(
+                        id=f"row_{uuid.uuid4().hex[:10]}",
+                        rowNumber=number,
+                        componentId=comp_id,
+                        componentName=name,
+                        # The component's own lambda when it has one (the
+                        # no-mode-split case), else 0 (a draft). Either way the
+                        # per-mode rate is 0 -- there is no mode to apportion it
+                        # to -- so this row adds nothing to any metric total.
+                        componentFailureRate=lam,
+                        failureMode=NOT_ANALYSED,
+                        failureModeDistribution=0.0,
+                        failureRateFm=0.0,
+                        localEffect="",
+                        simulated=False,
+                        simulationDetected=None,
+                        incomplete=True,
+                        systemEffectId=str(eff.get("id", "")),
+                        systemEffectTitle=str(eff.get("title", "")),
+                        # The AI is deliberately NOT run on a placeholder, so it
+                        # must not read as AI-decided. "unavailable" is the honest
+                        # provenance -- the same marker the AI path uses when no
+                        # verdict was obtained -- so the row shows as unassessed
+                        # rather than quietly attributed to the assistant.
+                        residualSource="unavailable",
+                    ))
                 continue
 
             for m in modes:
@@ -154,11 +198,12 @@ class FmedaSheetService:
         skipped = len(not_calculated) + len(no_mode_split)
         if skipped:
             sheet.warnings.append(
-                f"{skipped} of {len(components)} components are not covered by "
-                "this sheet. Their failure rate is missing from every metric "
-                "below, including the totals SPFM and LFM are measured "
-                "against, so the sheet describes a smaller circuit than the "
-                "bill of materials -- and reads better than it.")
+                f"{skipped} of {len(components)} components are in the sheet but "
+                "not yet analysed. Their failure modes have not been computed, "
+                "so their failure rate is not yet counted in the metrics below "
+                "-- add failure modes to them, or calculate them on the "
+                "Components step, then regenerate. They appear as placeholder "
+                "rows marked incomplete, never as coverage.")
             if not_calculated:
                 sheet.warnings.append(
                     "No failure rate has been calculated yet (still a draft): "
@@ -168,7 +213,7 @@ class FmedaSheetService:
             if no_mode_split:
                 sheet.warnings.append(
                     "A failure rate exists but nothing splits it into failure "
-                    "modes, so there is nothing to assess: "
+                    "modes, so there is nothing to assess yet: "
                     + ", ".join(no_mode_split)
                     + ". Recalculate these on the Components step, then "
                       "regenerate the sheet.")

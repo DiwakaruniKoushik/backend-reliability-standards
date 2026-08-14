@@ -38,11 +38,18 @@ def _metrics_for_effect(rows: list[dict[str, Any]], effect_id: str,
             safety_related += distributed
         else:
             non_safety_related += distributed
-        dpf_det_total += row_dpf_detected(
-            distributed,
-            bool(r.get("residualSafetyViolation")),
-            r.get("residualCoverage"),
-        )
+        # An `incomplete` placeholder row stands in for a component nobody has
+        # analysed, so it must NEVER read as detected/covered. Its distributed
+        # rate is 0, so it already adds nothing to the safety/residual sums (it
+        # flows through them "like any row"); the detected share is guarded
+        # explicitly so the invariant survives even a future non-zero rate on
+        # such a row.
+        if not r.get("incomplete"):
+            dpf_det_total += row_dpf_detected(
+                distributed,
+                bool(r.get("residualSafetyViolation")),
+                r.get("residualCoverage"),
+            )
 
     total = safety_related + non_safety_related
     # Floored at 0: a failure rate can never be negative, so a negative sum
@@ -92,9 +99,17 @@ def compute_metrics(rows: list[dict[str, Any]], effects: list[dict[str, Any]],
     a failure rate that was never really that effect's) and instead counted
     under `orphanedRows`, so a shrinking rollup can be told apart from a
     design that actually got safer.
+
+    `incompleteRows` mirrors `orphanedRows`: it surfaces the placeholder rows
+    for components that are in the sheet but not yet analysed (fmeda_sheet_service
+    emits one per effect, marked `incomplete`). They carry zero rate, so they do
+    not move any metric, but the UI needs the count -- and which components -- to
+    show the analysis gap honestly. An incomplete row is never counted as
+    detected/covered (see _metrics_for_effect).
     """
     known_ids = {str(e.get("id", "")) for e in effects}
     orphaned = [r for r in rows if r.get("systemEffectId") not in known_ids]
+    incomplete = [r for r in rows if r.get("incomplete")]
 
     return {
         "lifetimeHours": lifetime_hours,
@@ -107,5 +122,11 @@ def compute_metrics(rows: list[dict[str, Any]], effects: list[dict[str, Any]],
             "count": len(orphaned),
             "failureRate": round(
                 sum(float(r.get("failureRateFm") or 0.0) for r in orphaned), 6),
+        },
+        "incompleteRows": {
+            "count": len(incomplete),
+            "componentIds": sorted({
+                str(r.get("componentId")) for r in incomplete
+                if r.get("componentId")}),
         },
     }

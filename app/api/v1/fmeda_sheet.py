@@ -6,9 +6,13 @@ WHAT A PUT MAY AND MAY NOT CHANGE
     A PUT is an engineer saving judgements, so the judgement columns are
     genuinely theirs to send: residualSafetyViolation, residualRationale, the
     chosen residual measure, residualCoverage, all four latent columns, and the
-    workflow columns status and recommendedAction. Everything else on a row is
-    either derived or a record of what the server did, and the server -- not the
-    client -- owns it:
+    workflow columns status and recommendedAction. The row's system effect
+    (systemEffectId/systemEffectTitle) and its local effect are the engineer's
+    too -- the drawer edits Global Effect and Local effect directly -- so a PUT
+    may change them and they are NOT restored (a regenerate still overwrites
+    them from the document and the simulation, which is expected). Everything
+    else on a row is either derived or a record of what the server did, and the
+    server -- not the client -- owns it:
 
     RATES ARE RECOMPUTED, AND SO ARE THEIR INPUTS
         residualFailureRate/latentFailureRate have always been re-derived here
@@ -18,10 +22,11 @@ WHAT A PUT MAY AND MAY NOT CHANGE
         verbatim. A PUT with failureRateFm 0 on every row drove the totals,
         and pmhf, to a clean 0.000e+0 that the panel then presented as a real
         answer with hasData true. So the generated columns (lambda, alpha,
-        lambda x alpha, the local effect, whether it was simulated, and which
-        system effect the row is judged against) are restored from the stored
+        lambda x alpha, whether it was simulated) are restored from the stored
         sheet before the rates are recomputed. Recomputing from inputs the
-        caller supplied is not recomputing.
+        caller supplied is not recomputing. (The local effect and the row's
+        system effect used to be restored here too; they are now editable in
+        the drawer, so a PUT owns them -- see the split above.)
 
     PROVENANCE IS THE SERVER'S
         residualSource says WHO decided: "ai", "user", or "unavailable" for a
@@ -39,14 +44,16 @@ WHAT A PUT MAY AND MAY NOT CHANGE
 from __future__ import annotations
 
 import logging
-from typing import Annotated, Any
+from typing import Annotated, Any, Optional
 
 from bson import ObjectId
 from bson.errors import InvalidId
 from fastapi import APIRouter, Depends, HTTPException, Query
 from motor.motor_asyncio import AsyncIOMotorDatabase
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.deps import get_db, verify_supabase_token
+from app.engine.stages.modes.iec61709_failuremode import tabulated_modes
 from app.models.fmeda_sheet import FmedaSheet
 from app.repositories.effects_repo import EffectsRepo
 from app.repositories.fault_run_repo import FaultRunRepo
@@ -85,9 +92,17 @@ async def _require_document(document_id: str, db: AsyncIOMotorDatabase) -> None:
 
 
 #: (attribute, stored alias) for every column a PUT may not author. These are
-#: derived from the BOM, the failure-rate calculation, the simulation run and
-#: the document's effects list -- generation is the only thing that may write
-#: them, and _restore_generated puts them back before the rates are recomputed.
+#: derived from the BOM, the failure-rate calculation and the simulation run --
+#: generation is the only thing that may write them, and _restore_generated puts
+#: them back before the rates are recomputed.
+#:
+#: NOT here, deliberately: the row's system effect (systemEffectId/
+#: systemEffectTitle) and its local effect. Those are editable in the drawer
+#: (Global Effect + Local effect), so a PUT owns them -- moving them out of this
+#: set is exactly what makes that edit stick instead of being restored away.
+#: `incomplete` IS here: it marks a placeholder row for a component not yet
+#: analysed, and only generation may set it -- a client that could clear it
+#: would make an un-analysed component read as assessed.
 _GENERATED_COLUMNS = (
     ("row_number", "rowNumber"),
     ("component_id", "componentId"),
@@ -96,11 +111,9 @@ _GENERATED_COLUMNS = (
     ("failure_mode", "failureMode"),
     ("failure_mode_distribution", "failureModeDistribution"),
     ("failure_rate_fm", "failureRateFm"),
-    ("local_effect", "localEffect"),
     ("simulated", "simulated"),
     ("simulation_detected", "simulationDetected"),
-    ("system_effect_id", "systemEffectId"),
-    ("system_effect_title", "systemEffectTitle"),
+    ("incomplete", "incomplete"),
     # Server-computed like residualFailureRate/latentFailureRate, and listed
     # here so it reads as what it is: a column a PUT may not author. _apply_rates
     # recomputes it fresh from failureRateFm and the residual verdict/coverage
@@ -206,9 +219,15 @@ async def generate_sheet(
     sheet = FmedaSheetService().generate(
         document_id, components, effects["systemEffects"], run)
 
-    if sheet.rows:
+    # `incomplete` placeholder rows stand in for components not yet analysed:
+    # zero rate, no mode to judge. They are deliberately kept OUT of the AI fill
+    # -- there is nothing to assess -- so they stay at FmedaRow's pessimistic
+    # residual defaults (and residualSource "unavailable"), never read as
+    # AI-assessed, and never as coverage.
+    to_assess = [r for r in sheet.rows if not r.incomplete]
+    if to_assess:
         await FmedaAiService().fill_rows(
-            sheet.rows, effects["systemEffects"], effects["safetyMeasures"])
+            to_assess, effects["systemEffects"], effects["safetyMeasures"])
 
     _apply_rates(sheet)
     return await FmedaSheetRepo(db).replace(
@@ -238,11 +257,12 @@ async def put_sheet(
     """Save the judgement columns. Everything else comes from the stored sheet.
 
     See the module header for the full split. In short: the client may send
-    verdicts, coverage, measures, rationale, the latent columns and the
-    workflow columns (status, recommendedAction); the generated columns, the
-    residual provenance and the sheet's own generation record are restored from
-    what was stored, and the rates -- residual, latent and dpfDetected -- are
-    then recomputed from those restored inputs.
+    verdicts, coverage, measures, rationale, the latent columns, the workflow
+    columns (status, recommendedAction) and the row's system effect + local
+    effect (editable in the drawer); the generated columns, the residual
+    provenance and the sheet's own generation record are restored from what was
+    stored, and the rates -- residual, latent and dpfDetected -- are then
+    recomputed from those restored inputs.
     """
     # Same reasoning as generate_sheet: FmedaSheetRepo.replace() upserts, so
     # without this check a PUT against an unknown or malformed document_id
@@ -316,3 +336,179 @@ async def get_metrics(
     # NEVER recompute rates here: compute_metrics consumes what is stored.
     return compute_metrics(sheet.get("rows") or [],
                            effects["systemEffects"], lifetimeHours)
+
+
+# ---------------------------------------------------------------------------
+# Add a failure mode to a component (Feature 1), and advertise which Annex A
+# modes it could still take. Both are keyed by (document, component) and reuse
+# _require_document, so an unknown or malformed document is 404 before any work.
+# ---------------------------------------------------------------------------
+
+
+class AddFailureModeBody(BaseModel):
+    """Body of POST .../components/{id}/failure-modes.
+
+    `mode` is the Annex A machine key when adding a from-standard mode (one of
+    the keys GET .../available-modes returned); it is omitted for a pure-custom
+    mode, which `name` alone identifies. `distributionPct` is alpha for the new
+    mode -- it MAY push the component's per-mode sum over 100%, which is
+    deliberately allowed (no renormalise): _apply_rates computes lambda x alpha
+    from whatever alpha is stored.
+    """
+    model_config = ConfigDict(populate_by_name=True)
+
+    mode: Optional[str] = Field(None, alias="mode")
+    name: str = Field(..., alias="name", min_length=1)
+    distribution_pct: float = Field(..., alias="distributionPct", ge=0.0)
+    description: Optional[str] = Field(None, alias="description")
+
+
+async def _require_component(document_id: str, component_id: str,
+                             db: AsyncIOMotorDatabase) -> dict[str, Any]:
+    """The component, or 404. ReliabilityComponentRepo.get maps a malformed id
+    to None (the document repo's convention), and this additionally checks the
+    component belongs to THIS document -- a valid component id under the wrong
+    document must not resolve, or a caller could reach across documents."""
+    comp = await ReliabilityComponentRepo(db).get(component_id)
+    if comp is None or str(comp.get("documentId")) != str(document_id):
+        raise HTTPException(404, "unknown component")
+    return comp
+
+
+def _component_triple(request: dict[str, Any]) -> Optional[tuple[str, str, str]]:
+    """The IEC 61709 taxonomy triple on a stored component request, or None when
+    it has none (a manual V/I source, or a directly-supplied lambda_op)."""
+    comp_type = request.get("component") or {}
+    cc = comp_type.get("component_class")
+    tech = comp_type.get("technology")
+    sub = comp_type.get("subtype")
+    if cc and tech and sub:
+        return str(cc), str(tech), str(sub)
+    return None
+
+
+@router.get(
+    "/reliability-standards/{document_id}/components/{component_id}/available-modes")
+async def get_available_modes(
+    document_id: str,
+    component_id: str,
+    user: Annotated[dict, Depends(verify_supabase_token)],
+    db=Depends(get_db),
+) -> list[dict[str, Any]]:
+    """The Annex A failure modes this component could add, MINUS the ones it
+    already carries. Shape: [{mode, label, defaultPercent}].
+
+    Advertises without computing: it resolves the component's Annex A table from
+    the taxonomy triple plus the discriminators already on its stored request
+    (environment, package type, ...), then subtracts the modes present in its
+    breakdown. An empty list means the standard offers nothing more -- the type
+    is not tabulated, a required discriminator is absent so no specific table
+    resolves, or every tabulated mode is already on the component -- and the UI
+    then offers only the custom path.
+    """
+    await _require_document(document_id, db)
+    comp = await _require_component(document_id, component_id, db)
+
+    request = comp.get("request") or {}
+    triple = _component_triple(request)
+    if triple is None:
+        return []
+
+    fm = request.get("failure_mode") or {}
+    modes = tabulated_modes(
+        component_class=triple[0],
+        technology=triple[1],
+        subtype=triple[2],
+        environment=request.get("environment"),
+        package_type=fm.get("package_type"),
+        ceramic_class=fm.get("ceramic_class"),
+        nominal_voltage_v=fm.get("nominal_voltage_v"),
+        material=fm.get("material"),
+    )
+    have = {str(m.get("mode")) for m in
+            ((comp.get("breakdown") or {}).get("modes") or [])}
+    return [m for m in modes if m["mode"] not in have]
+
+
+@router.post(
+    "/reliability-standards/{document_id}/components/{component_id}/failure-modes")
+async def add_failure_mode(
+    document_id: str,
+    component_id: str,
+    body: AddFailureModeBody,
+    user: Annotated[dict, Depends(verify_supabase_token)],
+    db=Depends(get_db),
+) -> dict[str, Any]:
+    """Add one failure mode to a component and rebuild JUST that component's
+    rows into the stored sheet.
+
+    The mode (from-standard or custom) is appended to the component's
+    breakdown.modes so it survives a later full regenerate. Then rows for the
+    new mode x each system effect are generated, assessed by the assistant (as
+    on a full generate) and merged in: this component's stale `incomplete`
+    placeholder rows are dropped -- it is being analysed now -- while every
+    other row is preserved, including this component's already-assessed modes
+    and every other component's residual judgements. The new rows are appended
+    and row numbers made contiguous again. distributionPct may push the
+    component's alpha sum over 100%; it is NOT renormalised -- _apply_rates
+    computes lambda x alpha from the stored alpha as-is.
+    """
+    await _require_document(document_id, db)
+    comp = await _require_component(document_id, component_id, db)
+
+    # An FMEDA row is a failure mode judged against a system effect, so there
+    # must be at least one -- the same precondition, and message, as generate.
+    effects = await EffectsRepo(db).get(document_id)
+    if not effects["systemEffects"]:
+        raise HTTPException(
+            422, "no system effect has been defined for this document. Add at "
+                 "least one on the Effects step -- an FMEDA row is a failure "
+                 "mode judged against a system effect.")
+
+    breakdown = dict(comp.get("breakdown") or {})
+    lambda_op = float(breakdown.get("lambda_op") or 0.0)
+    pct = float(body.distribution_pct)
+    is_custom = body.mode is None
+    # A from-standard mode keeps its Annex A machine key; a pure-custom one is
+    # keyed by its name (FMEDA's failureMode column is display text either way).
+    mode_key = body.mode or body.name
+    new_mode = {
+        "mode": mode_key,
+        "label": body.name,
+        "percent": pct,
+        "lambda_mode": lambda_op * pct / 100.0,
+        "description": (body.description or ""),
+        "custom": is_custom,
+    }
+    breakdown["modes"] = list(breakdown.get("modes") or []) + [new_mode]
+    await ReliabilityComponentRepo(db).update(component_id, breakdown=breakdown)
+
+    # Rebuild from the stored sheet: drop THIS component's placeholder rows (it
+    # is analysed now), keep every real row and its residual judgement.
+    stored = await FmedaSheetRepo(db).get(document_id) or {
+        "documentId": document_id, "rows": [], "generatedAt": None,
+        "simulationRunId": None, "warnings": []}
+    sheet = FmedaSheet.model_validate(stored)
+    sheet.rows = [r for r in sheet.rows
+                  if not (r.component_id == component_id and r.incomplete)]
+
+    # Generate rows for the NEW mode only (x each effect), through the same
+    # pipeline a full generate uses: build, assistant-assess, _apply_rates.
+    single = {
+        "id": component_id,
+        "name": comp.get("name") or "",
+        "breakdown": {"lambda_op": lambda_op, "modes": [new_mode]},
+    }
+    new_rows = FmedaSheetService().generate(
+        document_id, [single], effects["systemEffects"], None).rows
+    if new_rows:
+        await FmedaAiService().fill_rows(
+            new_rows, effects["systemEffects"], effects["safetyMeasures"])
+    sheet.rows.extend(new_rows)
+
+    for i, row in enumerate(sheet.rows, start=1):
+        row.row_number = i
+
+    _apply_rates(sheet)
+    return await FmedaSheetRepo(db).replace(
+        document_id, sheet.model_dump(by_alias=True))
