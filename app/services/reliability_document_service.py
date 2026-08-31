@@ -73,6 +73,7 @@ class ReliabilityDocumentService:
         operating_norm: str = "IEC61709",
         modes_norm: str = "Custom",
         environment: Optional[str] = None,
+        analysis_mode: str = "simulation",
     ) -> Document:
         doc = await self._docs.create(
             project_id,
@@ -81,6 +82,7 @@ class ReliabilityDocumentService:
             operating_norm=operating_norm,
             modes_norm=modes_norm,
             environment=environment,
+            analysis_mode=analysis_mode,
         )
         return Document.model_validate(doc)
 

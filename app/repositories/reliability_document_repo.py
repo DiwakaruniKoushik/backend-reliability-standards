@@ -22,6 +22,7 @@ STORAGE SHAPE (Option A: camelCase end-to-end, matching HAZOP documents)
       operatingNorm: str,             # immutable
       modesNorm:   str,               # immutable
       environment: str | None,        # immutable; "E1"|"E2"|"E3" (IEC 61709 Table 1)
+      analysisMode: str,              # immutable; "simulation"|"standards", default "simulation"
       createdAt:   datetime (BSON),   # returned as .isoformat() string
       updatedAt:   datetime (BSON),
     }
@@ -95,6 +96,10 @@ class ReliabilityDocumentRepo:
             # axis never declared a mission profile, and inventing one would let
             # a mode split be computed against an assumption the user never made.
             "environment": doc.get("environment"),
+            # Unlike environment, this DOES default: a document written before
+            # this field existed only ever had one path -- simulation -- so
+            # reading it back as "simulation" states a fact, not a guess.
+            "analysisMode": doc.get("analysisMode", "simulation"),
             "createdAt": _iso(doc.get("createdAt")),
             "updatedAt": _iso(doc.get("updatedAt")),
         }
@@ -110,9 +115,10 @@ class ReliabilityDocumentRepo:
         operating_norm: str = "IEC61709",
         modes_norm: str = "Custom",
         environment: Optional[str] = None,
+        analysis_mode: str = "simulation",
     ) -> dict[str, Any]:
         """Insert a new document in `draft`, version 1, with its (immutable)
-        norm axes and environment. Returns the API dict."""
+        norm axes, environment and analysis mode. Returns the API dict."""
         now = datetime.now(timezone.utc)
         to_insert = {
             "projectId": project_id,
@@ -123,6 +129,7 @@ class ReliabilityDocumentRepo:
             "operatingNorm": operating_norm,
             "modesNorm": modes_norm,
             "environment": environment,
+            "analysisMode": analysis_mode,
             "createdAt": now,
             "updatedAt": now,
         }

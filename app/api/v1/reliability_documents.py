@@ -71,6 +71,7 @@ async def create_document(
         operating_norm=body.operating_norm.value,
         modes_norm=body.modes_norm.value,
         environment=body.environment,
+        analysis_mode=body.analysis_mode,
     )
 
 

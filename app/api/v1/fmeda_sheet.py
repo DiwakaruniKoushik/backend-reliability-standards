@@ -68,8 +68,16 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-async def _require_document(document_id: str, db: AsyncIOMotorDatabase) -> None:
+async def _require_document(document_id: str, db: AsyncIOMotorDatabase) -> str:
     """404 a document_id that is malformed OR simply matches nothing.
+
+    Returns the document's analysisMode ("simulation" | "standards", same
+    default as ReliabilityDocumentRepo._to_api for documents written before
+    the field existed). Most callers just await this for its 404 side effect
+    and discard the return value; generate_sheet and add_failure_mode capture
+    it to decide whether the AI may be shown a local effect at all -- fetching
+    it here, off the same existence lookup, avoids a second round trip to a
+    document this call has already read.
 
     FmedaSheetRepo.replace() upserts, so without this check a PUT (or a
     generate) against an unknown or mistyped id would silently create a
@@ -86,9 +94,11 @@ async def _require_document(document_id: str, db: AsyncIOMotorDatabase) -> None:
     except (InvalidId, TypeError):
         raise HTTPException(404, "unknown document")
 
-    exists = await db.reliability_documents.find_one({"_id": oid}, {"_id": 1})
-    if exists is None:
+    doc = await db.reliability_documents.find_one(
+        {"_id": oid}, {"_id": 1, "analysisMode": 1})
+    if doc is None:
         raise HTTPException(404, "unknown document")
+    return doc.get("analysisMode", "simulation")
 
 
 #: (attribute, stored alias) for every column a PUT may not author. These are
@@ -201,8 +211,13 @@ async def generate_sheet(
     # and tell the caller to go add an effect on a document they can't open.
     # Checking existence first, and before any component/simulation reads or
     # a call to the assistant, means there is no work spent on a document
-    # that isn't there.
-    await _require_document(document_id, db)
+    # that isn't there. It also hands back analysisMode, which everything
+    # below branches on.
+    analysis_mode = await _require_document(document_id, db)
+    # A "standards" document has no circuit evidence: the AI prompt must not
+    # reference a local effect that was never observed (see fmeda_ai_service's
+    # _prompt), and there is no completed simulation run to look up either.
+    simulated = analysis_mode != "standards"
 
     effects = await EffectsRepo(db).get(document_id)
     if not effects["systemEffects"]:
@@ -212,9 +227,15 @@ async def generate_sheet(
                  "mode judged against a system effect.")
 
     components = await ReliabilityComponentRepo(db).list_by_document(document_id)
-    runs = await FaultRunRepo(db).list_by_document(document_id)
-    newest = next((r for r in runs if r.get("state") == "done"), None)
-    run = await FaultRunRepo(db).get(newest["id"]) if newest else None
+    if simulated:
+        runs = await FaultRunRepo(db).list_by_document(document_id)
+        newest = next((r for r in runs if r.get("state") == "done"), None)
+        run = await FaultRunRepo(db).get(newest["id"]) if newest else None
+    else:
+        # No lookup at all for a standards-only document -- a completed run
+        # has nothing to tell a sheet that "standards" has already decided to
+        # ignore.
+        run = None
 
     sheet = FmedaSheetService().generate(
         document_id, components, effects["systemEffects"], run)
@@ -227,7 +248,8 @@ async def generate_sheet(
     to_assess = [r for r in sheet.rows if not r.incomplete]
     if to_assess:
         await FmedaAiService().fill_rows(
-            to_assess, effects["systemEffects"], effects["safetyMeasures"])
+            to_assess, effects["systemEffects"], effects["safetyMeasures"],
+            simulated=simulated)
 
     _apply_rates(sheet)
     return await FmedaSheetRepo(db).replace(
@@ -453,7 +475,11 @@ async def add_failure_mode(
     component's alpha sum over 100%; it is NOT renormalised -- _apply_rates
     computes lambda x alpha from the stored alpha as-is.
     """
-    await _require_document(document_id, db)
+    analysis_mode = await _require_document(document_id, db)
+    # Same branch as generate_sheet: a "standards" document has no circuit
+    # evidence, so the new mode's row(s) must be assessed with the no-sim
+    # prompt too, not just the ones a full generate produces.
+    simulated = analysis_mode != "standards"
     comp = await _require_component(document_id, component_id, db)
 
     # An FMEDA row is a failure mode judged against a system effect, so there
@@ -503,7 +529,8 @@ async def add_failure_mode(
         document_id, [single], effects["systemEffects"], None).rows
     if new_rows:
         await FmedaAiService().fill_rows(
-            new_rows, effects["systemEffects"], effects["safetyMeasures"])
+            new_rows, effects["systemEffects"], effects["safetyMeasures"],
+            simulated=simulated)
     sheet.rows.extend(new_rows)
 
     for i, row in enumerate(sheet.rows, start=1):

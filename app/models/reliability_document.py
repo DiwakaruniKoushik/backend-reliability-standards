@@ -29,6 +29,17 @@ VERSION
     plain integer the document owns, incremented by the service on meaningful
     edits later if we add snapshots.
 
+ANALYSIS MODE
+    "simulation" (default) or "standards". Chosen once at creation and never
+    updated (not in DocumentUpdate): FmedaSheetService.generate() and the AI
+    assessment prompt (app/services/fmeda_ai_service.py) both branch on it --
+    "standards" skips the fault-simulation run lookup and drops the LOCAL
+    EFFECT block from the AI prompt, reasoning failure mode -> effect ->
+    measure/coverage instead of from observed circuit behaviour. Documents
+    written before this field existed have no stored value and read back as
+    "simulation" -- the only path that existed then, so the default is exactly
+    correct for them, not a guess.
+
 ENVIRONMENT (IEC 61709 Table 1) -- WHY IT LIVES ON THE DOCUMENT
     E1 / E2 / E3 describe the MISSION, not the part: "stationary, weather
     protected", "stationary, partially or non weather protected", "portable and
@@ -50,7 +61,7 @@ ENVIRONMENT (IEC 61709 Table 1) -- WHY IT LIVES ON THE DOCUMENT
 from __future__ import annotations
 
 from enum import Enum
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -97,6 +108,18 @@ class DocumentCreate(BaseModel):
         description="IEC 61709 Table 1 basic environment (E1/E2/E3). Required "
                     "when modes_norm performs a split (IEC61709); it selects the "
                     "Annex A column. Never defaulted.",
+    )
+    analysis_mode: Literal["simulation", "standards"] = Field(
+        "simulation",
+        alias="analysisMode",
+        description="Whether this document's FMEDA sheet is built from SPICE "
+                    "fault simulation (\"simulation\", the historical path) or "
+                    "from the failure-rate standards alone, with no circuit "
+                    "evidence (\"standards\") -- e.g. a BOM-only analysis. "
+                    "Chosen at creation and immutable thereafter: the sheet "
+                    "generator and the AI assessment prompt both branch on it, "
+                    "so changing it after rows exist would leave the sheet "
+                    "describing a path the document no longer follows.",
     )
 
     @model_validator(mode="after")
@@ -163,6 +186,9 @@ class Document(BaseModel):
     (which have no stored value) still validate on read: the norms fall back to
     the Phase-1 combo, and environment reads as None -- correct, because such a
     document predates the modes axis and therefore has no mode splits to explain.
+    analysisMode defaults the same way, to "simulation" -- the only path that
+    existed before this field, so a pre-existing document is correctly read as
+    having used it.
     """
     model_config = ConfigDict(populate_by_name=True)
 
@@ -175,5 +201,7 @@ class Document(BaseModel):
     operating_norm: OperatingNorm = Field(OperatingNorm.IEC61709, alias="operatingNorm")
     modes_norm: ModesNorm = Field(ModesNorm.CUSTOM, alias="modesNorm")
     environment: Optional[Environment] = None
+    analysis_mode: Literal["simulation", "standards"] = Field(
+        "simulation", alias="analysisMode")
     created_at: str = Field(..., alias="createdAt")
     updated_at: str = Field(..., alias="updatedAt")

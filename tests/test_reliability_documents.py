@@ -90,6 +90,50 @@ def test_create_document(client):
     assert "createdAt" in body and "updatedAt" in body
 
 
+def test_create_document_defaults_analysis_mode_to_simulation(client):
+    """analysisMode is not in the request body at all here -- the field must
+    still default to "simulation", the only path that existed before it, on
+    both the create response and a subsequent read."""
+    r = client.post(
+        f"{BASE}/projects/{PROJECT_ID}/reliability-standards",
+        json={"name": "Default Mode Doc"},
+    )
+    assert r.status_code == 201, r.text
+    doc_id = r.json()["id"]
+    assert r.json()["analysisMode"] == "simulation"
+
+    got = client.get(f"{BASE}/reliability-standards/{doc_id}")
+    assert got.json()["analysisMode"] == "simulation"
+
+
+def test_create_document_persists_a_standards_analysis_mode(client):
+    """The other side: an explicit "standards" choice at creation must round-
+    trip through create -> repo -> read, not just default correctly. This is
+    what generate_sheet/add_failure_mode (app/api/v1/fmeda_sheet.py) key off
+    to select the no-simulation AI prompt."""
+    r = client.post(
+        f"{BASE}/projects/{PROJECT_ID}/reliability-standards",
+        json={"name": "Standards Doc", "analysisMode": "standards"},
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["analysisMode"] == "standards"
+
+    doc_id = r.json()["id"]
+    got = client.get(f"{BASE}/reliability-standards/{doc_id}")
+    assert got.json()["analysisMode"] == "standards"
+
+
+def test_an_invalid_analysis_mode_is_rejected(client):
+    """Only the two literal values are valid -- anything else is a 422, not a
+    silently-accepted third mode neither the sheet generator nor the AI
+    service knows how to branch on."""
+    r = client.post(
+        f"{BASE}/projects/{PROJECT_ID}/reliability-standards",
+        json={"name": "Bad Mode Doc", "analysisMode": "hybrid"},
+    )
+    assert r.status_code == 422
+
+
 def test_list_documents_returns_created(client):
     client.post(
         f"{BASE}/projects/{PROJECT_ID}/reliability-standards",

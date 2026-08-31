@@ -74,22 +74,58 @@ _SYSTEM = (
 )
 
 
-def _prompt(row: FmedaRow, measures: list[dict[str, Any]]) -> str:
+def _prompt(row: FmedaRow, measures: list[dict[str, Any]],
+           simulated: bool = True) -> str:
+    """Build the per-row prompt. `simulated` selects between two evidence
+    bases, not two schemas -- the JSON asked for, the measure vocabulary, and
+    the rest of the guidance are identical either way, because what the
+    assistant may decide and how a bad reply is handled (see _mark_unassessed)
+    must not depend on where the row came from.
+
+    simulated=True (default -- the historical, and still the only, path when
+    a document runs SPICE fault simulation): the row carries a LOCAL EFFECT --
+    what the campaign actually observed for this fault -- and the model judges
+    against that observation, per the file header's "evidence, not the
+    answer" rule.
+
+    simulated=False (a "standards" document, e.g. built from a BOM alone: see
+    app/models/reliability_document.py's analysisMode): there is no circuit
+    evidence to give the model at all, so the LOCAL EFFECT block is dropped
+    entirely rather than filled with a placeholder string, and the task is
+    reframed accordingly -- reason from the failure mode straight to its
+    plausible system effect, then to whether a listed measure would catch it
+    and at what coverage band. The one guidance line that presupposes an
+    observation (the local effect) is dropped with it; nothing else changes.
+    """
     measure_lines = "\n".join(
         f'  - id="{m.get("id")}" name="{m.get("name")}" '
         f'description="{m.get("description", "")}"'
         for m in measures) or "  (none defined)"
 
-    return f"""A single FMEDA row. Decide whether this failure mode can cause this
-system effect, and if so which safety measure would detect it.
+    if simulated:
+        task = ("A single FMEDA row. Decide whether this failure mode can cause this\n"
+                "system effect, and if so which safety measure would detect it.")
+        local_effect_section = (
+            f"\nLOCAL EFFECT (what circuit simulation observed for this fault)\n"
+            f"  {row.local_effect}\n")
+        local_effect_guidance = (
+            "\n- The local effect is evidence of what the circuit does, not proof that a\n"
+            "  diagnostic exists.")
+    else:
+        task = ("A single FMEDA row, assessed WITHOUT circuit simulation (a\n"
+                "standards-only analysis -- there is no observed circuit behaviour for\n"
+                "this fault). Reason from the failure mode to its plausible system\n"
+                "effect, then decide whether any listed safety measure would detect\n"
+                "it, and at what coverage band.")
+        local_effect_section = ""
+        local_effect_guidance = ""
+
+    return f"""{task}
 
 COMPONENT      {row.component_name}
 FAILURE MODE   {row.failure_mode}
 FAILURE RATE   {row.failure_rate_fm} FIT ({row.failure_mode_distribution}% of {row.component_failure_rate} FIT)
-
-LOCAL EFFECT (what circuit simulation observed for this fault)
-  {row.local_effect}
-
+{local_effect_section}
 SYSTEM EFFECT being considered for this row
   {row.system_effect_title}
 
@@ -108,9 +144,7 @@ Guidance:
 - residualSafetyViolation is true only if THIS failure mode can plausibly cause
   THIS system effect. If it cannot, answer false and say why.
 - coverage describes how well the chosen SAFETY MEASURE detects this fault.
-  It is not about the simulation. If no measure applies, coverage is "None".
-- The local effect is evidence of what the circuit does, not proof that a
-  diagnostic exists."""
+  It is not about the simulation. If no measure applies, coverage is "None".{local_effect_guidance}"""
 
 
 def _mark_unassessed(row: FmedaRow, because: str) -> None:
@@ -139,22 +173,32 @@ class FmedaAiService:
         rows: list[FmedaRow],
         effects: list[dict[str, Any]],
         measures: list[dict[str, Any]],
+        simulated: bool = True,
     ) -> list[FmedaRow]:
+        """Assess every row concurrently (bounded by CONCURRENCY).
+
+        `simulated` selects the prompt's evidence base (see _prompt) for
+        EVERY row in this call -- it is a document-level choice (analysisMode
+        on app/models/reliability_document.py), not a per-row one, so callers
+        pass one flag for the whole batch. Defaults True: the historical
+        behaviour for every existing caller that has not been updated to read
+        a document's analysisMode.
+        """
         by_id = {str(m.get("id")): m for m in measures}
         semaphore = asyncio.Semaphore(CONCURRENCY)
 
         async def one(row: FmedaRow) -> None:
             async with semaphore:
-                await self._fill(row, by_id, measures)
+                await self._fill(row, by_id, measures, simulated)
 
         await asyncio.gather(*(one(r) for r in rows))
         return rows
 
     async def _fill(self, row: FmedaRow, by_id: dict[str, dict],
-                    measures: list[dict[str, Any]]) -> None:
+                    measures: list[dict[str, Any]], simulated: bool = True) -> None:
         try:
-            reply = await complete_json(_prompt(row, measures), system=_SYSTEM,
-                                        max_tokens=600)
+            reply = await complete_json(_prompt(row, measures, simulated),
+                                        system=_SYSTEM, max_tokens=600)
         except Exception as exc:                                 # noqa: BLE001
             logger.warning("AI assessment failed for row %s: %s", row.id, exc)
             # Pessimistic, not silent: violation stays True (FmedaRow's own

@@ -244,3 +244,79 @@ def test_the_prompt_carries_the_local_effect_and_the_two_lists(monkeypatch):
     assert "pp out of band on i(D1)" in fake.prompt
     assert "Loss of output" in fake.prompt
     assert "Window comparator" in fake.prompt
+
+
+# ---- the no-simulation ("standards") prompt variant -------------------------
+#
+# A "standards" document (app/models/reliability_document.py's analysisMode)
+# has no circuit evidence at all -- no netlist, no fault campaign. Feeding the
+# AI a LOCAL EFFECT block under a "what circuit simulation observed" heading
+# when nothing was ever simulated would be worse than silence: it dresses up
+# the absence of evidence as an observation. `simulated` selects the prompt's
+# evidence base only; the JSON schema, the measure vocabulary and every safety
+# semantic in this file (unassessed-stays-True, invented ids discarded, no
+# boolean verdict is not a "no") must not move with it.
+
+def test_the_default_and_explicit_simulated_prompt_names_circuit_simulation(
+    monkeypatch,
+):
+    """simulated=True (the default, and every pre-existing caller's behaviour)
+    still names the evidence as circuit simulation -- unchanged from before
+    this flag existed."""
+    fake = stub(monkeypatch, {"residualSafetyViolation": False, "rationale": "no",
+                              "safetyMeasureId": None, "coverage": "None"})
+    asyncio.run(FmedaAiService().fill_rows([make_row()], EFFECTS, MEASURES))
+    assert "circuit simulation observed" in fake.prompt
+
+    fake2 = stub(monkeypatch, {"residualSafetyViolation": False, "rationale": "no",
+                               "safetyMeasureId": None, "coverage": "None"})
+    asyncio.run(FmedaAiService().fill_rows([make_row()], EFFECTS, MEASURES,
+                                           simulated=True))
+    assert "circuit simulation observed" in fake2.prompt
+
+
+def test_the_no_sim_prompt_drops_all_mention_of_circuit_simulation(monkeypatch):
+    """The standards-only path must not claim simulation evidence exists that
+    was never gathered -- the LOCAL EFFECT block is gone entirely, not filled
+    with a placeholder. The JSON schema and the user's own effect/measure
+    vocabulary are still there: only the evidence base changed."""
+    fake = stub(monkeypatch, {"residualSafetyViolation": False, "rationale": "no",
+                              "safetyMeasureId": None, "coverage": "None"})
+    asyncio.run(FmedaAiService().fill_rows([make_row()], EFFECTS, MEASURES,
+                                           simulated=False))
+    assert "circuit simulation observed" not in fake.prompt
+    assert "LOCAL EFFECT" not in fake.prompt
+    # the observed-value string itself (only ever injected via the dropped
+    # block) must not leak through some other path either
+    assert "pp out of band on i(D1)" not in fake.prompt
+    assert "Loss of output" in fake.prompt
+    assert "Window comparator" in fake.prompt
+    assert '"residualSafetyViolation": true or false' in fake.prompt
+
+
+def test_a_failed_call_is_still_unassessed_in_the_no_sim_path(monkeypatch):
+    """simulated=False must not change what happens when the assistant can't
+    be reached -- _mark_unassessed's semantics (violation True, coverage
+    "None", source "unavailable") are identical regardless of evidence base."""
+    async def boom(prompt, *, system=None, max_tokens=1024):
+        raise RuntimeError("upstream unavailable")
+
+    monkeypatch.setattr(ai_module, "complete_json", boom)
+    row = asyncio.run(FmedaAiService().fill_rows(
+        [make_row()], EFFECTS, MEASURES, simulated=False))[0]
+    assert row.residual_safety_violation is True
+    assert row.residual_coverage == "None"
+    assert row.residual_source == "unavailable"
+    assert "could not be assessed" in row.residual_rationale.lower()
+
+
+def test_an_invalid_measure_id_is_still_discarded_in_the_no_sim_path(monkeypatch):
+    """The measure-id validation (only choose from what the user supplied) is
+    part of the identical contract, not something the sim/no-sim branch may
+    relax."""
+    stub(monkeypatch, {"residualSafetyViolation": True, "rationale": "r",
+                       "safetyMeasureId": "sm_invented", "coverage": "Low"})
+    row = asyncio.run(FmedaAiService().fill_rows(
+        [make_row()], EFFECTS, MEASURES, simulated=False))[0]
+    assert row.residual_safety_measure_id is None
+    assert row.residual_safety_measure_name == ""

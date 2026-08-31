@@ -107,7 +107,7 @@ def client(mongo_url):
 @pytest.fixture(autouse=True)
 def no_real_ai(monkeypatch):
     """Generation must not depend on a live model in tests."""
-    async def fake_fill(rows, effects, measures):
+    async def fake_fill(rows, effects, measures, simulated=True):
         for r in rows:
             r.residual_safety_violation = True
             r.residual_rationale = "stubbed"
