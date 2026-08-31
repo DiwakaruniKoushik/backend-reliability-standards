@@ -523,6 +523,13 @@ async def add_failure_mode(
     single = {
         "id": component_id,
         "name": comp.get("name") or "",
+        # F1.2: carry quantity through so a component with quantity=N gets the
+        # SAME N x multiplier here (FmedaSheetService.generate reads it off
+        # this dict -- see fmeda_sheet_service.py) that a full /fmeda/generate
+        # would apply. Without it, a mode added through this endpoint would
+        # silently understate the row's contribution until the next full
+        # regenerate overwrote it.
+        "quantity": comp.get("quantity", 1),
         "breakdown": {"lambda_op": lambda_op, "modes": [new_mode]},
     }
     new_rows = FmedaSheetService().generate(

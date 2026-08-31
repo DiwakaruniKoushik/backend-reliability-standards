@@ -26,6 +26,7 @@ PREFIX
         POST   /api/v1/reliability-standards/{document_id}/components
         POST   /api/v1/reliability-standards/{document_id}/components/draft
         POST   /api/v1/reliability-standards/{document_id}/components/parse-netlist
+        POST   /api/v1/reliability-standards/{document_id}/components/import-bom
         GET    /api/v1/reliability-standards/{document_id}/components
         GET    /api/v1/reliability-standards/{document_id}/netlist-imports
         GET    /api/v1/reliability-standards/{document_id}/netlist-imports/latest
@@ -36,6 +37,17 @@ PREFIX
     Mirrors HAZOP: create/list nest under the parent; get/update/delete key off
     the row id alone.
 
+BOM IMPORT PROVENANCE (F1.2)
+    import-bom mirrors parse-netlist's provenance posture exactly (see above),
+    one level down: the upload is fingerprinted (sha256 of the raw bytes) and
+    recorded as a BomImport AFTER the component rows exist, best-effort, so a
+    provenance-write failure never turns a successful import into an error. The
+    one behavioural difference from parse-netlist: a payload whose `name`
+    (RefDes) already exists in the document -- including one created earlier in
+    the SAME import -- is skipped rather than created, so a BOM import followed
+    by a matching netlist import (or vice versa) never produces duplicate rows.
+    See app/services/bom_parser.py and docs/planning/feature-01-bom-upload.md.
+
 RESPONSES
     Return Component models directly; FastAPI serializes the envelope by alias
     (camelCase). The embedded request/breakdown carry no aliases, so they
@@ -45,10 +57,11 @@ RESPONSES
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 
 from app.deps import get_reliability_component_service, verify_supabase_token
 from app.engine.exceptions import (
@@ -64,6 +77,7 @@ from app.models.reliability_component import (
     ComponentDraftCreate,
     ComponentUpdate,
 )
+from app.services.bom_parser import BomParseError, parse_bom_content
 from app.services.netlist_parser import NetlistParseError, parse_netlist_content
 from app.services.reliability_component_service import ReliabilityComponentService
 
@@ -331,6 +345,200 @@ async def parse_netlist(
             "created": len(created),
             "create_errors": len(errors),
         },
+    }
+
+
+@router.post(
+    "/reliability-standards/{document_id}/components/import-bom",
+    status_code=status.HTTP_201_CREATED,
+)
+async def import_bom(
+    document_id: str,
+    file: Annotated[UploadFile, File(description="Bill of Materials (.xlsx/.csv)")],
+    mapping: Annotated[
+        str,
+        Form(
+            description="JSON-encoded column mapping confirmed by the guided-"
+                        "import modal: {our field -> the file's own column "
+                        "header}. See app/services/bom_parser.py:MAPPABLE_FIELDS."
+        ),
+    ],
+    user: Annotated[dict, Depends(verify_supabase_token)],
+    svc: Annotated[ReliabilityComponentService, Depends(get_reliability_component_service)],
+) -> dict:
+    """Parse an uploaded BOM (.xlsx/.csv) and AUTO-CREATE a draft component for
+    every resulting row -- the BOM-upload counterpart to parse-netlist above.
+    Same shape (multipart upload -> parse -> create drafts -> record
+    provenance -> respond), same "one bad row does not abort the import"
+    contract. See app/services/bom_parser.py for the parsing/expansion/
+    classification rules and docs/planning/feature-01-bom-upload.md for the
+    feature this implements.
+
+    THE SOURCE FILE IS FINGERPRINTED, NOT STORED. Unlike a netlist import,
+    BomImport keeps the confirmed column MAPPING and a byte-level sha256 of the
+    upload, not the file body (see models/bom_import.py for why) -- so a
+    re-upload of the same bytes into this document is still detected
+    (`duplicateOf`), just without the round-trip a stored blob would allow.
+
+    COEXISTENCE WITH THE NETLIST IMPORTER (Feature-1 rule). A parsed row whose
+    `name` (RefDes) ALREADY EXISTS in this document is never created; it is
+    reported in `skipped` with reason "already exists" instead. This check
+    also covers rows created EARLIER IN THIS SAME IMPORT, so a BOM that lists
+    the same designator twice (or a designator range that happens to collide
+    with one already expanded) cannot create two rows either. This is what
+    lets a workflow import a BOM first (parts + classification + metadata) and
+    a matching netlist afterwards (topology for Phase-4 injection) -- or the
+    reverse order -- without ever producing a duplicate row; see the planning
+    doc's "Coexistence" section.
+
+    Returns the created rows, the COMBINED `skipped` list (the parser's own --
+    missing RefDes -- plus the existing-name skips above), `warnings`, any
+    per-row create `errors`, the ids of created rows still needing manual
+    classification review (`needsReview`), and the id of the stored BomImport
+    (`bomImportId`, with `duplicateOf` set when this exact file was already
+    imported into this document). An unparseable file or malformed `mapping`
+    -> 422; a missing parent document -> 404. A single bad row does not abort
+    the import -- it is collected into `errors` and the rest proceed.
+    """
+    logger.info(
+        f"🔵 [RELIABILITY-STD] POST /reliability-standards/{document_id}"
+        f"/components/import-bom - User: {user['email']}, File: {file.filename}"
+    )
+
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Uploaded file is empty.",
+        )
+
+    # Hash the RAW BYTES, before any parse -- same reasoning as parse-netlist:
+    # stable regardless of which internal read path (openpyxl vs csv) runs.
+    content_sha256 = hashlib.sha256(raw).hexdigest()
+    filename = file.filename or "bom.xlsx"
+
+    try:
+        mapping_dict = json.loads(mapping)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"`mapping` is not valid JSON: {exc}",
+        )
+    if not isinstance(mapping_dict, dict):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="`mapping` must be a JSON object of {our_field: their_column}.",
+        )
+
+    try:
+        parsed = await parse_bom_content(raw, filename, mapping_dict)
+    except BomParseError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=exc.message
+        )
+
+    # Existing-RefDes set (Feature-1 coexistence rule, see the docstring
+    # above). Grown as rows are created below so a within-file duplicate
+    # designator is caught by the very same check as a pre-existing row.
+    existing_rows = await svc.list_components(document_id)
+    existing_names = {c.name for c in existing_rows}
+
+    created: list = []
+    errors: list = []
+    # The parser's own skips (e.g. missing RefDes) plus the existing-name
+    # skips below, in one list -- both are "why this payload produced no
+    # component", just discovered at different stages.
+    skipped: list = list(parsed["skipped"])
+    for payload in parsed["components"]:
+        name = payload["name"]
+        if name in existing_names:
+            skipped.append({"name": name, "reason": "already exists"})
+            continue
+        try:
+            row = await svc.create_draft_component(
+                document_id=document_id,
+                name=name,
+                draft_request=payload["request"],
+                value_model=payload.get("valueModel"),
+                quantity=payload.get("quantity", 1),
+                manufacturer=payload.get("manufacturer"),
+                mpn=payload.get("mpn"),
+            )
+        except Exception as e:  # one bad row must not abort the whole import
+            logger.warning("import-bom: failed to create %s: %s", name, e)
+            errors.append({"name": name, "error": str(e)})
+            continue
+        if row is None:
+            # Parent missing -> every create would be None; abort before more.
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Document not found"
+            )
+        created.append(row)
+        existing_names.add(name)
+
+    # Ids of the CREATED rows still needing manual classification review -- a
+    # convenience list so the frontend can badge them without scanning every
+    # row's nested request.needs_review (bom_parser.py always sets that key).
+    needs_review = [c.id for c in created if (c.request or {}).get("needs_review")]
+
+    # statistics merges the parser's own counters with what actually happened
+    # at create time, mirroring parse-netlist -- except `skipped`, which is
+    # OVERRIDDEN (not just added to) so it counts the combined list above, not
+    # only the parser's missing-RefDes rows.
+    statistics = {
+        **parsed["statistics"],
+        "created": len(created),
+        "create_errors": len(errors),
+        "skipped": len(skipped),
+    }
+
+    # Record the source file's fingerprint, AFTER the rows exist so their ids
+    # can be carried. Best-effort on purpose, same posture as parse-netlist:
+    # the component rows ARE the artifact and the caller has already succeeded
+    # in creating them, so a provenance write that fails must not turn a
+    # successful import into an error.
+    bom_import_id = None
+    duplicate_of = None
+    response_warnings = list(parsed["warnings"])
+    try:
+        record = await svc.record_bom_import(
+            document_id=document_id,
+            filename=filename,
+            sha256=content_sha256,
+            mapping=mapping_dict,
+            statistics=statistics,
+            skipped=skipped,
+            warnings=parsed["warnings"],
+            created_component_ids=[c.id for c in created],
+        )
+    except Exception as e:
+        logger.error("import-bom: failed to record BOM import: %s", e)
+        response_warnings.append(
+            "The component rows were created, but the source BOM could not be "
+            "saved for traceability."
+        )
+    else:
+        if record is not None:
+            bom_import_id = record.id
+            duplicate_of = record.duplicate_of
+            if duplicate_of:
+                # Warn, never block -- re-importing the same BOM after
+                # deleting its rows is legitimate, so the user decides.
+                response_warnings.append(
+                    "This BOM has already been imported into this document. "
+                    "The rows above are in addition to any created previously."
+                )
+
+    return {
+        "filename": filename,
+        "created": [c.model_dump(by_alias=True) for c in created],
+        "skipped": skipped,
+        "needsReview": needs_review,
+        "errors": errors,
+        "warnings": response_warnings,
+        "bomImportId": bom_import_id,
+        "duplicateOf": duplicate_of,
+        "statistics": statistics,
     }
 
 

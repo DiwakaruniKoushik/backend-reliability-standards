@@ -47,6 +47,24 @@ WHAT `warnings` IS FOR
     missing and what it costs. The placeholder rows make those parts visible IN
     the sheet; the warning tells the engineer they are a gap to close, not
     coverage.
+
+THE QUANTITY MULTIPLIER (F1.2)
+    A component created from a BOM line with Qty > 1 and no explicit
+    designators (app/services/bom_parser.py) carries `quantity=N`: this ONE
+    row stands in for N IDENTICAL physical parts. lambda (componentFailureRate)
+    and alpha (failureModeDistribution) stay PER-UNIT -- they describe one
+    instance of the part, exactly as "lambda and alpha carry through
+    untouched" already pins -- but failureRateFm, the row's AGGREGATE
+    contribution to the sheet (and from there to every metric total), is
+    lambda x alpha x N. Applying the multiplier here, once, at the single
+    place failureRateFm is computed, is what lets fmeda_math's residual/latent/
+    dpfDetected (all derived FROM failureRateFm in _apply_rates) and
+    fmeda_metrics.compute_metrics (which only ever sums what is already on the
+    row) reflect it automatically, with nothing downstream re-applying it.
+    quantity defaults to 1 (both on the stored component and, defensively,
+    here) for every manual/netlist-derived/designator-expanded row, which is
+    exactly one physical part -- so this is a no-op for every row this feature
+    did not touch.
 """
 
 from __future__ import annotations
@@ -124,6 +142,14 @@ class FmedaSheetService:
             # the component root. Reading it from the root yields 0.0 silently
             # and every failure rate in the sheet comes out zero.
             lam = float(breakdown.get("lambda_op") or 0.0)
+            # BOM quantity multiplier (F1.2) -- see the module docstring. Floored
+            # at 1 defensively (the repo already floors it on write; this covers
+            # a hand-built component dict, e.g. add_failure_mode's single-row
+            # rebuild in api/v1/fmeda_sheet.py) so a missing/zero/corrupt value
+            # can never zero out or invert a row's rate.
+            quantity = int(comp.get("quantity") or 1)
+            if quantity < 1:
+                quantity = 1
             modes = breakdown.get("modes") or []
 
             if not modes:
@@ -169,7 +195,13 @@ class FmedaSheetService:
             for m in modes:
                 mode = m.get("mode", "")
                 alpha = float(m.get("percent") or 0.0)
-                fm_rate = float(m.get("lambda_mode") or m.get("lambdaMode") or 0.0)
+                # lambda x alpha for ONE part, x quantity identical parts (F1.2)
+                # -- see "THE QUANTITY MULTIPLIER" above. quantity is 1 for any
+                # row this feature did not touch, so this is unchanged for them.
+                fm_rate = (
+                    float(m.get("lambda_mode") or m.get("lambdaMode") or 0.0)
+                    * quantity
+                )
                 observed = by_fault.get((name.lower(), mode))
                 # "ok" means the campaign reached a verdict. A non-ok entry
                 # is still present in the index (see _index_simulation) but

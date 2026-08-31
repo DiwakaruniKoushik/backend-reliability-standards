@@ -19,6 +19,94 @@ import app.api.v1.fmeda_sheet as sheet_module
 from app.deps import get_db, verify_supabase_token
 from app.main import app
 
+# ============================================================================
+# F1.2 -- the BOM quantity multiplier, at the SERVICE level: no Mongo, no
+# HTTP, no fixtures from below. A component created from a Qty>1 BOM line
+# (app/services/bom_parser.py) carries quantity=N; this proves
+# failureRateFm = lambda x alpha x N at generation (fmeda_sheet_service.py's
+# FmedaSheetService.generate) and that the multiplier then flows, undisturbed,
+# through _apply_rates (fmeda_math.py's residual/latent/dpfDetected, all
+# derived FROM failureRateFm) and into compute_metrics (fmeda_metrics.py,
+# which only ever sums what is already stored on the row) -- with nothing
+# along the way re-applying it. Built as two otherwise-identical single-
+# component sheets differing ONLY in quantity, so every comparison below
+# isolates that one variable rather than summing across rows.
+# ============================================================================
+
+def test_quantity_multiplies_failure_rate_fm_and_flows_into_metrics():
+    from app.services.fmeda_metrics import compute_metrics
+    from app.services.fmeda_sheet_service import FmedaSheetService
+
+    effects = [{"id": "se1", "title": "Loss of output", "description": ""}]
+    breakdown = {"lambda_op": 20.0, "modes": [
+        {"mode": "open_circuit", "percent": 50.0, "lambda_mode": 10.0}]}
+
+    comp_qty1 = {"id": "c1", "name": "R1", "quantity": 1, "breakdown": breakdown}
+    comp_qty2 = {"id": "c2", "name": "R2", "quantity": 2, "breakdown": breakdown}
+
+    sheet1 = FmedaSheetService().generate("doc", [comp_qty1], effects, None)
+    sheet2 = FmedaSheetService().generate("doc", [comp_qty2], effects, None)
+    row1, row2 = sheet1.rows[0], sheet2.rows[0]
+
+    # lambda (componentFailureRate) and alpha (failureModeDistribution) are
+    # PER-UNIT and must carry through untouched -- only the row's aggregate
+    # contribution (failureRateFm) is scaled by quantity.
+    assert row1.component_failure_rate == row2.component_failure_rate == pytest.approx(20.0)
+    assert (row1.failure_mode_distribution == row2.failure_mode_distribution
+            == pytest.approx(50.0))
+    assert row1.failure_rate_fm == pytest.approx(10.0)            # 20 x 50%
+    assert row2.failure_rate_fm == pytest.approx(20.0)            # 20 x 50% x 2
+    assert row2.failure_rate_fm == pytest.approx(2 * row1.failure_rate_fm)
+
+    # Give both rows an identical residual assessment so fmeda_math has
+    # something non-trivial to derive from failureRateFm.
+    for row in (row1, row2):
+        row.residual_safety_violation = True
+        row.residual_coverage = "Medium"
+
+    sheet_module._apply_rates(sheet1)
+    sheet_module._apply_rates(sheet2)
+    # residualFailureRate/dpfDetected (fmeda_math.py, via _apply_rates) are
+    # both linear in failureRateFm, so they must inherit the same 2x.
+    assert sheet2.rows[0].residual_failure_rate == pytest.approx(
+        2 * sheet1.rows[0].residual_failure_rate)
+    assert sheet2.rows[0].dpf_detected == pytest.approx(
+        2 * sheet1.rows[0].dpf_detected)
+
+    m1 = compute_metrics(sheet1.model_dump(by_alias=True)["rows"], effects)[
+        "systemEffectMetrics"][0]
+    m2 = compute_metrics(sheet2.model_dump(by_alias=True)["rows"], effects)[
+        "systemEffectMetrics"][0]
+    # compute_metrics only ever sums what is already stored on the row -- it
+    # must not re-apply (or fail to inherit) the multiplier (no double-apply,
+    # no missed-apply).
+    assert m2["totalFailureRate"] == pytest.approx(2 * m1["totalFailureRate"])
+    assert m2["totalSafetyRelatedFailureRate"] == pytest.approx(
+        2 * m1["totalSafetyRelatedFailureRate"])
+    assert m2["totalResidualFailureRate"] == pytest.approx(
+        2 * m1["totalResidualFailureRate"])
+    assert m2["totalDpfDet"] == pytest.approx(2 * m1["totalDpfDet"])
+
+
+def test_quantity_defaults_to_1_and_is_a_no_op_for_an_ordinary_row():
+    """Every manual/netlist-derived row has quantity=1 (the repo floors it
+    there); this pins that generate() treats an ABSENT `quantity` key on the
+    component dict the same way -- default to 1, never KeyError, never treat
+    a missing value as 0 (which would zero the row instead of leaving it
+    unmultiplied)."""
+    from app.services.fmeda_sheet_service import FmedaSheetService
+
+    effects = [{"id": "se1", "title": "Loss of output", "description": ""}]
+    comp_no_quantity_key = {
+        "id": "c1", "name": "R1",
+        "breakdown": {"lambda_op": 20.0, "modes": [
+            {"mode": "open_circuit", "percent": 50.0, "lambda_mode": 10.0}]},
+    }
+    row = FmedaSheetService().generate(
+        "doc", [comp_no_quantity_key], effects, None).rows[0]
+    assert row.failure_rate_fm == pytest.approx(10.0)   # unchanged: 20 x 50% x 1
+
+
 TEST_DB = "slikworks_fmeda_sheet_test"
 DOC_ID = "6a1f0d50deffe78f6ae2ad9a"
 PROJECT_ID = "proj-1"

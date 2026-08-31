@@ -22,6 +22,10 @@ overridden with a fake user, graceful skip if Docker/testcontainers absent.
 
 from __future__ import annotations
 
+import csv
+import io
+import json
+
 import pytest
 
 pytest.importorskip(
@@ -399,3 +403,237 @@ def test_finalize_draft_rejecting_request_422(client, document):
     still = client.get(f"{BASE}/components/{cid}").json()
     assert still["status"] == "draft"       # unchanged
     assert still["breakdown"] is None
+
+
+# ==============================================================================
+# BOM IMPORT (F1.2) -- POST .../components/import-bom
+#
+# The BOM-upload counterpart to parse-netlist above: multipart file + a `mapping`
+# form field (JSON string), draft components created per row, a BomImport
+# provenance record written afterwards. Deliberately uses ONLY Part Types the
+# DETERMINISTIC synonym table resolves (see app/services/bom_parser.py) so
+# these tests never call the Anthropic classifier -- "Lamp" is used for the
+# needs-review case because it is a table entry that resolves only ONE
+# taxonomy axis (family, not base_class), which is enough to set
+# needs_review=True without a live LLM call. See tests/test_bom_parser.py for
+# the parser's own (classifier-inclusive) coverage.
+# ==============================================================================
+
+BOM_HEADERS = ["RefDes", "Value", "Part Type", "Manufacturer", "MPN", "Qty"]
+BOM_MAPPING = {
+    "name": "RefDes",
+    "valueModel": "Value",
+    "partType": "Part Type",
+    "manufacturer": "Manufacturer",
+    "mpn": "MPN",
+    "quantity": "Qty",
+}
+
+
+def _bom_csv(rows: list[list[str]]) -> bytes:
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(BOM_HEADERS)
+    w.writerows(rows)
+    return buf.getvalue().encode("utf-8")
+
+
+def _import_bom(client, doc_id: str, csv_bytes: bytes, mapping: dict | None = None):
+    return client.post(
+        f"{BASE}/reliability-standards/{doc_id}/components/import-bom",
+        files={"file": ("bom.csv", csv_bytes, "text/csv")},
+        data={"mapping": json.dumps(mapping if mapping is not None else BOM_MAPPING)},
+    )
+
+
+def test_import_bom_creates_draft_components_with_bom_metadata(client, document):
+    doc_id = document["id"]
+    csv_bytes = _bom_csv([
+        ["R1", "10K", "Resistor", "Vishay", "CRCW0603-10K", ""],
+        ["R2,R3", "4.7K", "Resistor", "", "", ""],
+    ])
+    r = _import_bom(client, doc_id, csv_bytes)
+    assert r.status_code == 201, r.text
+    body = r.json()
+
+    assert body["filename"] == "bom.csv"
+    assert {c["name"] for c in body["created"]} == {"R1", "R2", "R3"}
+    assert body["errors"] == []
+    assert body["bomImportId"]
+    assert body["duplicateOf"] is None
+    assert body["statistics"]["created"] == 3
+
+    r1 = next(c for c in body["created"] if c["name"] == "R1")
+    # draft, not computed: import-bom captures Phase-1 input, no engine call.
+    assert r1["status"] == "draft"
+    assert r1["documentId"] == doc_id
+    assert r1["projectId"] == PROJECT_ID
+    assert r1["valueModel"] == "10K"
+    assert r1["manufacturer"] == "Vishay"
+    assert r1["mpn"] == "CRCW0603-10K"
+    assert r1["quantity"] == 1
+    # deterministic Part-Type classification hint landed in the draft request
+    assert r1["request"]["parsed_family"] == "resistor"
+    assert r1["request"]["needs_review"] is False
+
+    # grouped designator "R2,R3" expanded to two rows, quantity=1 each, no
+    # manufacturer/mpn (those columns were blank on that row)
+    r2 = next(c for c in body["created"] if c["name"] == "R2")
+    assert r2["quantity"] == 1
+    assert r2["manufacturer"] is None
+
+    # actually persisted -- not just returned in the response
+    listed = client.get(f"{BASE}/reliability-standards/{doc_id}/components").json()
+    assert {c["name"] for c in listed} == {"R1", "R2", "R3"}
+
+
+def test_import_bom_quantity_multiplier_persists_on_the_component(client, document):
+    doc_id = document["id"]
+    csv_bytes = _bom_csv([["C5", "100nF", "Capacitor", "", "", "5"]])
+    r = _import_bom(client, doc_id, csv_bytes)
+    assert r.status_code == 201, r.text
+    created = r.json()["created"]
+    assert len(created) == 1
+    assert created[0]["quantity"] == 5
+
+
+def test_import_bom_reports_created_rows_still_needing_review(client, document):
+    doc_id = document["id"]
+    csv_bytes = _bom_csv([
+        ["R1", "10K", "Resistor", "", "", ""],       # resolves fully
+        ["DS1", "", "Lamp", "", "", ""],              # family only -> needs review
+    ])
+    r = _import_bom(client, doc_id, csv_bytes)
+    assert r.status_code == 201, r.text
+    body = r.json()
+
+    ds1_id = next(c["id"] for c in body["created"] if c["name"] == "DS1")
+    r1_id = next(c["id"] for c in body["created"] if c["name"] == "R1")
+    assert body["needsReview"] == [ds1_id]
+    assert r1_id not in body["needsReview"]
+
+
+def test_import_bom_skips_a_refdes_that_already_exists_in_the_document(
+    client, document
+):
+    """The Feature-1 coexistence rule: a BOM row is never allowed to duplicate
+    a row that is already in the document, regardless of how that row got
+    there (manual create here; a prior BOM/netlist import in practice)."""
+    doc_id = document["id"]
+    client.post(
+        f"{BASE}/reliability-standards/{doc_id}/components/draft",
+        json={"name": "R1", "request": {}},
+    )
+
+    csv_bytes = _bom_csv([
+        ["R1", "10K", "Resistor", "", "", ""],   # already exists -> skip
+        ["R2", "10K", "Resistor", "", "", ""],   # new -> created
+    ])
+    r = _import_bom(client, doc_id, csv_bytes)
+    assert r.status_code == 201, r.text
+    body = r.json()
+
+    assert [c["name"] for c in body["created"]] == ["R2"]
+    assert {"name": "R1", "reason": "already exists"} in body["skipped"]
+    # not silently absorbed into the parser's own skip count -- both are
+    # counted in the combined total
+    assert body["statistics"]["skipped"] == 1
+
+
+def test_import_bom_skips_a_duplicate_designator_within_the_same_file(
+    client, document
+):
+    """Two separate rows in ONE file both naming "R9": the second cannot slip
+    past the existing-name check just because the first hasn't been
+    "pre-existing" until this very import created it."""
+    doc_id = document["id"]
+    csv_bytes = _bom_csv([
+        ["R9", "1K", "Resistor", "", "", ""],
+        ["R9", "1K", "Resistor", "", "", ""],
+    ])
+    r = _import_bom(client, doc_id, csv_bytes)
+    assert r.status_code == 201, r.text
+    body = r.json()
+
+    assert [c["name"] for c in body["created"]] == ["R9"]
+    assert {"name": "R9", "reason": "already exists"} in body["skipped"]
+
+
+def test_import_bom_reuploading_the_same_file_is_flagged_as_a_duplicate(
+    client, document
+):
+    """sha256-based re-import detection (find_by_hash), independent of the
+    row-level skip above: the SAME bytes uploaded twice must be flagged even
+    though every row on the second pass is also skipped for already existing
+    (a different reason, discovered a different way)."""
+    doc_id = document["id"]
+    csv_bytes = _bom_csv([["R1", "10K", "Resistor", "", "", ""]])
+
+    first = _import_bom(client, doc_id, csv_bytes)
+    assert first.status_code == 201, first.text
+    first_body = first.json()
+    assert first_body["duplicateOf"] is None
+    assert len(first_body["created"]) == 1
+
+    second = _import_bom(client, doc_id, csv_bytes)
+    assert second.status_code == 201, second.text
+    second_body = second.json()
+    assert second_body["duplicateOf"] == first_body["bomImportId"]
+    # the row was already created by the first import -> skipped, not
+    # recreated -- duplicate detection does not depend on anything being
+    # created this time.
+    assert second_body["created"] == []
+    assert {"name": "R1", "reason": "already exists"} in second_body["skipped"]
+
+
+def test_import_bom_rejects_malformed_mapping_json(client, document):
+    doc_id = document["id"]
+    csv_bytes = _bom_csv([["R1", "10K", "Resistor", "", "", ""]])
+    r = client.post(
+        f"{BASE}/reliability-standards/{doc_id}/components/import-bom",
+        files={"file": ("bom.csv", csv_bytes, "text/csv")},
+        data={"mapping": "{not valid json"},
+    )
+    assert r.status_code == 422, r.text
+
+    # not even an object -> also rejected
+    r2 = client.post(
+        f"{BASE}/reliability-standards/{doc_id}/components/import-bom",
+        files={"file": ("bom.csv", csv_bytes, "text/csv")},
+        data={"mapping": "[1, 2, 3]"},
+    )
+    assert r2.status_code == 422, r2.text
+
+
+def test_import_bom_rejects_an_empty_file(client, document):
+    doc_id = document["id"]
+    r = client.post(
+        f"{BASE}/reliability-standards/{doc_id}/components/import-bom",
+        files={"file": ("bom.csv", b"", "text/csv")},
+        data={"mapping": json.dumps(BOM_MAPPING)},
+    )
+    assert r.status_code == 422, r.text
+
+
+def test_import_bom_rejects_a_file_with_no_data_rows(client, document):
+    """Header-only CSV -> BomParseError -> 422, mirroring parse-netlist's
+    malformed-input handling (never a 500, never a silent empty success)."""
+    doc_id = document["id"]
+    header_only = ",".join(BOM_HEADERS).encode("utf-8")
+    r = client.post(
+        f"{BASE}/reliability-standards/{doc_id}/components/import-bom",
+        files={"file": ("bom.csv", header_only, "text/csv")},
+        data={"mapping": json.dumps(BOM_MAPPING)},
+    )
+    assert r.status_code == 422, r.text
+
+
+def test_import_bom_under_missing_document_404(client):
+    csv_bytes = _bom_csv([["R1", "10K", "Resistor", "", "", ""]])
+    r = client.post(
+        f"{BASE}/reliability-standards/507f1f77bcf86cd799439011"
+        f"/components/import-bom",
+        files={"file": ("bom.csv", csv_bytes, "text/csv")},
+        data={"mapping": json.dumps(BOM_MAPPING)},
+    )
+    assert r.status_code == 404, r.text

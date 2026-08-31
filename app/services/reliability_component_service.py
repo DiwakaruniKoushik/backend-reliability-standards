@@ -76,6 +76,12 @@ NETLIST IMPORT PROVENANCE
     (component -> import) is not stored yet; the reverse link on the record is
     what makes the relationship recoverable meanwhile.
 
+    BOM import provenance (record_bom_import, F1.2) mirrors this exactly, one
+    level down: same parent resolution, same after-the-rows write order, same
+    duplicate-detection-not-prevention posture, its own repo/collection
+    (bom_imports via BomImportRepo). See that method's docstring for the one
+    real difference -- what is stored instead of a file body.
+
 ORDER
     If a create omits `order`, the repo's next_order() assigns the next BOM slot
     for the document.
@@ -91,9 +97,11 @@ from typing import Any, Optional
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from app.models.bom_import import BomImport
 from app.models.failure_rate import FailureRateRequest
 from app.models.netlist_import import NetlistImport, NetlistImportListItem
 from app.models.reliability_component import Component
+from app.repositories.bom_import_repo import BomImportRepo
 from app.repositories.netlist_import_repo import NetlistImportRepo
 from app.repositories.reliability_component_repo import ReliabilityComponentRepo
 from app.repositories.reliability_document_repo import ReliabilityDocumentRepo
@@ -111,6 +119,9 @@ class ReliabilityComponentService:
         # Netlist provenance. Owned here, not by the route, so the route never
         # talks to a repo and projectId inheritance stays in one place.
         self._imports = NetlistImportRepo(db)
+        # BOM provenance (F1.2) -- same reasoning as _imports above, one repo
+        # per import source.
+        self._bom_imports = BomImportRepo(db)
         self._calculator = calculator
 
     # -- create ---------------------------------------------------------------
@@ -375,6 +386,56 @@ class ReliabilityComponentService:
         """
         row = await self._imports.get_latest_by_document(document_id)
         return NetlistImport.model_validate(row) if row else None
+
+    # -- BOM import provenance -------------------------------------------------
+
+    async def record_bom_import(
+        self,
+        *,
+        document_id: str,
+        filename: str,
+        sha256: str,
+        mapping: Optional[dict[str, str]] = None,
+        statistics: Optional[dict[str, Any]] = None,
+        skipped: Optional[list[dict[str, Any]]] = None,
+        warnings: Optional[list[str]] = None,
+        created_component_ids: Optional[list[str]] = None,
+    ) -> Optional[BomImport]:
+        """Persist the BOM a set of component rows came from -- the BOM-upload
+        counterpart to record_netlist_import above. Same reasoning throughout
+        (not repeated here): called AFTER the rows are created so
+        created_component_ids is complete and the record never needs updating;
+        returns None if the parent document does not exist; duplicate detection
+        (by sha256, scoped to this document) records `duplicate_of` rather than
+        blocking, since re-importing the same BOM after deleting its rows is
+        legitimate; projectId is inherited from the parent document, never
+        client-supplied.
+
+        UNLIKE record_netlist_import, there is no file body, encoding or
+        size_bytes to carry -- BomImport stores the confirmed column MAPPING
+        and a byte-level sha256 instead of the raw bytes (see
+        models/bom_import.py for why), and it has no `imported_by` field.
+        """
+        parent = await self._docs.get(document_id)
+        if parent is None:
+            return None
+        project_id = parent["projectId"]
+
+        prior = await self._bom_imports.find_by_hash(document_id, sha256)
+
+        created = await self._bom_imports.create(
+            document_id=document_id,
+            project_id=project_id,
+            filename=filename,
+            sha256=sha256,
+            mapping=mapping,
+            statistics=statistics,
+            skipped=skipped,
+            warnings=warnings,
+            created_component_ids=created_component_ids,
+            duplicate_of=prior["id"] if prior else None,
+        )
+        return BomImport.model_validate(created)
 
     # -- update ---------------------------------------------------------------
 
