@@ -171,6 +171,9 @@ class ReliabilityComponentService:
         order: Optional[int] = None,
         value_model: Optional[str] = None,
         mapping_confirmed: bool = False,
+        quantity: int = 1,
+        manufacturer: Optional[str] = None,
+        mpn: Optional[str] = None,
     ) -> Optional[Component]:
         """Compute then persist. Returns None if the parent document does not
         exist (route -> 404). If the engine rejects `request`, the raised
@@ -178,8 +181,8 @@ class ReliabilityComponentService:
 
         projectId, the three norm axes AND the environment are inherited from the
         parent document (authoritative owner), never taken from the client.
-        value_model is
-        optional display metadata, threaded through unchanged.
+        value_model/quantity/manufacturer/mpn are optional display metadata,
+        threaded through unchanged -- none of them are engine inputs.
         """
         parent = await self._docs.get(document_id)
         if parent is None:
@@ -204,6 +207,9 @@ class ReliabilityComponentService:
             status="computed",
             value_model=value_model,
             mapping_confirmed=mapping_confirmed,
+            quantity=quantity,
+            manufacturer=manufacturer,
+            mpn=mpn,
         )
         return Component.model_validate(created)
 
@@ -216,6 +222,9 @@ class ReliabilityComponentService:
         order: Optional[int] = None,
         value_model: Optional[str] = None,
         mapping_confirmed: bool = False,
+        quantity: int = 1,
+        manufacturer: Optional[str] = None,
+        mpn: Optional[str] = None,
     ) -> Optional[Component]:
         """Persist a DRAFT component (Phase 1): capture partial input WITHOUT
         computing. No engine call, no breakdown -- status='draft'. Returns None
@@ -225,8 +234,11 @@ class ReliabilityComponentService:
         document into the stored draft_request (so even a draft records its
         document context), but the
         rest of the request may be incomplete. projectId is inherited from the
-        document, never client-supplied. value_model is optional display
-        metadata, threaded through unchanged.
+        document, never client-supplied. value_model/quantity/manufacturer/mpn
+        are optional display metadata, threaded through unchanged -- the BOM
+        importer (app/services/bom_parser.py) is the first caller to populate
+        quantity/manufacturer/mpn; a manual or netlist-derived draft simply
+        leaves them at their defaults (quantity=1, manufacturer/mpn=None).
 
         A None-valued key is dropped rather than stored: on CREATE there is
         nothing to delete, and storing an explicit null would leave a key that
@@ -255,6 +267,9 @@ class ReliabilityComponentService:
             status="draft",
             value_model=value_model,
             mapping_confirmed=mapping_confirmed,
+            quantity=quantity,
+            manufacturer=manufacturer,
+            mpn=mpn,
         )
         return Component.model_validate(created)
 

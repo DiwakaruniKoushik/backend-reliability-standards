@@ -18,3 +18,6 @@ anthropic>=0.75.0
 # which guarantees the SpiceEditor API I'm porting behaves identically.
 spicelib>=1.4.7
 python-multipart>=0.0.20
+# BOM parsing: openpyxl reads .xlsx workbooks in app/services/bom_parser.py.
+# CSV needs no extra dependency (stdlib csv).
+openpyxl>=3.1

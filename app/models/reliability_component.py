@@ -32,6 +32,15 @@ WIRE SHAPE (Option A)
     purely informational -- it is NOT part of the engine `request` and does not
     affect the computed rate.
 
+    quantity / manufacturer / mpn are likewise OPTIONAL envelope fields, added
+    for the BOM importer (app/services/bom_parser.py): quantity is a display and
+    aggregation MULTIPLIER (a BOM line with Qty>1 and no explicit designators
+    becomes one row carrying quantity=Qty, so lambda x quantity is what the
+    metrics/sheet aggregation is expected to use), and manufacturer/mpn are
+    passthrough traceability metadata copied from the BOM row. None of the three
+    are engine inputs -- they never reach `request`/`breakdown` and never affect
+    the computed rate, exactly like value_model.
+
 CLEARING AN OPTIONAL FIELD IS A THIRD INTENT
     A PATCH must be able to say three things about an optional field: set it,
     CLEAR it, and leave it alone. `None` can only carry two of those, so on
@@ -281,6 +290,12 @@ class Component(BaseModel):
     # safe reading of "we don't know" is "not yet reviewed", so the UI surfaces it
     # rather than treating silence as approval.
     mapping_confirmed: bool = Field(False, alias="mappingConfirmed")
+    # Display/aggregation-only BOM metadata (see the module docstring). Defaults
+    # to 1, not None: a row written before this field existed represents exactly
+    # one physical part, same as a manually-added or netlist-imported row.
+    quantity: int = Field(1, ge=1)
+    manufacturer: Optional[str] = None
+    mpn: Optional[str] = None
     order: int
     status: ComponentStatus = ComponentStatus.DRAFT
     request: dict[str, Any] = Field(default_factory=dict)

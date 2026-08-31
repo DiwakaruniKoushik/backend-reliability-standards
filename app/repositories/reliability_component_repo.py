@@ -15,6 +15,9 @@ STORAGE SHAPE
       name:       str,
       valueModel: str | None,     # optional value (R/C/L) or model (IC/diode)
       mappingConfirmed: bool,     # human confirmed the base-norm -> 61709 mapping
+      quantity:   int,            # BOM display/aggregation multiplier, >=1
+      manufacturer: str | None,   # BOM passthrough traceability metadata
+      mpn:        str | None,     # BOM passthrough traceability metadata
       order:      int,            # BOM display order
       request:    dict,           # FailureRateRequest.model_dump() (snake_case)
       breakdown:  dict,           # FailureRateBreakdown.model_dump() (snake_case)
@@ -24,6 +27,10 @@ STORAGE SHAPE
     request/breakdown are VALUES (nested docs), not keys, so the dot-in-key
     ObjectId-splitting trap does not apply. Component identity is a Mongo
     ObjectId; documentId is the string id of the parent.
+
+    quantity/manufacturer/mpn are populated by the BOM importer
+    (app/services/bom_parser.py) but are ordinary optional envelope fields like
+    valueModel -- never engine input, never touched by request/breakdown.
 
 THREE-WAY OPTIONAL FIELDS ON UPDATE
     A partial update has to express three intents, not two: SET a value, CLEAR a
@@ -38,8 +45,13 @@ THREE-WAY OPTIONAL FIELDS ON UPDATE
                    nothing and the old text came back on the next read. The
                    STORED shape is unchanged either way -- an empty string is
                    never persisted.
+      manufacturer / mpn : same three-way convention as valueModel ("" clears,
+                   None leaves alone), for the same reason.
       name       : cannot be cleared (it is required), so None = leave alone.
       order      : has no empty state, so None = leave alone.
+      quantity   : has no empty state either (a row is always >=1 physical
+                   part), so None = leave alone; any other value sets it,
+                   floored at 1.
       mappingConfirmed : already three-way safe, because False is not None.
 
 CASCADE
@@ -107,6 +119,12 @@ class ReliabilityComponentRepo:
             # confirmation means "not reviewed", never "approved". Silence must not
             # read as sign-off in a safety artifact.
             "mappingConfirmed": bool(doc.get("mappingConfirmed", False)),
+            # BOM display/aggregation metadata (see reliability_component.py's
+            # docstring). quantity defaults to 1 -- a row predating this field is
+            # exactly one physical part, same as any manual/netlist row.
+            "quantity": int(doc.get("quantity") or 1),
+            "manufacturer": doc.get("manufacturer"),
+            "mpn": doc.get("mpn"),
             "order": doc.get("order", 0),
             "status": stored_status,
             "request": doc.get("request", {}),
@@ -140,6 +158,9 @@ class ReliabilityComponentRepo:
         status: str = "computed",
         value_model: Optional[str] = None,
         mapping_confirmed: bool = False,
+        quantity: int = 1,
+        manufacturer: Optional[str] = None,
+        mpn: Optional[str] = None,
     ) -> dict[str, Any]:
         """Insert a component row. request/breakdown are stored verbatim.
         A draft passes breakdown=None, status='draft'; a computed row passes the
@@ -148,7 +169,13 @@ class ReliabilityComponentRepo:
 
         A blank value_model is normalised to None: there is nothing to clear on a
         create, so "" and absent mean the same thing, and an empty string must
-        never reach storage."""
+        never reach storage.
+
+        quantity/manufacturer/mpn are the same kind of optional envelope
+        metadata as value_model (display/aggregation only, never engine input).
+        quantity is normalised to at least 1 -- a component row always
+        represents at least one physical part; manufacturer/mpn blank ->
+        None, same reasoning as value_model."""
         now = datetime.now(timezone.utc)
         to_insert = {
             "documentId": document_id,
@@ -156,6 +183,9 @@ class ReliabilityComponentRepo:
             "name": name,
             "valueModel": (value_model or None),
             "mappingConfirmed": bool(mapping_confirmed),
+            "quantity": int(quantity) if quantity and int(quantity) > 0 else 1,
+            "manufacturer": (manufacturer or None),
+            "mpn": (mpn or None),
             "order": order,
             "status": status,
             "request": request,
@@ -200,6 +230,9 @@ class ReliabilityComponentRepo:
         status: Optional[str] = None,
         value_model: Optional[str] = None,
         mapping_confirmed: Optional[bool] = None,
+        quantity: Optional[int] = None,
+        manufacturer: Optional[str] = None,
+        mpn: Optional[str] = None,
     ) -> Optional[dict[str, Any]]:
         """Partial update. When the service recomputes (request changed), it
         passes BOTH request and the fresh breakdown (and status='computed') so
@@ -209,14 +242,19 @@ class ReliabilityComponentRepo:
         Bumps updatedAt. Returns the updated API dict, or None if id is
         malformed / missing.
 
-        value_model is THREE-WAY (see the module docstring):
+        value_model / manufacturer / mpn are THREE-WAY (see the module
+        docstring):
             "some text" -> set it
             ""          -> CLEAR it (written as None)
             None        -> leave whatever is stored alone
-        The empty-string case is what makes a Value/Model clearable at all. It
+        The empty-string case is what makes these fields clearable at all. It
         used to be normalised to None during request validation, so "the user
         emptied the field" and "the caller is not touching this field" arrived
-        here identical and the clear was silently dropped."""
+        here identical and the clear was silently dropped.
+
+        quantity has no empty state (a row is always at least one physical
+        part), so it follows order's simpler convention: None = leave alone,
+        any other value sets it (floored at 1)."""
         oid = self._oid(component_id)
         if oid is None:
             return None
@@ -232,6 +270,12 @@ class ReliabilityComponentRepo:
         # mapping after an override), so this cannot use a truthiness test.
         if mapping_confirmed is not None:
             set_fields["mappingConfirmed"] = bool(mapping_confirmed)
+        if quantity is not None:
+            set_fields["quantity"] = int(quantity) if int(quantity) > 0 else 1
+        if manufacturer is not None:
+            set_fields["manufacturer"] = manufacturer or None
+        if mpn is not None:
+            set_fields["mpn"] = mpn or None
         if order is not None:
             set_fields["order"] = order
         if request is not None:
