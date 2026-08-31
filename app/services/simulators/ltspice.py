@@ -89,7 +89,7 @@ _CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 #: circuit is far smaller than this; crossing it means the run is not
 #: converging. (Deliberately generous: the file is binary now, so this is a
 #: "clearly broken" threshold, not a "typical size" one.)
-MAX_RAW_BYTES = 400 * 1024 * 1024
+MAX_RAW_BYTES = 4000 * 1024 * 1024
 #: Growth-rate backstop (heuristic). 50 MB/s of BINARY `.raw` is far more
 #: computed points per second than a real transient emits; only a degenerate
 #: timestep spiral sustains it. Measured as an AVERAGE over RUNAWAY_WINDOW
