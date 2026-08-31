@@ -36,6 +36,9 @@ from typing import Any, Callable, Optional
 
 from app.models.fault_simulation import MeasurementSignal
 from app.services.simulators.ltspice import (
+    MAX_RAW_BYTES,
+    RUNAWAY_MB_PER_S,
+    RUNAWAY_WINDOW,
     LTspiceSimulator,
     MissingAnalysis,
     SimResult,
@@ -54,6 +57,15 @@ GOLDEN_TIMEOUT = 600.0
 #: every fault an unusably tight budget.
 FAULT_TIMEOUT_FLOOR = 30.0
 FAULT_TIMEOUT_FACTOR = 6.0
+
+#: A fault's `.raw` is bounded relative to the fault-free run of the SAME
+#: circuit, the same way its runtime is: a fault whose output balloons past a
+#: few times the healthy circuit's is diverging, whatever "large" means for this
+#: netlist -- and a big-but-healthy circuit, having no fault, never trips it.
+#: The floor keeps a tiny healthy `.raw` from handing every fault an unusably
+#: small budget; MAX_RAW_BYTES still caps it from above.
+RUNAWAY_GOLDEN_MULTIPLE = 4
+RUNAWAY_FLOOR_BYTES = 64 * 1024 * 1024
 
 #: How long the dispatcher waits for a paired machine to finish a whole
 #: campaign, before giving up and saying so. Generous per deck because a laptop
@@ -93,17 +105,22 @@ class LocalExecutor:
                 ) -> dict[int, SimResult]:
         results: dict[int, SimResult] = {}
         total = len(decks)
-        # The golden deck sets the budget for the rest, so it must go first.
+        # The golden deck sets the budgets for the rest, so it must go first.
         ordered = sorted(decks, key=lambda d: d.fault_id)
         fault_timeout = FAULT_TIMEOUT_FLOOR
+        # Until the golden run proves the healthy output size, faults get the
+        # absolute cap; the golden run itself always gets the absolute cap.
+        fault_raw_budget = MAX_RAW_BYTES
 
         for n, deck in enumerate(ordered, start=1):
-            timeout = GOLDEN_TIMEOUT if deck.fault_id == 0 else fault_timeout
+            is_golden = deck.fault_id == 0
+            timeout = GOLDEN_TIMEOUT if is_golden else fault_timeout
+            raw_budget = MAX_RAW_BYTES if is_golden else fault_raw_budget
             try:
                 res = self.simulator.run(
                     deck.netlist, tsettle=tsettle, signals=signals,
                     workdir=workdir / f"deck_{deck.fault_id:04d}",
-                    timeout=timeout)
+                    timeout=timeout, raw_budget=raw_budget, is_golden=is_golden)
             except MissingAnalysis as exc:
                 # A deck problem, not an environment one, so it becomes a FAILED
                 # result rather than aborting the executor. On the golden deck
@@ -112,9 +129,15 @@ class LocalExecutor:
                 # here" is not something a single deck can be judged on.
                 res = SimResult("failed", error=str(exc))
             results[deck.fault_id] = res
-            if deck.fault_id == 0 and res.status == "ok":
+            if is_golden and res.status == "ok":
+                # Calibrate the fault budgets off the healthy run: its runtime
+                # bounds their time, its output size bounds their `.raw`.
                 fault_timeout = max(FAULT_TIMEOUT_FLOOR,
                                     res.seconds * FAULT_TIMEOUT_FACTOR)
+                fault_raw_budget = min(
+                    MAX_RAW_BYTES,
+                    max(RUNAWAY_FLOOR_BYTES,
+                        RUNAWAY_GOLDEN_MULTIPLE * res.raw_bytes))
             if progress:
                 progress(n, total)
         return results
@@ -167,6 +190,14 @@ class AgentExecutor:
             "goldenTimeout": GOLDEN_TIMEOUT,
             "faultTimeoutFloor": FAULT_TIMEOUT_FLOOR,
             "faultTimeoutFactor": FAULT_TIMEOUT_FACTOR,
+            # Size/rate runaway budgets, carried alongside the time budgets so a
+            # runner enforces the SAME guards the local executor does. Additive
+            # keys -- an older runner simply ignores the ones it does not read.
+            "maxRawBytes": MAX_RAW_BYTES,
+            "runawayGoldenMultiple": RUNAWAY_GOLDEN_MULTIPLE,
+            "runawayFloorBytes": RUNAWAY_FLOOR_BYTES,
+            "runawayMbPerS": RUNAWAY_MB_PER_S,
+            "runawayWindow": RUNAWAY_WINDOW,
         }
         job_id = self._await(self.repo.enqueue(
             runner_id=self.runner_id, run_id=self.run_id,
@@ -229,6 +260,7 @@ class AgentExecutor:
                 warnings=list(row.get("warnings") or []),
                 error=row.get("error", ""),
                 seconds=float(row.get("seconds") or 0.0),
+                raw_bytes=int(row.get("rawBytes") or 0),
                 waves=waves,
             )
         for deck in decks:

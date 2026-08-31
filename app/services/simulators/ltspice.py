@@ -52,9 +52,20 @@ THE DECK OWNS ITS OWN .TRAN
 
 RUNAWAY GUARDS
     A fault that breaks a circuit sends LTspice's adaptive timestep into a
-    spiral: it churns indefinitely and balloons the .raw to hundreds of MB. Two
-    guards are needed, not one -- a size cap catches it in seconds, and a
-    golden-relative time limit catches the case where output stays small.
+    spiral: it churns indefinitely and balloons the .raw. Output is BINARY
+    (LTspice's default `.raw`, ~5-10x smaller than `-ascii`) and read back with
+    spicelib, so the cap can be generous without meaning "a few MB". Three
+    size/rate guards bound the file, layered so a large-but-HEALTHY circuit is
+    never mistaken for a runaway:
+      * an absolute 400 MB cap on every run (MAX_RAW_BYTES);
+      * a golden-relative budget the CALLER sets from the fault-free run's own
+        size, so a fault whose `.raw` balloons past a few times the healthy
+        circuit's is caught in seconds -- and a big healthy `.raw`, having no
+        fault to blow it up, never trips it (see executors.py);
+      * a growth-RATE backstop (RUNAWAY_MB_PER_S sustained over RUNAWAY_WINDOW)
+        for the rare spiral that would reach the cap only after a long time.
+    These three are heuristics; the real "never finishes" detector is the
+    golden-relative TIME limit in executors.py, left untouched.
 """
 
 from __future__ import annotations
@@ -69,11 +80,23 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 import numpy as np
+from spicelib import RawRead
 
 _CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
-#: A legitimate run of these circuits is a few MB. Past this it is a runaway.
-MAX_RAW_BYTES = 40 * 1024 * 1024
+#: Absolute cap on any `.raw`, healthy or faulted -- the backstop under the
+#: golden-relative budget the caller passes. A BINARY transient of a real
+#: circuit is far smaller than this; crossing it means the run is not
+#: converging. (Deliberately generous: the file is binary now, so this is a
+#: "clearly broken" threshold, not a "typical size" one.)
+MAX_RAW_BYTES = 400 * 1024 * 1024
+#: Growth-rate backstop (heuristic). 50 MB/s of BINARY `.raw` is far more
+#: computed points per second than a real transient emits; only a degenerate
+#: timestep spiral sustains it. Measured as an AVERAGE over RUNAWAY_WINDOW
+#: seconds, so a single fast poll cannot trip it and a large-but-healthy run
+#: that writes steadily-but-slower (or simply finishes) is never false-killed.
+RUNAWAY_MB_PER_S = 50
+RUNAWAY_WINDOW = 3.0
 POLL_SECONDS = 0.25
 
 #: Elements LTspice reports a single branch current for, as I(<designator>).
@@ -161,6 +184,11 @@ class SimResult:
     warnings: list[str] = field(default_factory=list)
     error: str = ""
     seconds: float = 0.0
+    #: Final size of the `.raw` this run produced, in bytes. Zero when nothing
+    #: was written. The fault-free run's value calibrates the size budget for
+    #: the faults (executors.py), the same way `seconds` calibrates their time
+    #: budget.
+    raw_bytes: int = 0
     #: signal key -> (t, y), downsampled. Kept so a fault can be plotted against
     #: the golden run; the full .raw is megabytes and is discarded.
     waves: dict[str, tuple[list[float], list[float]]] = field(default_factory=dict)
@@ -258,56 +286,49 @@ def prepare_deck(netlist: str, signals) -> str:
 
 
 def parse_raw(path: Path, wanted: Optional[list[str]] = None) -> dict[str, np.ndarray]:
-    """Parse an LTspice ASCII .raw into {vector_name: array}."""
-    lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
-    nvars = npoints = None
-    names: list[str] = []
-    complex_data = False
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        low = line.lower()
-        if low.startswith("no. variables"):
-            nvars = int(line.split()[-1])
-        elif low.startswith("no. points"):
-            npoints = int(line.split()[-1])
-        elif low.startswith("flags:"):
-            complex_data = "complex" in low
-        elif line.startswith("Variables:"):
-            for j in range(1, (nvars or 0) + 1):
-                parts = [p for p in lines[i + j].split("\t") if p != ""]
-                names.append(parts[1] if len(parts) >= 2 else parts[-1])
-            i += nvars
-        elif line.startswith("Values:"):
-            i += 1
-            break
-        i += 1
+    """Read an LTspice BINARY `.raw` into {vector_name: float64 array}.
 
-    if complex_data:
+    LTspice's default `.raw` (i.e. no `-ascii`) is binary and ~5-10x smaller.
+    spicelib's `RawRead` is the reference reader for that format, used here
+    rather than a hand-rolled binary parser so the byte layout -- fast vs normal
+    access, the per-trace block sizes, and the sign encoding of the time axis --
+    is handled by the library that tracks LTspice's format.
+
+    The contract is byte-for-byte what the old ASCII parser returned, because
+    everything downstream consumes this dict and not the file:
+      * keys are the vector names exactly as LTspice writes them ("V(n001)",
+        "I(R1)", "time");
+      * values are `np.float64` arrays;
+      * `wanted` filters case-insensitively and ALWAYS keeps "time";
+      * an AC / complex `.raw` is refused -- this path is transient only.
+
+    Call sequence: RawRead(...).get_raw_properties()["Flags"] to reject complex,
+    get_trace_names() to enumerate, get_time_axis() for the axis (it applies the
+    LTspice time-sign correction) and get_wave(name) for every other trace.
+    """
+    raw = RawRead(str(path), verbose=False)
+
+    # Reject AC: a complex `.raw` carries "complex" in its Flags. get_time_axis
+    # and the trapezoidal measures assume a real transient, so this must fail
+    # loudly rather than silently coerce complex magnitudes to floats.
+    flags = str(raw.get_raw_properties().get("Flags", "")).lower()
+    if "complex" in flags:
         raise ValueError("complex (AC) .raw is not supported; transient only")
-    if nvars is None or npoints is None or len(names) != nvars:
-        raise ValueError("malformed LTspice .raw header")
 
-    data = np.empty((npoints, nvars), dtype=np.float64)
-    p, seen = -1, 0
-    for line in lines[i:]:
-        if not line.strip():
-            continue
-        val = float(line.split("\t")[-1])
-        if not line.startswith("\t"):
-            p += 1
-            if p >= npoints:
-                break
-            data[p, 0] = val
-            seen = 1
-        else:
-            data[p, seen] = val
-            seen += 1
-
-    out = {name: data[:, k].copy() for k, name in enumerate(names)}
+    keep: Optional[set[str]] = None
     if wanted is not None:
         keep = {v.lower() for v in wanted} | {"time"}
-        out = {k: v for k, v in out.items() if k.lower() in keep}
+
+    out: dict[str, np.ndarray] = {}
+    for name in raw.get_trace_names():
+        low = name.lower()
+        if keep is not None and low not in keep:
+            continue
+        # The time axis goes through get_time_axis so its LTspice sign encoding
+        # is corrected to a plain monotonic vector, matching what the ASCII
+        # export used to hand back; every other trace is read straight.
+        arr = raw.get_time_axis() if low == "time" else raw.get_wave(name)
+        out[name] = np.asarray(arr, dtype=np.float64)
     return out
 
 
@@ -345,6 +366,70 @@ def measure_signal(x: np.ndarray, y: np.ndarray, params: list[str],
     return out
 
 
+def _too_large_message(limit_bytes: int, is_golden: bool) -> str:
+    """Why a `.raw` that crossed its size budget was killed.
+
+    The wording turns on whether this is the fault-free (golden) deck: a golden
+    run has no injected fault, so blaming one would be a lie -- it was simply too
+    large or non-converging on its own.
+    """
+    n = limit_bytes // (1024 * 1024)
+    if is_golden:
+        return (f"the fault-free circuit's output exceeded {n} MB before it "
+                "finished (too large or non-converging)")
+    return (f"output exceeded {n} MB: the fault drove the circuit into a "
+            "non-converging runaway")
+
+
+def _runaway_rate_message(is_golden: bool) -> str:
+    """Why a `.raw` growing faster than the rate backstop was killed."""
+    if is_golden:
+        return (f"the fault-free circuit's output grew past {RUNAWAY_MB_PER_S} "
+                "MB/s before it finished (too large or non-converging)")
+    return ("the fault drove the circuit into a non-converging runaway "
+            f"(output sustained above {RUNAWAY_MB_PER_S} MB/s)")
+
+
+def _runaway_reason(samples: list[tuple[float, int]], raw_budget: int,
+                    *, is_golden: bool) -> Optional[str]:
+    """Whether a growing `.raw` should be killed, and why -- or None to wait on.
+
+    `samples` is (monotonic_time, size_bytes) in time order. Two independent
+    triggers, both heuristics documented at the module constants:
+
+      * SIZE -- the latest size crossed `raw_budget` (the absolute MAX_RAW_BYTES
+        for a golden run, or the golden-relative budget the caller passed for a
+        fault). Catches the common blow-up in seconds.
+      * RATE -- the file sustained more than RUNAWAY_MB_PER_S AVERAGED over a
+        full RUNAWAY_WINDOW-second span. Averaging over the window (not two
+        adjacent polls) is what keeps a brief burst from tripping it, so a large
+        healthy run that writes steadily but slower than the threshold passes.
+
+    Pure and side-effect free, so the decision is unit-testable without LTspice.
+    """
+    if not samples:
+        return None
+    now, size = samples[-1]
+    if size > raw_budget:
+        return _too_large_message(raw_budget, is_golden)
+
+    # Anchor = the newest sample that is at least a full window old. Absent
+    # until RUNAWAY_WINDOW of history has accumulated, so the rate check simply
+    # does not fire early. Samples are time-ordered, so the last one satisfying
+    # (now - t >= window) is the tightest anchor for the average.
+    anchor: Optional[tuple[float, int]] = None
+    for t, s in samples:
+        if now - t >= RUNAWAY_WINDOW:
+            anchor = (t, s)
+        else:
+            break
+    if anchor is not None:
+        dt = now - anchor[0]
+        if dt > 0 and (size - anchor[1]) / dt > RUNAWAY_MB_PER_S * 1024 * 1024:
+            return _runaway_rate_message(is_golden)
+    return None
+
+
 class LTspiceSimulator:
     """Runs decks through a local LTspice."""
 
@@ -358,7 +443,11 @@ class LTspiceSimulator:
         return bool(self.exe)
 
     def run(self, netlist: str, *, tsettle: float, signals, workdir: Path,
-            timeout: float = 600.0, capture_waves: bool = True) -> SimResult:
+            timeout: float = 600.0, capture_waves: bool = True,
+            raw_budget: int = MAX_RAW_BYTES, is_golden: bool = False) -> SimResult:
+        """Run one deck. `raw_budget` caps the `.raw` (the caller narrows it from
+        the golden run's size); `is_golden` only shapes the runaway message,
+        since a fault-free deck has no fault to blame."""
         if not self.exe:
             raise SimulatorUnavailable(
                 "LTspice was not found. Set LTSPICE_PATH, or run this campaign "
@@ -371,33 +460,45 @@ class LTspiceSimulator:
         raw, log = deck.with_suffix(".raw"), deck.with_suffix(".log")
 
         started = time.monotonic()
+        # No `-ascii`: LTspice's default `.raw` is BINARY and is read back with
+        # spicelib (see parse_raw and the module docstring).
         proc = subprocess.Popen(
-            [self.exe, "-b", "-ascii", str(deck)], cwd=str(workdir),
+            [self.exe, "-b", str(deck)], cwd=str(workdir),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             creationflags=_CREATE_NO_WINDOW)
 
         deadline = started + timeout
+        samples: list[tuple[float, int]] = []
         while proc.poll() is None:
-            if raw.exists() and raw.stat().st_size > MAX_RAW_BYTES:
+            now = time.monotonic()
+            size = raw.stat().st_size if raw.exists() else 0
+            samples.append((now, size))
+            # Bound the history to a little over the rate window: the size guard
+            # needs only the latest sample, the rate guard only the window.
+            horizon = now - RUNAWAY_WINDOW * 2
+            while len(samples) > 2 and samples[0][0] < horizon:
+                samples.pop(0)
+
+            reason = _runaway_reason(samples, raw_budget, is_golden=is_golden)
+            if reason is not None:
                 _kill(proc)
-                return SimResult("failed", error=(
-                    f"output exceeded {MAX_RAW_BYTES // (1024 * 1024)} MB: the "
-                    "fault drove the circuit into a non-converging runaway"),
-                    seconds=time.monotonic() - started)
-            if time.monotonic() > deadline:
+                return SimResult("failed", error=reason,
+                                 seconds=now - started, raw_bytes=size)
+            if now > deadline:
                 _kill(proc)
                 return SimResult("failed", error=(
                     f"exceeded the {timeout:.0f}s limit for this run"),
-                    seconds=time.monotonic() - started)
+                    seconds=now - started, raw_bytes=size)
             time.sleep(POLL_SECONDS)
 
         elapsed = time.monotonic() - started
+        raw_size = raw.stat().st_size if raw.exists() else 0
         log_text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
         warns = log_warnings(log_text)
 
         if not raw.exists():
             tail = "; ".join(warns[:2]) or log_text.strip()[-300:]
-            return SimResult("failed", warnings=warns, seconds=elapsed,
+            return SimResult("failed", warnings=warns, seconds=elapsed, raw_bytes=0,
                              error=f"LTspice produced no output. {tail}".strip())
 
         try:
@@ -405,6 +506,7 @@ class LTspiceSimulator:
             data = {k.lower(): v for k, v in parse_raw(raw, vectors).items()}
         except Exception as exc:                              # noqa: BLE001
             return SimResult("failed", warnings=warns, seconds=elapsed,
+                             raw_bytes=raw_size,
                              error=f"{type(exc).__name__}: {exc}")
 
         for key, (a, b) in derived.items():
@@ -414,6 +516,7 @@ class LTspiceSimulator:
         x = data.get("time")
         if x is None or len(x) == 0:
             return SimResult("failed", warnings=warns, seconds=elapsed,
+                             raw_bytes=raw_size,
                              error="no time vector in the .raw")
 
         measures: dict[str, float] = {}
@@ -428,7 +531,7 @@ class LTspiceSimulator:
             if capture_waves:
                 waves[s.key()] = decimate(x, arr)
         return SimResult("ok", measures=measures, warnings=warns, seconds=elapsed,
-                         waves=waves)
+                         raw_bytes=raw_size, waves=waves)
 
 
 def _kill(proc) -> None:
