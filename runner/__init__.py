@@ -28,4 +28,8 @@ WHY IT SHARES THE SERVER'S CODE
 # 1.0.2: re-pairing while the runner was already polling did not take effect
 # (Supervisor.start() saw the live thread and returned), so the loop kept using
 # the deleted token and the machine stayed offline. restart() now swaps it.
-RUNNER_VERSION = "1.0.2"
+# 1.0.3: LTspice `.raw` is now written BINARY (was `-b -ascii`) and the size cap
+# is 4000 MB (was 40 MB). A 1.0.2 runner wrote ASCII and killed any large-but-
+# healthy circuit as a "runaway" at 40 MB, failing the golden run; every paired
+# machine must move off 1.0.2 for large circuits to simulate.
+RUNNER_VERSION = "1.0.3"
