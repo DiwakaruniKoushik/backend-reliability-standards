@@ -61,9 +61,14 @@ CODE_TTL_SECONDS = 1800
 #: mid-request is never briefly reported offline.
 ONLINE_WINDOW_SECONDS = 90
 
-#: A claimed job whose runner stops reporting goes back on the queue. Generous,
-#: because a long campaign legitimately goes quiet between progress reports.
-STALE_AFTER_SECONDS = 600
+#: A claimed job whose runner stops reporting goes back on the queue. It must be
+#: longer than the LONGEST a single deck can take, because the runner reports
+#: progress only between decks and goes quiet for the whole of a deck: with a
+#: golden bounded at 600 s and a fault at 6x it (~3600 s), a mid-deck gap of
+#: nearly an hour is legitimate. Anything shorter reaps a live campaign and --
+#: with a second runner idle and polling -- lets it re-claim and re-run the job.
+#: Kept in step with the dispatcher's stall timeout (executors.AGENT_STALL_TIMEOUT).
+STALE_AFTER_SECONDS = 3900
 
 
 def _now() -> datetime:

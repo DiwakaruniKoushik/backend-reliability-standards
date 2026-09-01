@@ -67,12 +67,17 @@ FAULT_TIMEOUT_FACTOR = 6.0
 RUNAWAY_GOLDEN_MULTIPLE = 4
 RUNAWAY_FLOOR_BYTES = 64 * 1024 * 1024
 
-#: How long the dispatcher waits for a paired machine to finish a whole
-#: campaign, before giving up and saying so. Generous per deck because a laptop
-#: may be doing other things; bounded because the alternative is a run that
-#: stays "running" forever after someone closes their lid.
-AGENT_BASE_TIMEOUT = 300.0
-AGENT_PER_DECK_TIMEOUT = 60.0
+#: How long the dispatcher waits for the paired machine to make PROGRESS before
+#: concluding it has stopped -- gone to sleep, lost its connection, crashed. It
+#: is deliberately NOT a cap on the whole campaign: a large circuit legitimately
+#: runs for a long time, and the runner already bounds every deck (GOLDEN_TIMEOUT
+#: for the golden, FAULT_TIMEOUT_FACTOR x it for a fault) and always returns, so
+#: the campaign is guaranteed to terminate without a wall-clock ceiling on it.
+#: The runner reports progress only BETWEEN decks, so this must exceed the
+#: LONGEST a single deck could take -- anything shorter aborts a campaign the
+#: runner is still legitimately working on, which is exactly the bug this
+#: replaces (a fixed 300 + 60*decks killed any run past ~8 minutes).
+AGENT_STALL_TIMEOUT = GOLDEN_TIMEOUT * FAULT_TIMEOUT_FACTOR + 300.0
 AGENT_POLL_SECONDS = 1.0
 
 
@@ -205,8 +210,11 @@ class AgentExecutor:
         logger.info("dispatched job %s (%d decks) to runner %s",
                     job_id, len(decks), self.runner_id)
 
-        deadline = time.monotonic() + AGENT_BASE_TIMEOUT + \
-            AGENT_PER_DECK_TIMEOUT * len(decks)
+        # No wall-clock cap on the campaign: wait as long as the runner keeps
+        # finishing decks, and give up only when it goes quiet for longer than a
+        # single deck could legitimately take -- the signature of a machine that
+        # has stopped, not one that is merely slow.
+        last_progress = time.monotonic()
         last_done = -1
         while True:
             status = self._await(self.repo.job_status(job_id))
@@ -227,17 +235,22 @@ class AgentExecutor:
                     f"the paired machine could not run this campaign: "
                     f"{status.get('error') or 'no reason given'}")
 
-            if progress and status["done"] != last_done:
+            if status["done"] != last_done:
+                # A deck finished: the runner is alive and moving. Reset the
+                # stall clock and let the caller repaint progress.
                 last_done = status["done"]
-                progress(max(1, status["done"]), status["total"] or len(decks))
+                last_progress = time.monotonic()
+                if progress:
+                    progress(max(1, status["done"]), status["total"] or len(decks))
 
-            if time.monotonic() >= deadline:
+            if time.monotonic() - last_progress > AGENT_STALL_TIMEOUT:
                 self._await(self.repo.fail_job(
-                    job_id, self.runner_id, "timed out waiting for the runner"))
+                    job_id, self.runner_id, "the runner stopped making progress"))
                 raise SimulatorUnavailable(
-                    "the paired machine did not finish this campaign in time. "
-                    "It may have gone to sleep or lost its connection; check "
-                    "that the SLIKWORKS runner is still running and try again."
+                    "the paired machine stopped partway through this campaign -- "
+                    "no deck finished for a long time. It may have gone to sleep "
+                    "or lost its connection; check that the SLIKWORKS runner is "
+                    "still running and try again."
                 )
             time.sleep(AGENT_POLL_SECONDS)
 
