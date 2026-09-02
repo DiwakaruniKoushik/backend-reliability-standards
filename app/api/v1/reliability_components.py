@@ -62,6 +62,7 @@ import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.deps import get_reliability_component_service, verify_supabase_token
 from app.engine.exceptions import (
@@ -540,6 +541,64 @@ async def import_bom(
         "duplicateOf": duplicate_of,
         "statistics": statistics,
     }
+
+
+# -- reuse / import from another analysis (Feature 5A) ------------------------
+
+class ImportInclude(BaseModel):
+    """Which parts of the source analysis to layer onto the target. All default
+    on -- the common case is "import everything reusable"."""
+    model_config = ConfigDict(populate_by_name=True)
+
+    components: bool = True
+    system_effects: bool = Field(True, alias="systemEffects")
+    safety_measures: bool = Field(True, alias="safetyMeasures")
+
+
+class ImportFromBody(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    include: ImportInclude = Field(default_factory=ImportInclude)
+
+
+@router.post("/reliability-standards/{target_id}/import-from/{source_id}")
+async def import_from_analysis(
+    target_id: str,
+    source_id: str,
+    user: Annotated[dict, Depends(verify_supabase_token)],
+    svc: Annotated[ReliabilityComponentService, Depends(get_reliability_component_service)],
+    body: ImportFromBody = ImportFromBody(),
+) -> dict:
+    """Reuse an already-analyzed SB-FMEDA: layer its computed components (+ its
+    system effects and safety measures) onto THIS document without recomputing
+    FIT. See docs/planning/feature-05-reuse-and-standards-path.md.
+
+    Same-project only (403 across projects); a document cannot import itself
+    (400). When the two documents share all four norm axes the components copy
+    over verbatim as `computed`; otherwise they come in as `drafts` to recompute
+    under the target's norms -- `normCompatible` in the response says which. The
+    target's sheet/simulation/metrics are never touched. A source RefDes already
+    present in the target is skipped (reported in `skippedRefDes`)."""
+    logger.info(
+        f"🔵 [RELIABILITY-STD] POST /reliability-standards/{target_id}"
+        f"/import-from/{source_id} - User: {user['email']}"
+    )
+    try:
+        result = await svc.import_from_analysis(
+            target_id=target_id,
+            source_id=source_id,
+            include_components=body.include.components,
+            include_system_effects=body.include.system_effects,
+            include_safety_measures=body.include.safety_measures,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    return result
 
 
 # -- list ---------------------------------------------------------------------

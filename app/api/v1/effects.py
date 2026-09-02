@@ -22,6 +22,7 @@ from app.deps import get_db, verify_supabase_token
 from app.models.effects import EffectsData
 from app.repositories.effects_repo import EffectsRepo
 from app.services.llm_client import LLMNotConfiguredError, complete_json_with_image
+from app.services.reqif_import import ReqifParseError, parse_reqif_content
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -233,3 +234,46 @@ async def extract_from_image(
          "source": "image"}
         for m in parsed if isinstance(m, dict) and m.get("name")
     ]}
+
+
+# Same practical upload ceiling as the image extractor, enforced on the raw
+# bytes before parsing -- a plain .reqif is XML text and comfortably under this;
+# anything larger is almost certainly not the dummy-level file this reads.
+_MAX_REQIF_BYTES = 5 * 1024 * 1024
+
+
+@router.post("/reliability-standards/{document_id}/effects/import-reqif")
+async def import_reqif(
+    document_id: str,
+    user: Annotated[dict, Depends(verify_supabase_token)],
+    file: UploadFile = File(...),
+) -> dict[str, Any]:
+    """Parse a ReqIF file into System Effect and Safety Measure CANDIDATES
+    (Feature 4, Part A). Both lists come back from ONE file, classified by each
+    SPEC-OBJECT's type long-name, with source="reqif".
+
+    Import only -- nothing is saved. The user reviews the candidates in the same
+    modal the image/FMEA imports use and saves the chosen ones with PUT /effects,
+    for exactly the reason extract_from_image gives: a parsed row written
+    straight into the document would be indistinguishable from a typed one.
+
+    422 when the upload is not readable as ReqIF; 413 when it is over the size
+    limit. A well-formed file with no recognisable objects returns empty lists,
+    not an error -- that is a normal (if unhelpful) file, not a fault."""
+    raw = await file.read()
+    if len(raw) > _MAX_REQIF_BYTES:
+        raise HTTPException(
+            413, "the file is larger than the "
+                 f"{_MAX_REQIF_BYTES // (1024 * 1024)} MB limit")
+
+    # ReqIF is UTF-8 XML; tolerate a UTF-8 BOM and fall back to latin-1 for a
+    # mis-encoded file rather than 500 on decode.
+    try:
+        content = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        content = raw.decode("latin-1")
+
+    try:
+        return parse_reqif_content(content)
+    except ReqifParseError as exc:
+        raise HTTPException(422, exc.message)

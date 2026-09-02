@@ -1,0 +1,194 @@
+# tests/test_import_from_analysis.py
+"""Feature 5A -- reuse an existing analysis
+(ReliabilityComponentService.import_from_analysis).
+
+Exercises the orchestration directly against a database: the norm gate (verbatim
+'computed' copy when all four axes match, 'drafts' when they differ), the
+skip-existing-RefDes rule, the effects/measures union with dedup, and the
+same-project / self-import guards.
+
+Runs against a local mongod if one is reachable (TEST_MONGO_URL or
+localhost:27017), otherwise a testcontainers mongo:7.0, otherwise skips --
+the same pattern as test_effects_repo.py.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+
+import pytest
+from motor.motor_asyncio import AsyncIOMotorClient
+
+from app.engine.ports import ModuleTaxonomyAdapter
+from app.repositories.effects_repo import EffectsRepo
+from app.repositories.reliability_document_repo import ReliabilityDocumentRepo
+from app.models.failure_rate import FailureRateRequest
+from app.services.failure_rate_service import FailureRateService
+from app.services.reliability_component_service import ReliabilityComponentService
+
+TEST_DB = "slikworks_import_from_test"
+
+
+def _flash_request() -> FailureRateRequest:
+    return FailureRateRequest.model_validate({
+        "base_norm": "Custom",
+        "operating_norm": "IEC61709",
+        "modes_norm": "Custom",
+        "component": {"component_class": "memory",
+                      "technology": "mos_cmos_bicmos", "subtype": "flash"},
+        "lambda_ref": 10.0,
+        "theta_op": {"method": "direct", "theta_op": 85},
+        "theta_ref": {"method": "table"},
+    })
+
+
+def _local_mongo():
+    import pymongo
+    url = os.getenv("TEST_MONGO_URL", "mongodb://localhost:27017")
+    try:
+        pymongo.MongoClient(url, serverSelectionTimeoutMS=1500).admin.command("ping")
+        return url
+    except Exception:                                           # noqa: BLE001
+        return None
+
+
+@pytest.fixture(scope="module")
+def mongo_url():
+    url = _local_mongo()
+    if url:
+        yield url
+        return
+    try:
+        from testcontainers.mongodb import MongoDbContainer
+    except ImportError:
+        pytest.skip("no local mongod and testcontainers is not installed")
+    try:
+        with MongoDbContainer("mongo:7.0") as container:
+            yield container.get_connection_url()
+    except Exception as exc:                                    # noqa: BLE001
+        pytest.skip(f"no local mongod, and no container: {exc}")
+
+
+@pytest.fixture
+def run(mongo_url):
+    """Run an async body with a clean service + docs helper against TEST_DB."""
+    def go(body):
+        async def main():
+            db = AsyncIOMotorClient(mongo_url)[TEST_DB]
+            for col in ("reliability_documents", "reliability_components"):
+                await db[col].delete_many({})
+            svc = ReliabilityComponentService(
+                db, FailureRateService(taxonomy=ModuleTaxonomyAdapter()))
+            docs = ReliabilityDocumentRepo(db)
+            return await body(db, svc, docs)
+        return asyncio.run(main())
+    return go
+
+
+async def _make_doc(docs, project_id="proj-1", **norms):
+    created = await docs.create(project_id, "Doc", **norms)
+    return created["id"]
+
+
+def test_verbatim_copy_when_norms_match(run):
+    async def body(db, svc, docs):
+        source = await _make_doc(docs)
+        target = await _make_doc(docs)
+        await svc.create_component(document_id=source, name="U1",
+                                   request=_flash_request())
+        await EffectsRepo(db).replace(source, {
+            "systemEffects": [{"id": "se1", "title": "Loss of assist",
+                               "description": "d", "source": "manual"}],
+            "safetyMeasures": [{"id": "sm1", "name": "Watchdog",
+                                "description": "", "source": "manual"}],
+        })
+
+        result = await svc.import_from_analysis(target_id=target, source_id=source)
+        assert result["normCompatible"] is True
+        assert result["importedAs"] == "computed"
+        assert len(result["createdComponents"]) == 1
+        comp = result["createdComponents"][0]
+        assert comp["status"] == "computed"
+        assert comp["breakdown"] is not None      # copied verbatim, not recomputed
+        assert result["mergedSystemEffects"] == 1
+        assert result["mergedSafetyMeasures"] == 1
+
+        merged = await EffectsRepo(db).get(target)
+        assert [e["title"] for e in merged["systemEffects"]] == ["Loss of assist"]
+        assert merged["systemEffects"][0]["source"] == "imported"
+        assert merged["safetyMeasures"][0]["source"] == "imported"
+    run(body)
+
+
+def test_norm_mismatch_imports_as_drafts(run):
+    async def body(db, svc, docs):
+        source = await _make_doc(docs, base_norm="Custom")
+        target = await _make_doc(docs, base_norm="IEC62380")   # differs -> mismatch
+        await svc.create_component(document_id=source, name="U1",
+                                   request=_flash_request())
+
+        result = await svc.import_from_analysis(target_id=target, source_id=source)
+        assert result["normCompatible"] is False
+        assert result["importedAs"] == "drafts"
+        comp = result["createdComponents"][0]
+        assert comp["status"] == "draft"
+        assert comp["breakdown"] is None          # not trusted under new norms
+    run(body)
+
+
+def test_skips_existing_refdes(run):
+    async def body(db, svc, docs):
+        source = await _make_doc(docs)
+        target = await _make_doc(docs)
+        # Same RefDes already present in the target.
+        await svc.create_component(document_id=target, name="U1",
+                                   request=_flash_request())
+        await svc.create_component(document_id=source, name="U1",
+                                   request=_flash_request())
+
+        result = await svc.import_from_analysis(target_id=target, source_id=source)
+        assert result["skippedRefDes"] == ["U1"]
+        assert result["createdComponents"] == []
+    run(body)
+
+
+def test_only_computed_source_rows_import(run):
+    async def body(db, svc, docs):
+        source = await _make_doc(docs)
+        target = await _make_doc(docs)
+        # A draft in the source has nothing computed to reuse -> not imported.
+        await svc.create_draft_component(document_id=source, name="D1",
+                                         draft_request={})
+        await svc.create_component(document_id=source, name="U1",
+                                   request=_flash_request())
+
+        result = await svc.import_from_analysis(target_id=target, source_id=source)
+        names = [c["name"] for c in result["createdComponents"]]
+        assert names == ["U1"]
+    run(body)
+
+
+def test_cross_project_raises_permission_error(run):
+    async def body(db, svc, docs):
+        source = await _make_doc(docs, project_id="proj-A")
+        target = await _make_doc(docs, project_id="proj-B")
+        with pytest.raises(PermissionError):
+            await svc.import_from_analysis(target_id=target, source_id=source)
+    run(body)
+
+
+def test_self_import_raises_value_error(run):
+    async def body(db, svc, docs):
+        doc = await _make_doc(docs)
+        with pytest.raises(ValueError):
+            await svc.import_from_analysis(target_id=doc, source_id=doc)
+    run(body)
+
+
+def test_missing_document_returns_none(run):
+    async def body(db, svc, docs):
+        target = await _make_doc(docs)
+        missing = "6a1f0d50deffe78f6ae2ad9b"   # valid 24-hex, never inserted
+        assert await svc.import_from_analysis(
+            target_id=target, source_id=missing) is None
+    run(body)

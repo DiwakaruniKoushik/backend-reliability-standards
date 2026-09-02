@@ -44,11 +44,13 @@ WHAT A PUT MAY AND MAY NOT CHANGE
 from __future__ import annotations
 
 import logging
+from io import BytesIO
 from typing import Annotated, Any, Optional
 
 from bson import ObjectId
 from bson.errors import InvalidId
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -60,6 +62,8 @@ from app.repositories.fault_run_repo import FaultRunRepo
 from app.repositories.fmeda_sheet_repo import FmedaSheetRepo
 from app.repositories.reliability_component_repo import ReliabilityComponentRepo
 from app.services.fmeda_ai_service import FmedaAiService
+from app.services.fmeda_export import build_fmeda_workbook
+from app.services.reqif_export import build_reqif
 from app.services.fmeda_math import dpf_detected, row_failure_rates
 from app.services.fmeda_metrics import compute_metrics
 from app.services.fmeda_sheet_service import FmedaSheetService
@@ -358,6 +362,100 @@ async def get_metrics(
     # NEVER recompute rates here: compute_metrics consumes what is stored.
     return compute_metrics(sheet.get("rows") or [],
                            effects["systemEffects"], lifetimeHours)
+
+
+@router.get("/reliability-standards/{document_id}/fmeda/export")
+async def export_sheet(
+    document_id: str,
+    user: Annotated[dict, Depends(verify_supabase_token)],
+    # Same query param, default and precondition as get_metrics: an exported
+    # PMHF must mean the same lifetime the UI is showing when the engineer
+    # downloaded it. See get_metrics for why a non-positive value is rejected
+    # here rather than inside compute_metrics.
+    lifetimeHours: float = Query(10000.0, gt=0),
+    db=Depends(get_db),
+):
+    """Stream the FMEDA workbook: an "FMEDA" sheet (one row per stored row)
+    and a "Metrics" sheet (compute_metrics(), recomputed fresh -- same
+    reasoning as get_metrics: the sheet is edited constantly and a stale
+    export is worse than a slow one). "Backend, minimal" per
+    docs/planning/feature-03-excel-export.md: two sheets, light styling, no
+    cover sheet, no components sheet.
+
+    409, not 404: the document exists (checked below) but has nothing to
+    export yet -- the same "prerequisite step not done" case
+    fault_simulation.py's "the stored netlist import has no content" reports
+    with the same status.
+    """
+    await _require_document(document_id, db)
+
+    # "if none" -- a sheet that exists but happens to have zero rows (e.g.
+    # system effects defined, no components yet) is still a generated sheet
+    # and is exported as one (header-only FMEDA sheet, each effect reporting
+    # hasData false on Metrics), not an error. Only a sheet that was NEVER
+    # generated -- FmedaSheetRepo.get returns None -- is rejected.
+    stored = await FmedaSheetRepo(db).get(document_id)
+    if stored is None:
+        raise HTTPException(409, "Generate the FMEDA sheet first")
+
+    effects = await EffectsRepo(db).get(document_id)
+    # rows are stored via FmedaSheet.model_dump(by_alias=True) (see
+    # generate_sheet/put_sheet), so compute_metrics -- which indexes the
+    # stored camelCase dicts directly, same as get_metrics -- takes them
+    # as-is; model_validate below is only for the typed FmedaRow list the
+    # workbook builder reads (row_number, component_name, ... by attribute).
+    metrics = compute_metrics(stored.get("rows") or [],
+                              effects["systemEffects"], lifetimeHours)
+    rows = FmedaSheet.model_validate(stored).rows
+
+    workbook_bytes = build_fmeda_workbook(rows, effects, metrics)
+    filename = f"fmeda_{document_id}.xlsx"
+    return StreamingResponse(
+        BytesIO(workbook_bytes),
+        media_type=("application/vnd.openxmlformats-officedocument."
+                    "spreadsheetml.sheet"),
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Length": str(len(workbook_bytes)),
+        },
+    )
+
+
+@router.get("/reliability-standards/{document_id}/fmeda/export-reqif")
+async def export_reqif(
+    document_id: str,
+    user: Annotated[dict, Depends(verify_supabase_token)],
+    db=Depends(get_db),
+):
+    """Stream the sheet's Failure Mode -> Safety Measure links as a ReqIF
+    (.reqif) file (Feature 4, Part B). See
+    docs/planning/feature-04-reqif-import-export.md and
+    app/services/reqif_export.py.
+
+    Same precondition and status as the xlsx export above (409, not 404: the
+    document exists but has no generated sheet to export links from). Only the
+    sheet rows and the document's safety-measure list are needed -- the measure
+    names/descriptions are resolved from the latter, tolerating a measure that
+    has since been deleted."""
+    await _require_document(document_id, db)
+
+    stored = await FmedaSheetRepo(db).get(document_id)
+    if stored is None:
+        raise HTTPException(409, "Generate the FMEDA sheet first")
+
+    effects = await EffectsRepo(db).get(document_id)
+    rows = FmedaSheet.model_validate(stored).rows
+
+    xml_bytes = build_reqif(rows, effects["safetyMeasures"])
+    filename = f"fmeda_{document_id}.reqif"
+    return StreamingResponse(
+        BytesIO(xml_bytes),
+        media_type="application/xml",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Length": str(len(xml_bytes)),
+        },
+    )
 
 
 # ---------------------------------------------------------------------------

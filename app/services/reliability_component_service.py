@@ -93,6 +93,7 @@ WHAT IT DOES NOT DO
 
 from __future__ import annotations
 
+import uuid
 from typing import Any, Optional
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -102,10 +103,32 @@ from app.models.failure_rate import FailureRateRequest
 from app.models.netlist_import import NetlistImport, NetlistImportListItem
 from app.models.reliability_component import Component
 from app.repositories.bom_import_repo import BomImportRepo
+from app.repositories.effects_repo import EffectsRepo
 from app.repositories.netlist_import_repo import NetlistImportRepo
 from app.repositories.reliability_component_repo import ReliabilityComponentRepo
 from app.repositories.reliability_document_repo import ReliabilityDocumentRepo
 from app.services.failure_rate_service import FailureRateService
+
+
+#: The four immutable axes a stored breakdown is computed under. Two documents
+#: can only share COMPUTED components verbatim when all four agree: the three
+#: norms are embedded in the breakdown, and the environment -- though NOT
+#: embedded -- selects the Annex A failure-mode column the mode split came from,
+#: so a difference there silently invalidates the split even when the norms
+#: match. See docs/planning/feature-05-reuse-and-standards-path.md.
+_NORM_AXES = ("baseNorm", "operatingNorm", "modesNorm", "environment")
+
+
+def _norms_match(a: dict, b: dict) -> bool:
+    """True when two documents share all four norm axes (base/operating/modes +
+    environment) -- the gate for copying a computed breakdown verbatim."""
+    return all(a.get(k) == b.get(k) for k in _NORM_AXES)
+
+
+def _dedupe_key(value: Any) -> str:
+    """Case- and whitespace-insensitive key for deduping effects/measures by
+    their human title/name -- '' for a missing one, which the caller skips."""
+    return str(value or "").strip().lower()
 
 
 class ReliabilityComponentService:
@@ -436,6 +459,191 @@ class ReliabilityComponentService:
             duplicate_of=prior["id"] if prior else None,
         )
         return BomImport.model_validate(created)
+
+    # -- reuse / import from another analysis (Feature 5A) --------------------
+
+    async def create_computed_component_verbatim(
+        self, *, target_id: str, project_id: str, source: dict[str, Any],
+    ) -> Component:
+        """Copy a COMPUTED source row into the target document byte-for-byte:
+        its stored `request` and `breakdown` are re-persisted VERBATIM,
+        status stays 'computed', and the engine is NOT re-run.
+
+        NO _stamp_norms, DELIBERATELY. Every other create stamps the parent
+        document's norms onto the request; this one must not, because the whole
+        point is to preserve the breakdown exactly as the SOURCE computed it.
+        The caller (import_from_analysis) has already asserted the two documents
+        share all four norm axes, so the source's baked-in norms already equal
+        the target's -- re-stamping would be a no-op at best and, if the gate
+        were ever bypassed, would silently relabel a breakdown as computed under
+        norms it was not. mappingConfirmed carries over too: it was human-
+        reviewed in the source and that review does not expire on copy.
+
+        `order` is a fresh next slot in the TARGET; the source's order is never
+        copied (the plan: fresh append)."""
+        order = await self._components.next_order(target_id)
+        created = await self._components.create(
+            document_id=target_id,
+            project_id=project_id,
+            name=source["name"],
+            order=order,
+            request=source.get("request") or {},
+            breakdown=source.get("breakdown"),
+            status="computed",
+            value_model=source.get("valueModel"),
+            mapping_confirmed=bool(source.get("mappingConfirmed", False)),
+            quantity=int(source.get("quantity") or 1),
+            manufacturer=source.get("manufacturer"),
+            mpn=source.get("mpn"),
+        )
+        return Component.model_validate(created)
+
+    async def import_from_analysis(
+        self,
+        *,
+        target_id: str,
+        source_id: str,
+        include_components: bool = True,
+        include_system_effects: bool = True,
+        include_safety_measures: bool = True,
+    ) -> Optional[dict[str, Any]]:
+        """Layer another SB-FMEDA's analyzed component set (+ its system effects
+        and safety measures) onto this document as an ADD-ON source, without
+        recomputing FIT. See docs/planning/feature-05-reuse-and-standards-path.md.
+
+        Returns None if either document does not exist (route -> 404). Raises
+        ValueError for target==source and PermissionError for a cross-project
+        pair (route -> 400 / 403): reuse is same-project only, because project
+        membership is enforced per-project upstream and this backend performs no
+        access check of its own.
+
+        NORM GATE. Computed rows are copied verbatim ONLY when the two documents
+        share all four norm axes. On any mismatch the components + their
+        classification still carry over, but as DRAFTS to be recomputed under
+        the target's norms (their source breakdown was computed under norms the
+        target does not share, so it cannot be trusted). `normCompatible` in the
+        result says which path ran.
+
+        NEVER TOUCHES the sheet, simulation runs, metrics or netlist imports:
+        the target's circuit differs, so those are redone there.
+
+        ADD-ON SEMANTICS. Only COMPUTED source rows import (a source draft has
+        nothing computed to reuse); a row whose RefDes (`name`) already exists in
+        the target is skipped (Feature-1 coexistence rule), reported in
+        `skippedRefDes`. Effects/measures are UNIONED into the target with fresh
+        ids and source='imported', deduped case-insensitively by title/name so a
+        measure already present is not doubled."""
+        target = await self._docs.get(target_id)
+        source = await self._docs.get(source_id)
+        if target is None or source is None:
+            return None
+        if target_id == source_id:
+            raise ValueError("Cannot import a document into itself")
+        if str(target.get("projectId")) != str(source.get("projectId")):
+            raise PermissionError(
+                "Reuse is limited to documents in the same project")
+
+        norm_compatible = _norms_match(target, source)
+        project_id = target["projectId"]
+
+        created_components: list[Component] = []
+        skipped_refdes: list[str] = []
+        if include_components:
+            existing = await self._components.list_by_document(target_id)
+            existing_names = {c["name"] for c in existing}
+            for row in await self._components.list_by_document(source_id):
+                # Only computed rows carry a breakdown worth reusing; a source
+                # draft is skipped rather than imported half-formed.
+                if row.get("status") != "computed":
+                    continue
+                name = row.get("name")
+                if name in existing_names:
+                    skipped_refdes.append(name)
+                    continue
+                # Reserve the name locally too, so two source rows with the same
+                # RefDes cannot both land (the second is reported skipped).
+                existing_names.add(name)
+                if norm_compatible:
+                    comp = await self.create_computed_component_verbatim(
+                        target_id=target_id, project_id=project_id, source=row)
+                else:
+                    # Norm mismatch: re-enter as a draft under the target's
+                    # norms. The stored request holds the classification hints
+                    # (base/component/parsed_family, source_kind, ...), which
+                    # create_draft_component keeps while re-stamping the four
+                    # document-context fields to the target's.
+                    comp = await self.create_draft_component(
+                        document_id=target_id,
+                        name=name,
+                        draft_request=dict(row.get("request") or {}),
+                        value_model=row.get("valueModel"),
+                        mapping_confirmed=bool(row.get("mappingConfirmed", False)),
+                        quantity=int(row.get("quantity") or 1),
+                        manufacturer=row.get("manufacturer"),
+                        mpn=row.get("mpn"),
+                    )
+                if comp is not None:
+                    created_components.append(comp)
+
+        merged_system_effects = 0
+        merged_safety_measures = 0
+        if include_system_effects or include_safety_measures:
+            effects_repo = EffectsRepo(self._db)
+            target_effects = await effects_repo.get(target_id)
+            source_effects = await effects_repo.get(source_id)
+            system_effects = list(target_effects.get("systemEffects") or [])
+            safety_measures = list(target_effects.get("safetyMeasures") or [])
+
+            if include_system_effects:
+                seen = {_dedupe_key(e.get("title")) for e in system_effects}
+                for e in source_effects.get("systemEffects") or []:
+                    key = _dedupe_key(e.get("title"))
+                    if not key or key in seen:
+                        continue
+                    seen.add(key)
+                    system_effects.append({
+                        "id": f"se_{uuid.uuid4().hex[:8]}",
+                        "title": e.get("title") or "",
+                        "description": e.get("description") or "",
+                        "source": "imported",
+                        # Preserve the FMEA link so a re-imported effect still
+                        # traces back to the FMEA it originally came from.
+                        "linkedFmeaEffectId": e.get("linkedFmeaEffectId"),
+                    })
+                    merged_system_effects += 1
+
+            if include_safety_measures:
+                seen = {_dedupe_key(m.get("name")) for m in safety_measures}
+                for m in source_effects.get("safetyMeasures") or []:
+                    key = _dedupe_key(m.get("name"))
+                    if not key or key in seen:
+                        continue
+                    seen.add(key)
+                    safety_measures.append({
+                        "id": f"sm_{uuid.uuid4().hex[:8]}",
+                        "name": m.get("name") or "",
+                        "description": m.get("description") or "",
+                        "source": "imported",
+                    })
+                    merged_safety_measures += 1
+
+            # Only rewrite the subdocument when something actually merged --
+            # an empty union must not bump updatedAt or churn the effects list.
+            if merged_system_effects or merged_safety_measures:
+                await effects_repo.replace(target_id, {
+                    "systemEffects": system_effects,
+                    "safetyMeasures": safety_measures,
+                })
+
+        return {
+            "normCompatible": norm_compatible,
+            "importedAs": "computed" if norm_compatible else "drafts",
+            "createdComponents": [
+                c.model_dump(by_alias=True) for c in created_components],
+            "skippedRefDes": skipped_refdes,
+            "mergedSystemEffects": merged_system_effects,
+            "mergedSafetyMeasures": merged_safety_measures,
+        }
 
     # -- update ---------------------------------------------------------------
 
