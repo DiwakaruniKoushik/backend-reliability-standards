@@ -131,6 +131,14 @@ def _dedupe_key(value: Any) -> str:
     return str(value or "").strip().lower()
 
 
+def _norm_value(value: Any) -> str:
+    """Normalize a component value/model for the MERGE trigger comparison:
+    trimmed + lowercased, so '10K', '10k' and ' 10k ' compare equal and do not
+    trip a needless replace. Deliberately shallow -- true unit equivalence
+    ('10nF' == '0.01uF') is out of scope; only textual noise is folded away."""
+    return str(value or "").strip().lower()
+
+
 class ReliabilityComponentService:
     def __init__(self, db: AsyncIOMotorDatabase, calculator: FailureRateService):
         self._db = db
@@ -306,6 +314,292 @@ class ReliabilityComponentService:
             mpn=mpn,
         )
         return Component.model_validate(created)
+
+    async def merge_components(
+        self,
+        *,
+        document_id: str,
+        incoming: list[dict[str, Any]],
+    ) -> Optional[dict[str, Any]]:
+        """Merge a set of imported rows into a document by RefDes, instead of
+        blindly appending (netlist) or skipping existing rows (BOM / reuse). One
+        shared upsert used by all three importers.
+
+        The rule (see the merge-import spec):
+          - name NOT in the document                -> CREATE it            (new)
+          - name in the document, no incoming value -> leave alone      (unchanged)
+          - name in the document, value UNCHANGED   -> leave alone      (unchanged)
+          - name in the document, value CHANGED     -> REPLACE the row   (updated)
+        `value` is the trigger, compared via _norm_value (trim + case-insensitive).
+        A REPLACE overwrites the row with the incoming data: any import-owned
+        field the incoming does not carry is dropped (that is the intended "old
+        metadata is deleted"), and because the value -- hence the part -- changed,
+        the old classification and any computed breakdown are discarded too, so
+        the row reverts to a fresh draft (unless the incoming itself carries a
+        breakdown, which only the reuse importer does when norm-compatible).
+
+        A row already in the document but ABSENT from this import is NEVER touched
+        or deleted; its name is returned in `notInFile` so the UI can flag it.
+
+        Each `incoming` entry:
+            {
+              name,                       # RefDes, the match key (required)
+              value,                      # value/model string -- the trigger
+              request,                    # engine request / classification hints
+              value_model?, quantity?, manufacturer?, mpn?, mapping_confirmed?,
+              breakdown?,                 # only reuse carries one (else None)
+              status?,                    # 'draft' (default) | 'computed' (reuse)
+            }
+        (`value` doubles as value_model when the latter is omitted.)
+
+        Returns None if the parent document does not exist (route -> 404), else:
+            {
+              created:  [component], updated: [component],   # API-shaped dicts
+              unchanged: int, computedCleared: int,
+              importedNames: [str],   # every name this import carried
+              notInFile:     [str],   # doc rows absent from this import
+            }
+        `computedCleared` counts replaced rows that HAD a computed breakdown before
+        (so the UI can warn they must be recomputed). New rows and replaced rows
+        are applied as ONE insert_many + ONE bulk_write, not per row."""
+        parent = await self._docs.get(document_id)
+        if parent is None:
+            return None
+        project_id = parent["projectId"]
+
+        existing = await self._components.list_by_document(document_id)
+        existing_by_name = {c["name"]: c for c in existing}
+        order_cursor = max((int(c.get("order", 0)) for c in existing), default=-1) + 1
+
+        to_create: list[dict[str, Any]] = []
+        to_update: list[tuple[str, dict[str, Any]]] = []
+        updated_ids: list[str] = []
+        imported_names: list[str] = []
+        unchanged = 0
+        computed_cleared = 0
+
+        for it in incoming:
+            name = it["name"]
+            imported_names.append(name)
+            value = it.get("value")
+            value_model = it.get("value_model", value)
+            # Classification / engine hints, document-context-stamped so a merged
+            # row records its container exactly like any other write. None-valued
+            # keys are dropped (there is nothing to clear on a fresh request).
+            req = {k: v for k, v in (it.get("request") or {}).items() if v is not None}
+            self._stamp_document_context(req, parent)
+
+            old = existing_by_name.get(name)
+            if old is None:
+                to_create.append({
+                    "document_id": document_id,
+                    "project_id": project_id,
+                    "name": name,
+                    "value_model": value_model,
+                    "mapping_confirmed": bool(it.get("mapping_confirmed", False)),
+                    "quantity": it.get("quantity", 1),
+                    "manufacturer": it.get("manufacturer"),
+                    "mpn": it.get("mpn"),
+                    "order": order_cursor,
+                    "status": it.get("status", "draft"),
+                    "request": req,
+                    "breakdown": it.get("breakdown"),
+                })
+                order_cursor += 1
+                continue
+
+            # Name exists: the value is the sole change trigger.
+            if value is None or str(value).strip() == "":
+                unchanged += 1          # no value signal -> leave alone
+                continue
+            if _norm_value(value) == _norm_value(old.get("valueModel")):
+                unchanged += 1          # same part -> leave alone, no highlight
+                continue
+
+            # Value changed -> REPLACE this row wholesale with the incoming data.
+            if old.get("breakdown") is not None or old.get("status") == "computed":
+                computed_cleared += 1
+            to_update.append((old["id"], {
+                # Import-owned fields set VERBATIM (bulk_set does no merge), so a
+                # field the incoming lacks lands as None -> the old value is
+                # dropped, which is the intended behaviour.
+                "valueModel": value_model or None,
+                "manufacturer": it.get("manufacturer") or None,
+                "mpn": it.get("mpn") or None,
+                "quantity": int(it.get("quantity") or 1),
+                "mappingConfirmed": bool(it.get("mapping_confirmed", False)),
+                "request": req,
+                "breakdown": it.get("breakdown"),   # None clears (draft) for BOM/netlist
+                "status": it.get("status", "draft"),
+            }))
+            updated_ids.append(old["id"])
+
+        created = await self._components.create_many(to_create)
+        if to_update:
+            await self._components.bulk_set(to_update)
+        updated = await self._components.get_many(updated_ids) if updated_ids else []
+
+        imported_set = set(imported_names)
+        not_in_file = [c["name"] for c in existing if c["name"] not in imported_set]
+
+        return {
+            "created": created,          # already API-shaped dicts
+            "updated": updated,
+            "unchanged": unchanged,
+            "computedCleared": computed_cleared,
+            "importedNames": imported_names,
+            "notInFile": not_in_file,
+        }
+
+    async def batch_save_drafts(
+        self,
+        *,
+        document_id: str,
+        creates: list[dict[str, Any]],
+        updates: list[dict[str, Any]],
+    ) -> Optional[dict[str, Any]]:
+        """Persist a whole grid's worth of Phase-1 edits in ONE request: the new
+        rows as a single insert_many, the edited rows as a single bulk_write.
+        This replaces the frontend firing one POST/PATCH per dirty row (which,
+        on a bulk fill of hundreds of rows, meant hundreds of sequential round-
+        trips). Returns None if the parent document does not exist (route -> 404).
+
+        Scope is DRAFTS ONLY -- create draft + merge draft_request + envelope
+        metadata (name / valueModel / mappingConfirmed). It deliberately does NOT
+        handle the full-`request` recompute path (that stays on the single PATCH
+        endpoint Phase 2 uses): batching is for the many-cheap-writes case, and
+        an engine compute is neither cheap nor safe to fan out blindly.
+
+        Shapes:
+          creates[i] = {localKey, name, valueModel?, mappingConfirmed?, request}
+          updates[i] = {id, name?, valueModel?, mappingConfirmed?, draftRequest}
+        Result:
+          {
+            created: [{localKey, component}],   # localKey echoed so the grid can
+                                                 # attach the new id to its row
+            updated: [component, ...],
+            errors:  [{localKey|id, error}],     # per-row; never aborts the batch
+          }
+
+        A create whose name ALREADY EXISTS in the document maps to that existing
+        row (its component is returned under the create's localKey) rather than
+        inserting a duplicate. That is what makes a retry idempotent: if a batch
+        succeeded server-side but its response was lost, the retry finds the name
+        present and the grid simply adopts the already-created row instead of
+        creating a second one. A name repeated within THIS batch is reported as
+        an error rather than silently collapsed."""
+        parent = await self._docs.get(document_id)
+        if parent is None:
+            return None
+        project_id = parent["projectId"]
+
+        existing = await self._components.list_by_document(document_id)
+        existing_by_name = {c["name"]: c for c in existing}
+        order_cursor = max((int(c.get("order", 0)) for c in existing), default=-1) + 1
+
+        created_out: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
+
+        # -- creates: validate/route, then one insert_many --------------------
+        rows_to_insert: list[dict[str, Any]] = []
+        insert_local_keys: list[str] = []
+        reserved: set[str] = set()
+        for c in creates:
+            local_key = c.get("localKey")
+            name = (c.get("name") or "").strip()
+            if not name:
+                errors.append({"localKey": local_key, "error": "name is required"})
+                continue
+            if name in existing_by_name:
+                # Idempotent: adopt the row already stored under this name (a
+                # lost-response retry, or a name a concurrent client just made).
+                created_out.append({
+                    "localKey": local_key,
+                    "component": Component.model_validate(
+                        existing_by_name[name]).model_dump(by_alias=True),
+                })
+                continue
+            if name in reserved:
+                errors.append({
+                    "localKey": local_key,
+                    "error": f"duplicate name '{name}' in this batch",
+                })
+                continue
+            reserved.add(name)
+            stamped = {k: v for k, v in (c.get("request") or {}).items() if v is not None}
+            self._stamp_document_context(stamped, parent)
+            rows_to_insert.append({
+                "document_id": document_id,
+                "project_id": project_id,
+                "name": name,
+                "value_model": c.get("valueModel"),
+                "mapping_confirmed": bool(c.get("mappingConfirmed", False)),
+                "order": order_cursor,
+                "status": "draft",
+                "request": stamped,
+                "breakdown": None,
+            })
+            insert_local_keys.append(local_key)
+            order_cursor += 1
+
+        if rows_to_insert:
+            inserted = await self._components.create_many(rows_to_insert)
+            for local_key, comp in zip(insert_local_keys, inserted):
+                created_out.append({"localKey": local_key, "component": comp})
+
+        # -- updates: read all rows once, merge in memory, one bulk_write ------
+        updated_out: list[dict[str, Any]] = []
+        if updates:
+            ids = [u["id"] for u in updates if u.get("id")]
+            raw_by_id = {r["id"]: r for r in await self._components.get_many(ids)}
+            set_ops: list[tuple[str, dict[str, Any]]] = []
+            for u in updates:
+                component_id = u.get("id")
+                row = raw_by_id.get(component_id)
+                if row is None:
+                    errors.append({"id": component_id, "error": "component not found"})
+                    continue
+                # MERGE draft_request into the stored request (None deletes a
+                # key), exactly as update_component's draft path does, so Phase 1
+                # / Phase 2 / mapping each keep the fields they own.
+                merged = dict(row.get("request") or {})
+                for key, value in (u.get("draftRequest") or {}).items():
+                    if value is None:
+                        merged.pop(key, None)
+                    else:
+                        merged[key] = value
+                self._stamp_document_context(merged, parent)
+                set_fields: dict[str, Any] = {
+                    "request": merged,
+                    "breakdown": None,   # a draft edit reverts to draft
+                    "status": "draft",
+                }
+                name = u.get("name")
+                if name is not None and name.strip():
+                    set_fields["name"] = name.strip()
+                # valueModel three-way, resolved to the STORED shape here since
+                # bulk_set writes verbatim: "" clears (-> None), a value sets it,
+                # absent leaves alone.
+                value_model = u.get("valueModel")
+                if value_model is not None:
+                    set_fields["valueModel"] = value_model or None
+                mapping_confirmed = u.get("mappingConfirmed")
+                if mapping_confirmed is not None:
+                    set_fields["mappingConfirmed"] = bool(mapping_confirmed)
+                set_ops.append((component_id, set_fields))
+
+            if set_ops:
+                touched = await self._components.bulk_set(set_ops)
+                updated_out = [
+                    Component.model_validate(c).model_dump(by_alias=True)
+                    for c in await self._components.get_many(touched)
+                ]
+
+        return {
+            "created": created_out,
+            "updated": updated_out,
+            "errors": errors,
+        }
 
     # -- read -----------------------------------------------------------------
 
@@ -527,12 +821,14 @@ class ReliabilityComponentService:
         NEVER TOUCHES the sheet, simulation runs, metrics or netlist imports:
         the target's circuit differs, so those are redone there.
 
-        ADD-ON SEMANTICS. Only COMPUTED source rows import (a source draft has
-        nothing computed to reuse); a row whose RefDes (`name`) already exists in
-        the target is skipped (Feature-1 coexistence rule), reported in
-        `skippedRefDes`. Effects/measures are UNIONED into the target with fresh
-        ids and source='imported', deduped case-insensitively by title/name so a
-        measure already present is not doubled."""
+        MERGE SEMANTICS. Only COMPUTED source rows import (a source draft has
+        nothing computed to reuse). Components are MERGED by RefDes exactly like
+        the netlist/BOM importers (see merge_components): a source RefDes not in
+        the target is CREATED; one already present is UPDATED only if its value
+        changed (old data replaced), else left alone; a target row absent from
+        the source is reported in `notInFile`. Effects/measures are UNIONED into
+        the target with fresh ids and source='imported', deduped case-
+        insensitively by title/name so a measure already present is not doubled."""
         target = await self._docs.get(target_id)
         source = await self._docs.get(source_id)
         if target is None or source is None:
@@ -546,44 +842,41 @@ class ReliabilityComponentService:
         norm_compatible = _norms_match(target, source)
         project_id = target["projectId"]
 
-        created_components: list[Component] = []
-        skipped_refdes: list[str] = []
+        created_components: list[dict[str, Any]] = []
+        updated_components: list[dict[str, Any]] = []
+        merge_unchanged = 0
+        computed_cleared = 0
+        not_in_file: list[str] = []
         if include_components:
-            existing = await self._components.list_by_document(target_id)
-            existing_names = {c["name"] for c in existing}
+            # Build merge items from the source's COMPUTED rows. When the norms
+            # match, each carries its source breakdown and stays computed
+            # (verbatim reuse -- merge_components stamps the target's context,
+            # which is a no-op since the norms are equal); otherwise it comes in
+            # as a draft to recompute under the target's norms, keeping only the
+            # classification hints from the source request.
+            incoming = []
             for row in await self._components.list_by_document(source_id):
-                # Only computed rows carry a breakdown worth reusing; a source
-                # draft is skipped rather than imported half-formed.
                 if row.get("status") != "computed":
                     continue
-                name = row.get("name")
-                if name in existing_names:
-                    skipped_refdes.append(name)
-                    continue
-                # Reserve the name locally too, so two source rows with the same
-                # RefDes cannot both land (the second is reported skipped).
-                existing_names.add(name)
-                if norm_compatible:
-                    comp = await self.create_computed_component_verbatim(
-                        target_id=target_id, project_id=project_id, source=row)
-                else:
-                    # Norm mismatch: re-enter as a draft under the target's
-                    # norms. The stored request holds the classification hints
-                    # (base/component/parsed_family, source_kind, ...), which
-                    # create_draft_component keeps while re-stamping the four
-                    # document-context fields to the target's.
-                    comp = await self.create_draft_component(
-                        document_id=target_id,
-                        name=name,
-                        draft_request=dict(row.get("request") or {}),
-                        value_model=row.get("valueModel"),
-                        mapping_confirmed=bool(row.get("mappingConfirmed", False)),
-                        quantity=int(row.get("quantity") or 1),
-                        manufacturer=row.get("manufacturer"),
-                        mpn=row.get("mpn"),
-                    )
-                if comp is not None:
-                    created_components.append(comp)
+                incoming.append({
+                    "name": row.get("name"),
+                    "value": row.get("valueModel"),
+                    "request": dict(row.get("request") or {}),
+                    "quantity": int(row.get("quantity") or 1),
+                    "manufacturer": row.get("manufacturer"),
+                    "mpn": row.get("mpn"),
+                    "mapping_confirmed": bool(row.get("mappingConfirmed", False)),
+                    "breakdown": row.get("breakdown") if norm_compatible else None,
+                    "status": "computed" if norm_compatible else "draft",
+                })
+            # target exists (checked above), so merge never returns None here.
+            merged = await self.merge_components(
+                document_id=target_id, incoming=incoming)
+            created_components = merged["created"]
+            updated_components = merged["updated"]
+            merge_unchanged = merged["unchanged"]
+            computed_cleared = merged["computedCleared"]
+            not_in_file = merged["notInFile"]
 
         merged_system_effects = 0
         merged_safety_measures = 0
@@ -638,9 +931,11 @@ class ReliabilityComponentService:
         return {
             "normCompatible": norm_compatible,
             "importedAs": "computed" if norm_compatible else "drafts",
-            "createdComponents": [
-                c.model_dump(by_alias=True) for c in created_components],
-            "skippedRefDes": skipped_refdes,
+            "createdComponents": created_components,   # API-shaped dicts
+            "updatedComponents": updated_components,
+            "unchanged": merge_unchanged,
+            "computedCleared": computed_cleared,
+            "notInFile": not_in_file,
             "mergedSystemEffects": merged_system_effects,
             "mergedSafetyMeasures": merged_safety_measures,
         }

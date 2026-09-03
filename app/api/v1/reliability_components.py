@@ -59,7 +59,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from typing import Annotated
+from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -249,8 +249,10 @@ async def parse_netlist(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=exc.message
         )
 
-    created: list = []
-    errors: list = []
+    # Build merge items and MERGE by RefDes rather than blindly appending.
+    # Re-importing an updated netlist now updates the rows whose value changed
+    # (and leaves the rest alone) instead of creating duplicate-named rows.
+    incoming: list = []
     for comp in parsed["components"]:
         draft_request: dict = {}
         # IEC 61709 family hint -- read by Phase 1 when base = Custom.
@@ -270,25 +272,22 @@ async def parse_netlist(
             draft_request["source_kind"] = "voltage"
         elif spice_type == "current_source":
             draft_request["source_kind"] = "current"
-        try:
-            row = await svc.create_draft_component(
-                document_id=document_id,
-                name=comp["name"],
-                draft_request=draft_request,
-                value_model=comp.get("value_model"),
-            )
-        except Exception as e:  # one bad row must not abort the whole import
-            logger.warning(
-                "parse-netlist: failed to create %s: %s", comp.get("name"), e
-            )
-            errors.append({"name": comp.get("name"), "error": str(e)})
-            continue
-        if row is None:
-            # Parent missing -> every create would be None; abort before more.
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail="Document not found"
-            )
-        created.append(row)
+        incoming.append({
+            "name": comp["name"],
+            "value": comp.get("value_model"),
+            "request": draft_request,
+            "status": "draft",
+        })
+
+    merged = await svc.merge_components(document_id=document_id, incoming=incoming)
+    if merged is None:
+        # Parent missing -> nothing was created.
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Document not found"
+        )
+    created = merged["created"]   # API-shaped dicts
+    updated = merged["updated"]
+    errors: list = []
 
     # Record the source file, AFTER the rows exist so their ids can be carried.
     #
@@ -314,7 +313,7 @@ async def parse_netlist(
             # below is added to the RESPONSE only, since the record already states
             # the same fact structurally via duplicateOf.
             warnings=parsed["warnings"],
-            created_component_ids=[c.id for c in created],
+            created_component_ids=[c["id"] for c in created] + [c["id"] for c in updated],
         )
     except Exception as e:
         logger.error("parse-netlist: failed to record netlist import: %s", e)
@@ -335,7 +334,12 @@ async def parse_netlist(
                 )
 
     return {
-        "created": [c.model_dump(by_alias=True) for c in created],
+        "created": created,
+        "updated": merged["updated"],
+        "unchanged": merged["unchanged"],
+        "computedCleared": merged["computedCleared"],
+        "importedNames": merged["importedNames"],
+        "notInFile": merged["notInFile"],
         "skipped": parsed["skipped"],
         "warnings": response_warnings,
         "errors": errors,
@@ -344,6 +348,10 @@ async def parse_netlist(
         "statistics": {
             **parsed["statistics"],
             "created": len(created),
+            "updated": len(updated),
+            "unchanged": merged["unchanged"],
+            "not_in_file": len(merged["notInFile"]),
+            "computed_cleared": merged["computedCleared"],
             "create_errors": len(errors),
         },
     }
@@ -438,57 +446,60 @@ async def import_bom(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=exc.message
         )
 
-    # Existing-RefDes set (Feature-1 coexistence rule, see the docstring
-    # above). Grown as rows are created below so a within-file duplicate
-    # designator is caught by the very same check as a pre-existing row.
-    existing_rows = await svc.list_components(document_id)
-    existing_names = {c.name for c in existing_rows}
-
-    created: list = []
+    # MERGE the parsed rows into the document by RefDes (one insert_many for new
+    # rows + one bulk_write for value-changed rows). A row already present is no
+    # longer silently skipped: if its value changed it is UPDATED (old data
+    # replaced, computed rows revert to draft), and if it is unchanged it is left
+    # alone. See ReliabilityComponentService.merge_components.
+    merged = await svc.merge_components(
+        document_id=document_id,
+        incoming=[
+            {
+                "name": p["name"],
+                "value": p.get("valueModel"),
+                "request": p["request"],
+                "quantity": p.get("quantity", 1),
+                "manufacturer": p.get("manufacturer"),
+                "mpn": p.get("mpn"),
+                "status": "draft",
+            }
+            for p in parsed["components"]
+        ],
+    )
+    if merged is None:
+        # Parent missing -> nothing was created.
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Document not found"
+        )
+    created: list = merged["created"]   # API-shaped dicts
+    updated: list = merged["updated"]
+    # A draft insert/update has no per-row engine call to fail, so there is no
+    # per-row error path here.
     errors: list = []
-    # The parser's own skips (e.g. missing RefDes) plus the existing-name
-    # skips below, in one list -- both are "why this payload produced no
-    # component", just discovered at different stages.
+    # Only the parser's own skips now (e.g. missing RefDes); an existing RefDes
+    # is merged, not skipped.
     skipped: list = list(parsed["skipped"])
-    for payload in parsed["components"]:
-        name = payload["name"]
-        if name in existing_names:
-            skipped.append({"name": name, "reason": "already exists"})
-            continue
-        try:
-            row = await svc.create_draft_component(
-                document_id=document_id,
-                name=name,
-                draft_request=payload["request"],
-                value_model=payload.get("valueModel"),
-                quantity=payload.get("quantity", 1),
-                manufacturer=payload.get("manufacturer"),
-                mpn=payload.get("mpn"),
-            )
-        except Exception as e:  # one bad row must not abort the whole import
-            logger.warning("import-bom: failed to create %s: %s", name, e)
-            errors.append({"name": name, "error": str(e)})
-            continue
-        if row is None:
-            # Parent missing -> every create would be None; abort before more.
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail="Document not found"
-            )
-        created.append(row)
-        existing_names.add(name)
 
-    # Ids of the CREATED rows still needing manual classification review -- a
-    # convenience list so the frontend can badge them without scanning every
-    # row's nested request.needs_review (bom_parser.py always sets that key).
-    needs_review = [c.id for c in created if (c.request or {}).get("needs_review")]
+    # Ids of the created OR updated rows still needing manual classification
+    # review -- a convenience list so the frontend can badge them without
+    # scanning every row's nested request.needs_review (bom_parser.py always
+    # sets that key). Both are dicts now (API-shaped), so read `request` by key.
+    needs_review = [
+        c["id"] for c in (created + updated)
+        if (c.get("request") or {}).get("needs_review")
+    ]
 
-    # statistics merges the parser's own counters with what actually happened
-    # at create time, mirroring parse-netlist -- except `skipped`, which is
-    # OVERRIDDEN (not just added to) so it counts the combined list above, not
-    # only the parser's missing-RefDes rows.
+    # statistics merges the parser's own counters with what actually happened at
+    # merge time. `skipped` is OVERRIDDEN (not just added to) so it counts the
+    # parser's own skips, and the merge counters (updated/unchanged/not_in_file/
+    # computed_cleared) are added alongside.
     statistics = {
         **parsed["statistics"],
         "created": len(created),
+        "updated": len(updated),
+        "unchanged": merged["unchanged"],
+        "not_in_file": len(merged["notInFile"]),
+        "computed_cleared": merged["computedCleared"],
         "create_errors": len(errors),
         "skipped": len(skipped),
     }
@@ -510,7 +521,7 @@ async def import_bom(
             statistics=statistics,
             skipped=skipped,
             warnings=parsed["warnings"],
-            created_component_ids=[c.id for c in created],
+            created_component_ids=[c["id"] for c in created] + [c["id"] for c in updated],
         )
     except Exception as e:
         logger.error("import-bom: failed to record BOM import: %s", e)
@@ -532,7 +543,12 @@ async def import_bom(
 
     return {
         "filename": filename,
-        "created": [c.model_dump(by_alias=True) for c in created],
+        "created": created,
+        "updated": updated,
+        "unchanged": merged["unchanged"],
+        "computedCleared": merged["computedCleared"],
+        "importedNames": merged["importedNames"],
+        "notInFile": merged["notInFile"],
         "skipped": skipped,
         "needsReview": needs_review,
         "errors": errors,
@@ -541,6 +557,83 @@ async def import_bom(
         "duplicateOf": duplicate_of,
         "statistics": statistics,
     }
+
+
+# -- batch draft save (Phase 1 grid autosave) ---------------------------------
+
+class BatchCreateItem(BaseModel):
+    """One new draft row in a batch save. `localKey` is the grid's stable
+    client-side row key; it is ECHOED BACK untouched in the response so the grid
+    can attach the freshly-assigned server id to the right row without guessing
+    by name or order."""
+    model_config = ConfigDict(populate_by_name=True)
+
+    local_key: str = Field(alias="localKey")
+    name: str
+    value_model: Optional[str] = Field(None, alias="valueModel")
+    mapping_confirmed: Optional[bool] = Field(None, alias="mappingConfirmed")
+    request: dict = Field(default_factory=dict)
+
+
+class BatchUpdateItem(BaseModel):
+    """One edited draft row in a batch save. `draftRequest` MERGES into the
+    stored request (None deletes a key) exactly as the single PATCH's
+    draft_request does. This endpoint is drafts-only -- it never carries a full
+    FailureRateRequest / recompute."""
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: str
+    name: Optional[str] = None
+    value_model: Optional[str] = Field(None, alias="valueModel")
+    mapping_confirmed: Optional[bool] = Field(None, alias="mappingConfirmed")
+    draft_request: dict = Field(default_factory=dict, alias="draftRequest")
+
+
+class BatchSaveBody(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    creates: list[BatchCreateItem] = Field(default_factory=list)
+    updates: list[BatchUpdateItem] = Field(default_factory=list)
+
+
+@router.post("/reliability-standards/{document_id}/components/batch")
+async def batch_save_components(
+    document_id: str,
+    body: BatchSaveBody,
+    user: Annotated[dict, Depends(verify_supabase_token)],
+    svc: Annotated[ReliabilityComponentService, Depends(get_reliability_component_service)],
+) -> dict:
+    """Persist a whole grid of Phase-1 edits at once: the new rows as a single
+    insert_many, the edited rows as a single bulk_write. This is what the Phase-1
+    autosave calls instead of firing one POST/PATCH per dirty row -- a bulk fill
+    of hundreds of rows used to mean hundreds of sequential round-trips; now it
+    is one request.
+
+    DRAFTS ONLY. `creates` add draft rows; `updates` merge a partial
+    `draftRequest` (plus envelope name/valueModel/mappingConfirmed) into existing
+    rows and keep them drafts. The full-`request` recompute path stays on the
+    single PATCH endpoint (Phase 2) -- see ReliabilityComponentService.
+    batch_save_drafts for why compute is not fanned out here.
+
+    Returns {created:[{localKey, component}], updated:[component], errors:[...]}.
+    A create whose name already exists adopts that row (idempotent retry); a name
+    repeated within the batch, or a blank name, is reported per-row in `errors`
+    without aborting the rest. A missing parent document -> 404."""
+    logger.info(
+        f"🔵 [RELIABILITY-STD] POST /reliability-standards/{document_id}"
+        f"/components/batch - User: {user['email']}, "
+        f"+{len(body.creates)} ~{len(body.updates)}"
+    )
+    result = await svc.batch_save_drafts(
+        document_id=document_id,
+        creates=[c.model_dump(by_alias=True) for c in body.creates],
+        updates=[u.model_dump(by_alias=True) for u in body.updates],
+    )
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Document not found"
+        )
+    return result
 
 
 # -- reuse / import from another analysis (Feature 5A) ------------------------
@@ -577,8 +670,10 @@ async def import_from_analysis(
     (400). When the two documents share all four norm axes the components copy
     over verbatim as `computed`; otherwise they come in as `drafts` to recompute
     under the target's norms -- `normCompatible` in the response says which. The
-    target's sheet/simulation/metrics are never touched. A source RefDes already
-    present in the target is skipped (reported in `skippedRefDes`)."""
+    target's sheet/simulation/metrics are never touched. Components are MERGED by
+    RefDes: a source RefDes not in the target is created, one already present is
+    updated only if its value changed (else left alone), and a target row absent
+    from the source is reported in `notInFile`."""
     logger.info(
         f"🔵 [RELIABILITY-STD] POST /reliability-standards/{target_id}"
         f"/import-from/{source_id} - User: {user['email']}"

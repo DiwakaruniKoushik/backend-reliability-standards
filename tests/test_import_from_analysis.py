@@ -4,8 +4,9 @@
 
 Exercises the orchestration directly against a database: the norm gate (verbatim
 'computed' copy when all four axes match, 'drafts' when they differ), the
-skip-existing-RefDes rule, the effects/measures union with dedup, and the
-same-project / self-import guards.
+merge-by-RefDes rule (an existing RefDes is updated only when its value changed,
+else left alone), the effects/measures union with dedup, and the same-project /
+self-import guards.
 
 Runs against a local mongod if one is reachable (TEST_MONGO_URL or
 localhost:27017), otherwise a testcontainers mongo:7.0, otherwise skips --
@@ -136,19 +137,43 @@ def test_norm_mismatch_imports_as_drafts(run):
     run(body)
 
 
-def test_skips_existing_refdes(run):
+def test_existing_refdes_same_value_left_alone(run):
     async def body(db, svc, docs):
         source = await _make_doc(docs)
         target = await _make_doc(docs)
-        # Same RefDes already present in the target.
+        # Same RefDes already present in the target, and neither carries a
+        # distinguishing value -> merge leaves the target row untouched.
         await svc.create_component(document_id=target, name="U1",
                                    request=_flash_request())
         await svc.create_component(document_id=source, name="U1",
                                    request=_flash_request())
 
         result = await svc.import_from_analysis(target_id=target, source_id=source)
-        assert result["skippedRefDes"] == ["U1"]
         assert result["createdComponents"] == []
+        assert result["updatedComponents"] == []
+        assert result["unchanged"] == 1
+    run(body)
+
+
+def test_existing_refdes_updated_on_value_change(run):
+    async def body(db, svc, docs):
+        source = await _make_doc(docs)
+        target = await _make_doc(docs)
+        # Same RefDes, DIFFERENT value -> merge replaces the target row with the
+        # source's data. Norms match, so the source is computed and the updated
+        # row stays computed; the old computed breakdown counts as cleared.
+        await svc.create_component(document_id=target, name="U1",
+                                   request=_flash_request(), value_model="OLD")
+        await svc.create_component(document_id=source, name="U1",
+                                   request=_flash_request(), value_model="NEW")
+
+        result = await svc.import_from_analysis(target_id=target, source_id=source)
+        assert result["createdComponents"] == []
+        assert len(result["updatedComponents"]) == 1
+        updated = result["updatedComponents"][0]
+        assert updated["valueModel"] == "NEW"
+        assert updated["status"] == "computed"
+        assert result["computedCleared"] == 1
     run(body)
 
 

@@ -68,6 +68,7 @@ from typing import Any, Optional
 from bson import ObjectId
 from bson.errors import InvalidId
 from motor.motor_asyncio import AsyncIOMotorDatabase
+from pymongo import UpdateOne
 
 COLLECTION = "reliability_components"
 
@@ -197,6 +198,49 @@ class ReliabilityComponentRepo:
         to_insert["_id"] = result.inserted_id
         return self._to_api(to_insert)
 
+    async def create_many(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Bulk-insert many component rows in ONE round-trip (insert_many).
+
+        Each entry in `rows` carries the same snake_case kwargs `create()` takes
+        (document_id, project_id, name, order, request, ...); this builds the
+        stored documents with a shared `createdAt`/`updatedAt` and inserts them
+        together. Returns the API-shaped dicts in the SAME ORDER as `rows`, each
+        carrying its freshly-assigned id -- so a caller that reserved an `order`
+        per row can zip the results straight back onto whatever it is tracking
+        (e.g. a BOM payload, or a grid's localKey).
+
+        This is the batch counterpart to create(): the importer and the grid's
+        batch-save both create dozens-to-hundreds of drafts at once, and doing
+        that as N separate insert_one round-trips against a remote database was
+        the dominant source of import/save lag. Empty input -> [] (no DB call).
+        """
+        if not rows:
+            return []
+        now = datetime.now(timezone.utc)
+        to_insert: list[dict[str, Any]] = []
+        for d in rows:
+            qty = d.get("quantity", 1)
+            to_insert.append({
+                "documentId": d["document_id"],
+                "projectId": d["project_id"],
+                "name": d["name"],
+                "valueModel": (d.get("value_model") or None),
+                "mappingConfirmed": bool(d.get("mapping_confirmed", False)),
+                "quantity": int(qty) if qty and int(qty) > 0 else 1,
+                "manufacturer": (d.get("manufacturer") or None),
+                "mpn": (d.get("mpn") or None),
+                "order": d["order"],
+                "status": d.get("status", "draft"),
+                "request": d.get("request") or {},
+                "breakdown": d.get("breakdown"),
+                "createdAt": now,
+                "updatedAt": now,
+            })
+        result = await self._col.insert_many(to_insert)
+        for doc, oid in zip(to_insert, result.inserted_ids):
+            doc["_id"] = oid
+        return [self._to_api(d) for d in to_insert]
+
     # -- read -----------------------------------------------------------------
 
     async def list_by_document(self, document_id: str) -> list[dict[str, Any]]:
@@ -211,6 +255,20 @@ class ReliabilityComponentRepo:
             return None
         doc = await self._col.find_one({"_id": oid})
         return self._to_api(doc) if doc else None
+
+    async def get_many(self, component_ids: list[str]) -> list[dict[str, Any]]:
+        """Fetch many rows by id in ONE query ($in). Malformed ids are dropped
+        (they cannot match anything); a missing id simply has no result. Order
+        is NOT guaranteed to match the input -- callers that need to correlate
+        results should key by the returned `id`. Empty/all-malformed -> []
+        (no DB call). The batch-save path uses this to read the rows it is about
+        to merge into, instead of one get() per row."""
+        oids = [oid for oid in (self._oid(i) for i in component_ids) if oid is not None]
+        if not oids:
+            return []
+        cursor = self._col.find({"_id": {"$in": oids}})
+        docs = await cursor.to_list(length=None)
+        return [self._to_api(d) for d in docs]
 
     # -- update ---------------------------------------------------------------
 
@@ -289,6 +347,39 @@ class ReliabilityComponentRepo:
         if result.matched_count == 0:
             return None
         return await self.get(component_id)
+
+    async def bulk_set(
+        self, updates: list[tuple[str, dict[str, Any]]]
+    ) -> list[str]:
+        """Apply many `$set` updates in ONE round-trip (bulk_write / UpdateOne).
+
+        `updates` is a list of (component_id, set_fields). Each set_fields is the
+        ALREADY-RESOLVED patch to write verbatim -- unlike update(), this does NO
+        three-way normalisation or merge; the SERVICE owns that (it has already
+        merged draft_request and stamped document context) and hands down the
+        final fields. `updatedAt` is stamped here so every touched row bumps
+        together. Malformed ids are skipped. Returns the ids that were actually
+        issued an operation (so the caller can re-read exactly those), NOT the
+        ones that matched -- a bulk_write does not report per-op matches, and an
+        id with no matching row simply yields no re-read result downstream.
+        `ordered=False` so one bad op never blocks the rest. Empty -> [] (no DB
+        call)."""
+        if not updates:
+            return []
+        now = datetime.now(timezone.utc)
+        ops: list[UpdateOne] = []
+        issued: list[str] = []
+        for component_id, set_fields in updates:
+            oid = self._oid(component_id)
+            if oid is None:
+                continue
+            fields = dict(set_fields)
+            fields["updatedAt"] = now
+            ops.append(UpdateOne({"_id": oid}, {"$set": fields}))
+            issued.append(component_id)
+        if ops:
+            await self._col.bulk_write(ops, ordered=False)
+        return issued
 
     # -- delete ---------------------------------------------------------------
 
