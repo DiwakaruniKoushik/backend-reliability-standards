@@ -65,6 +65,18 @@ DEFAULT_THRESHOLDS = {
 
 _EPS = 1e-12
 
+#: How each measured scalar is reduced from the transient waveform (see
+#: measure_signal in simulators/ltspice.py): every value is a reduction over the
+#: settled window (samples with x >= tsettle), NOT an instantaneous probe. This
+#: label is appended in brackets to each reason string -- hence to the sheet's
+#: local effect -- so a reader does not mistake the displayed g -> f numbers for
+#: a single-point reading that "does not match" a value seen elsewhere.
+_MEASURE_METHOD = {
+    "dc": "time-weighted average",
+    "rms": "time-weighted RMS",
+    "pp": "peak-to-peak",
+}
+
 
 class GoldenFailed(RuntimeError):
     """The fault-free circuit did not simulate; no fault result can mean anything."""
@@ -104,22 +116,29 @@ def classify(golden: dict[str, float], fault: dict[str, float],
         if key not in fault:
             continue
         g, f = golden[key], fault[key]
-        sig = key.rsplit(".", 1)[0]
+        parts = key.rsplit(".", 1)
+        sig = parts[0]
+        metric = parts[1] if len(parts) > 1 else ""
+        # How this scalar was reduced from the waveform (see measure_signal);
+        # shown in brackets so the g -> f numbers are not read as an instant probe.
+        method = _MEASURE_METHOD.get(metric, metric)
         if key.endswith(".dc"):
             if abs(f - g) > t["dc_delta"]:
                 detected = True
-                reasons.append(f"DC shift on {sig}: {g:.4g} -> {f:.4g}")
+                reasons.append(
+                    f"DC shift on {sig}: {g:.4g} -> {f:.4g} ({method})")
         elif key.endswith((".pp", ".rms")):
             if abs(g) > _EPS:
                 ratio = f / g
                 if ratio < t["amp_ratio_lo"] or ratio > t["amp_ratio_hi"]:
                     detected = True
-                    metric = key.rsplit(".", 1)[1]
                     reasons.append(
-                        f"{metric} out of band on {sig}: {g:.4g} -> {f:.4g}")
+                        f"{metric} out of band on {sig}: {g:.4g} -> {f:.4g} "
+                        f"({method})")
             elif abs(f) > _EPS:
                 detected = True
-                reasons.append(f"{sig} amplitude appeared from ~0")
+                reasons.append(
+                    f"{sig} amplitude appeared from ~0 ({method})")
     if not detected:
         reasons.append("within tolerance on every measured signal")
     return detected, reasons
