@@ -100,10 +100,12 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.models.bom_import import BomImport
 from app.models.failure_rate import FailureRateRequest
+from app.models.gerber_import import GerberImport
 from app.models.netlist_import import NetlistImport, NetlistImportListItem
 from app.models.reliability_component import Component
 from app.repositories.bom_import_repo import BomImportRepo
 from app.repositories.effects_repo import EffectsRepo
+from app.repositories.gerber_import_repo import GerberImportRepo
 from app.repositories.netlist_import_repo import NetlistImportRepo
 from app.repositories.reliability_component_repo import ReliabilityComponentRepo
 from app.repositories.reliability_document_repo import ReliabilityDocumentRepo
@@ -153,6 +155,8 @@ class ReliabilityComponentService:
         # BOM provenance (F1.2) -- same reasoning as _imports above, one repo
         # per import source.
         self._bom_imports = BomImportRepo(db)
+        # Gerber provenance -- same posture as BOM (fingerprint, not file body).
+        self._gerber_imports = GerberImportRepo(db)
         self._calculator = calculator
 
     # -- create ---------------------------------------------------------------
@@ -753,6 +757,49 @@ class ReliabilityComponentService:
             duplicate_of=prior["id"] if prior else None,
         )
         return BomImport.model_validate(created)
+
+    async def record_gerber_import(
+        self,
+        *,
+        document_id: str,
+        filename: str,
+        sha256: str,
+        statistics: Optional[dict[str, Any]] = None,
+        skipped: Optional[list[dict[str, Any]]] = None,
+        warnings: Optional[list[str]] = None,
+        created_component_ids: Optional[list[str]] = None,
+    ) -> Optional[GerberImport]:
+        """Persist the Gerber a set of component rows came from -- the Gerber-
+        upload counterpart to record_bom_import above. Same reasoning throughout
+        (not repeated here): called AFTER the rows are created so
+        created_component_ids is complete; returns None if the parent document
+        does not exist; duplicate detection (by sha256, scoped to this document)
+        records `duplicate_of` rather than blocking; projectId is inherited from
+        the parent document, never client-supplied.
+
+        Like BomImport there is no file body stored -- only a byte-level sha256
+        fingerprint -- and, unlike BomImport, no column mapping (a Gerber's
+        component attributes are self-describing). See models/gerber_import.py.
+        """
+        parent = await self._docs.get(document_id)
+        if parent is None:
+            return None
+        project_id = parent["projectId"]
+
+        prior = await self._gerber_imports.find_by_hash(document_id, sha256)
+
+        created = await self._gerber_imports.create(
+            document_id=document_id,
+            project_id=project_id,
+            filename=filename,
+            sha256=sha256,
+            statistics=statistics,
+            skipped=skipped,
+            warnings=warnings,
+            created_component_ids=created_component_ids,
+            duplicate_of=prior["id"] if prior else None,
+        )
+        return GerberImport.model_validate(created)
 
     # -- reuse / import from another analysis (Feature 5A) --------------------
 

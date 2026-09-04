@@ -27,6 +27,7 @@ PREFIX
         POST   /api/v1/reliability-standards/{document_id}/components/draft
         POST   /api/v1/reliability-standards/{document_id}/components/parse-netlist
         POST   /api/v1/reliability-standards/{document_id}/components/import-bom
+        POST   /api/v1/reliability-standards/{document_id}/components/import-gerber
         GET    /api/v1/reliability-standards/{document_id}/components
         GET    /api/v1/reliability-standards/{document_id}/netlist-imports
         GET    /api/v1/reliability-standards/{document_id}/netlist-imports/latest
@@ -79,6 +80,7 @@ from app.models.reliability_component import (
     ComponentUpdate,
 )
 from app.services.bom_parser import BomParseError, parse_bom_content
+from app.services.gerber_parser import GerberParseError, parse_gerber_content
 from app.services.netlist_parser import NetlistParseError, parse_netlist_content
 from app.services.reliability_component_service import ReliabilityComponentService
 
@@ -554,6 +556,163 @@ async def import_bom(
         "errors": errors,
         "warnings": response_warnings,
         "bomImportId": bom_import_id,
+        "duplicateOf": duplicate_of,
+        "statistics": statistics,
+    }
+
+
+@router.post(
+    "/reliability-standards/{document_id}/components/import-gerber",
+    status_code=status.HTTP_201_CREATED,
+)
+async def import_gerber(
+    document_id: str,
+    file: Annotated[
+        UploadFile,
+        File(description="Gerber X2/X3 file with component (assembly) data, or "
+                         "a .zip of Gerber files"),
+    ],
+    user: Annotated[dict, Depends(verify_supabase_token)],
+    svc: Annotated[ReliabilityComponentService, Depends(get_reliability_component_service)],
+) -> dict:
+    """Parse an uploaded Gerber file (or .zip of Gerber files) and MERGE a draft
+    component for every reference designator found in its X2/X3 component
+    attributes (%TO.C / .CVal / .CMfr / .CMPN / ...) -- the Gerber-upload
+    counterpart to parse-netlist and import-bom above.
+
+    Same shape (multipart upload -> parse -> merge by RefDes -> record
+    provenance -> respond) and the SAME merge semantics as the other importers:
+    a RefDes already in the document whose value changed is UPDATED (old data
+    replaced, computed rows revert to draft), an unchanged one is left alone, a
+    new one is created, and a row absent from the file is reported in
+    `notInFile`. Classification reuses the BOM importer's deterministic + LLM
+    pipeline keyed off the RefDes prefix (see app/services/gerber_parser.py), so
+    a Gerber row and a BOM row for the same part resolve identically.
+
+    WHAT GERBER CAN AND CANNOT PROVIDE. Only X2/X3 ATTRIBUTE data is read, never
+    stroked silkscreen text. A file that carries only %TO.C (RefDes + placement)
+    yields rows with an empty value/mfr/mpn -- normal, not an error; a full X3
+    assembly export additionally fills value/manufacturer/MPN. A file with no
+    component attributes at all imports nothing and says so in `warnings`.
+
+    THE SOURCE FILE IS FINGERPRINTED, NOT STORED (same posture as import-bom):
+    GerberImport keeps a byte-level sha256 of the upload (for `duplicateOf`
+    detection) plus the parser's statistics/skipped/warnings, not the file body
+    -- a Gerber package is often a multi-megabyte .zip. Recorded AFTER the rows
+    exist, best-effort, so a provenance-write failure never turns a successful
+    import into an error. A malformed/empty upload -> 422; a missing parent
+    document -> 404.
+    """
+    logger.info(
+        f"🔵 [RELIABILITY-STD] POST /reliability-standards/{document_id}"
+        f"/components/import-gerber - User: {user['email']}, File: {file.filename}"
+    )
+
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Uploaded file is empty.",
+        )
+
+    # Hash the RAW BYTES, before any parse -- same reasoning as import-bom:
+    # stable regardless of whether the upload is a single .gbr or a .zip.
+    content_sha256 = hashlib.sha256(raw).hexdigest()
+    filename = file.filename or "board.gbr"
+
+    try:
+        parsed = await parse_gerber_content(raw, filename)
+    except GerberParseError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=exc.message
+        )
+
+    # MERGE the parsed rows into the document by RefDes -- the parser emits the
+    # same draft-payload shape as bom_parser, so this maps identically.
+    merged = await svc.merge_components(
+        document_id=document_id,
+        incoming=[
+            {
+                "name": p["name"],
+                "value": p.get("valueModel"),
+                "request": p["request"],
+                "quantity": p.get("quantity", 1),
+                "manufacturer": p.get("manufacturer"),
+                "mpn": p.get("mpn"),
+                "status": "draft",
+            }
+            for p in parsed["components"]
+        ],
+    )
+    if merged is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Document not found"
+        )
+    created: list = merged["created"]   # API-shaped dicts
+    updated: list = merged["updated"]
+    errors: list = []
+    skipped: list = list(parsed["skipped"])
+
+    needs_review = [
+        c["id"] for c in (created + updated)
+        if (c.get("request") or {}).get("needs_review")
+    ]
+
+    statistics = {
+        **parsed["statistics"],
+        "created": len(created),
+        "updated": len(updated),
+        "unchanged": merged["unchanged"],
+        "not_in_file": len(merged["notInFile"]),
+        "computed_cleared": merged["computedCleared"],
+        "create_errors": len(errors),
+        "skipped": len(skipped),
+    }
+
+    # Record the source file's fingerprint, AFTER the rows exist. Best-effort on
+    # purpose, same posture as parse-netlist / import-bom.
+    gerber_import_id = None
+    duplicate_of = None
+    response_warnings = list(parsed["warnings"])
+    try:
+        record = await svc.record_gerber_import(
+            document_id=document_id,
+            filename=filename,
+            sha256=content_sha256,
+            statistics=statistics,
+            skipped=skipped,
+            warnings=parsed["warnings"],
+            created_component_ids=[c["id"] for c in created] + [c["id"] for c in updated],
+        )
+    except Exception as e:
+        logger.error("import-gerber: failed to record Gerber import: %s", e)
+        response_warnings.append(
+            "The component rows were created, but the source Gerber could not be "
+            "saved for traceability."
+        )
+    else:
+        if record is not None:
+            gerber_import_id = record.id
+            duplicate_of = record.duplicate_of
+            if duplicate_of:
+                response_warnings.append(
+                    "This Gerber has already been imported into this document. "
+                    "The rows above are in addition to any created previously."
+                )
+
+    return {
+        "filename": filename,
+        "created": created,
+        "updated": updated,
+        "unchanged": merged["unchanged"],
+        "computedCleared": merged["computedCleared"],
+        "importedNames": merged["importedNames"],
+        "notInFile": merged["notInFile"],
+        "skipped": skipped,
+        "needsReview": needs_review,
+        "errors": errors,
+        "warnings": response_warnings,
+        "gerberImportId": gerber_import_id,
         "duplicateOf": duplicate_of,
         "statistics": statistics,
     }
