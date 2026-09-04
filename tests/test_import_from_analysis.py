@@ -22,6 +22,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 
 from app.engine.ports import ModuleTaxonomyAdapter
 from app.repositories.effects_repo import EffectsRepo
+from app.repositories.reliability_component_repo import ReliabilityComponentRepo
 from app.repositories.reliability_document_repo import ReliabilityDocumentRepo
 from app.models.failure_rate import FailureRateRequest
 from app.services.failure_rate_service import FailureRateService
@@ -174,6 +175,49 @@ def test_existing_refdes_updated_on_value_change(run):
         assert updated["valueModel"] == "NEW"
         assert updated["status"] == "computed"
         assert result["computedCleared"] == 1
+    run(body)
+
+
+def test_same_value_backfills_metadata_and_null_never_wipes(run):
+    """merge_components: a same-value re-import must BACKFILL/OVERWRITE metadata
+    (MPN/manufacturer) the row lacks -- the netlist-then-BOM case that dropped the
+    MPN -- and a later metadata-less re-import must NEVER wipe it."""
+    async def body(db, svc, docs):
+        doc = await _make_doc(docs)
+        comps = ReliabilityComponentRepo(db)
+
+        # 1) netlist-like import: a value, but no MPN/manufacturer.
+        first = await svc.merge_components(document_id=doc, incoming=[
+            {"name": "R1", "value": "10k", "request": {}, "status": "draft"},
+        ])
+        assert len(first["created"]) == 1
+        assert first["created"][0]["mpn"] is None
+
+        # 2) BOM-like import: SAME RefDes, SAME value, now WITH metadata. Value is
+        #    unchanged, so previously the row was left alone and the MPN was lost.
+        #    Now the row must be UPDATED (highlighted) with the metadata backfilled,
+        #    while its status stays 'draft' (part unchanged -> no recompute).
+        second = await svc.merge_components(document_id=doc, incoming=[
+            {"name": "R1", "value": "10k", "manufacturer": "Yageo",
+             "mpn": "RC0805FR-0710KL", "request": {}, "status": "draft"},
+        ])
+        assert second["created"] == []
+        assert second["unchanged"] == 0
+        assert len(second["updated"]) == 1
+        assert second["updated"][0]["mpn"] == "RC0805FR-0710KL"
+        assert second["updated"][0]["manufacturer"] == "Yageo"
+        assert second["computedCleared"] == 0     # part unchanged -> nothing cleared
+
+        # 3) netlist-like re-import: SAME value, NO metadata. Must be a no-op that
+        #    KEEPS the existing MPN (a null incoming field never clears it).
+        third = await svc.merge_components(document_id=doc, incoming=[
+            {"name": "R1", "value": "10k", "request": {}, "status": "draft"},
+        ])
+        assert third["updated"] == []
+        assert third["unchanged"] == 1
+        rows = await comps.list_by_document(doc)
+        assert rows[0]["mpn"] == "RC0805FR-0710KL"
+        assert rows[0]["manufacturer"] == "Yageo"
     run(body)
 
 

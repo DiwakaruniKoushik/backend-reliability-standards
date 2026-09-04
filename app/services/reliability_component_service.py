@@ -331,10 +331,16 @@ class ReliabilityComponentService:
 
         The rule (see the merge-import spec):
           - name NOT in the document                -> CREATE it            (new)
-          - name in the document, no incoming value -> leave alone      (unchanged)
-          - name in the document, value UNCHANGED   -> leave alone      (unchanged)
+          - name in the document, value UNCHANGED   -> keep the value, computed
+                FIT and classification, but BACKFILL/OVERWRITE the metadata
+                (MPN / manufacturer) the incoming carries; a null/blank incoming
+                field keeps the existing value, so a metadata-less re-import (a
+                netlist over a BOM row) never wipes an MPN. Reported as `updated`
+                (and highlighted) only if a field actually changed, else
+                `unchanged`.
           - name in the document, value CHANGED     -> REPLACE the row   (updated)
-        `value` is the trigger, compared via _norm_value (trim + case-insensitive).
+        `value` is the change trigger, compared via _norm_value (trim + case-
+        insensitive); metadata is merged independently of it, per the rule above.
         A REPLACE overwrites the row with the incoming data: any import-owned
         field the incoming does not carry is dropped (that is the intended "old
         metadata is deleted"), and because the value -- hence the part -- changed,
@@ -412,12 +418,39 @@ class ReliabilityComponentService:
                 order_cursor += 1
                 continue
 
-            # Name exists: the value is the sole change trigger.
-            if value is None or str(value).strip() == "":
-                unchanged += 1          # no value signal -> leave alone
-                continue
-            if _norm_value(value) == _norm_value(old.get("valueModel")):
-                unchanged += 1          # same part -> leave alone, no highlight
+            # Name exists. The VALUE decides whether this is the same physical
+            # part; metadata (MPN / manufacturer) is merged separately below.
+            value_present = value is not None and str(value).strip() != ""
+            value_changed = (
+                value_present
+                and _norm_value(value) != _norm_value(old.get("valueModel"))
+            )
+
+            if not value_changed:
+                # SAME PART (value unchanged, or the import carries no value):
+                # the part -- hence its computed FIT and classification -- is
+                # left intact. But a later import may carry metadata this row
+                # lacks: a netlist has no MPN/manufacturer; a BOM imported over
+                # it afterwards does. OVERWRITE each metadata field the incoming
+                # PROVIDES, and NEVER clear one it omits -- a null/blank incoming
+                # field keeps the existing value, so a metadata-less re-import
+                # (a netlist over a BOM row) cannot wipe an MPN. The value itself
+                # is never touched here, so the existing value is always kept.
+                # A row that actually gains/changes metadata is reported in
+                # `updated` so the grid highlights it exactly like a value-change
+                # merge; one that changes nothing stays `unchanged`.
+                patch: dict[str, Any] = {}
+                inc_mfr = it.get("manufacturer")
+                if inc_mfr not in (None, "") and inc_mfr != old.get("manufacturer"):
+                    patch["manufacturer"] = inc_mfr
+                inc_mpn = it.get("mpn")
+                if inc_mpn not in (None, "") and inc_mpn != old.get("mpn"):
+                    patch["mpn"] = inc_mpn
+                if patch:
+                    to_update.append((old["id"], patch))
+                    updated_ids.append(old["id"])
+                else:
+                    unchanged += 1
                 continue
 
             # Value changed -> REPLACE this row wholesale with the incoming data.
