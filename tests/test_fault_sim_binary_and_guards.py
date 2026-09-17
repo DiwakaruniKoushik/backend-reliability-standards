@@ -31,6 +31,7 @@ from app.services.executors import (
     LocalExecutor,
 )
 from app.services.simulators import ltspice
+from app.services.simulators.base import EngineCapabilities
 from app.services.simulators.ltspice import (
     MAX_RAW_BYTES,
     RUNAWAY_MB_PER_S,
@@ -40,6 +41,7 @@ from app.services.simulators.ltspice import (
     measure_signal,
     parse_raw,
 )
+from app.services.simulators.per_deck import PerDeckEngine
 
 # spicelib is a hard dependency of ltspice.parse_raw, so importing it here for
 # the WRITE side cannot newly skip these tests -- collection would already have
@@ -291,15 +293,21 @@ def test_local_executor_calibrates_fault_budget_from_the_golden(
     runtime sets their timeout. Golden itself always gets the absolute cap."""
     calls: list[tuple[bool, int]] = []
 
-    class StubSim:
-        def run(self, netlist, *, tsettle, signals, workdir, timeout,
-                raw_budget, is_golden):
+    class StubEngine(PerDeckEngine):
+        name = "stub"
+        capabilities = EngineCapabilities(
+            signal_kinds=frozenset({"v", "vdiff", "i"}),
+            analyses=frozenset({"tran"}),
+        )
+
+        def run_deck(self, netlist, *, tsettle, signals, workdir, timeout,
+                     raw_budget, is_golden):
             calls.append((is_golden, raw_budget))
             size = golden_mb * MB if is_golden else 0
             return SimResult("ok", seconds=1.0, raw_bytes=size)
 
     decks = [Deck(0, "golden", _NET), Deck(1, "f1", _NET), Deck(2, "f2", _NET)]
-    LocalExecutor(simulator=StubSim()).execute(
+    StubEngine().run_campaign(
         decks, tsettle=0.0, signals=_SIGNALS, workdir=tmp_path)
 
     assert calls[0] == (True, MAX_RAW_BYTES)         # golden: absolute cap

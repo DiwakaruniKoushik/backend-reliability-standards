@@ -44,28 +44,15 @@ from app.services.simulators.ltspice import (
     SimResult,
     SimulatorUnavailable,
 )
+from app.services.simulators.per_deck import (
+    FAULT_TIMEOUT_FACTOR,
+    FAULT_TIMEOUT_FLOOR,
+    GOLDEN_TIMEOUT,
+    RUNAWAY_FLOOR_BYTES,
+    RUNAWAY_GOLDEN_MULTIPLE,
+)
 
 logger = logging.getLogger(__name__)
-
-#: Ceiling for the fault-free run. Generous, because it has nothing to be
-#: measured against yet -- there is no "normal" for this circuit until it
-#: finishes, so the only safe bound is an absolute one.
-GOLDEN_TIMEOUT = 600.0
-#: Each fault is bounded relative to the fault-free run of the SAME circuit: a
-#: fault that takes many times longer than healthy is not converging, whatever
-#: "slow" means for this netlist. The floor keeps a fast circuit from giving
-#: every fault an unusably tight budget.
-FAULT_TIMEOUT_FLOOR = 30.0
-FAULT_TIMEOUT_FACTOR = 6.0
-
-#: A fault's `.raw` is bounded relative to the fault-free run of the SAME
-#: circuit, the same way its runtime is: a fault whose output balloons past a
-#: few times the healthy circuit's is diverging, whatever "large" means for this
-#: netlist -- and a big-but-healthy circuit, having no fault, never trips it.
-#: The floor keeps a tiny healthy `.raw` from handing every fault an unusably
-#: small budget; MAX_RAW_BYTES still caps it from above.
-RUNAWAY_GOLDEN_MULTIPLE = 4
-RUNAWAY_FLOOR_BYTES = 64 * 1024 * 1024
 
 #: How long the dispatcher waits for the paired machine to make PROGRESS before
 #: concluding it has stopped -- gone to sleep, lost its connection, crashed. It
@@ -108,44 +95,9 @@ class LocalExecutor:
                 signals: list[MeasurementSignal], workdir: Path,
                 progress: Optional[Callable[[int, int], None]] = None,
                 ) -> dict[int, SimResult]:
-        results: dict[int, SimResult] = {}
-        total = len(decks)
-        # The golden deck sets the budgets for the rest, so it must go first.
-        ordered = sorted(decks, key=lambda d: d.fault_id)
-        fault_timeout = FAULT_TIMEOUT_FLOOR
-        # Until the golden run proves the healthy output size, faults get the
-        # absolute cap; the golden run itself always gets the absolute cap.
-        fault_raw_budget = MAX_RAW_BYTES
-
-        for n, deck in enumerate(ordered, start=1):
-            is_golden = deck.fault_id == 0
-            timeout = GOLDEN_TIMEOUT if is_golden else fault_timeout
-            raw_budget = MAX_RAW_BYTES if is_golden else fault_raw_budget
-            try:
-                res = self.simulator.run(
-                    deck.netlist, tsettle=tsettle, signals=signals,
-                    workdir=workdir / f"deck_{deck.fault_id:04d}",
-                    timeout=timeout, raw_budget=raw_budget, is_golden=is_golden)
-            except MissingAnalysis as exc:
-                # A deck problem, not an environment one, so it becomes a FAILED
-                # result rather than aborting the executor. On the golden deck
-                # that is what the campaign's gate reads to stop with a reason;
-                # SimulatorUnavailable still propagates, because "no LTspice
-                # here" is not something a single deck can be judged on.
-                res = SimResult("failed", error=str(exc))
-            results[deck.fault_id] = res
-            if is_golden and res.status == "ok":
-                # Calibrate the fault budgets off the healthy run: its runtime
-                # bounds their time, its output size bounds their `.raw`.
-                fault_timeout = max(FAULT_TIMEOUT_FLOOR,
-                                    res.seconds * FAULT_TIMEOUT_FACTOR)
-                fault_raw_budget = min(
-                    MAX_RAW_BYTES,
-                    max(RUNAWAY_FLOOR_BYTES,
-                        RUNAWAY_GOLDEN_MULTIPLE * res.raw_bytes))
-            if progress:
-                progress(n, total)
-        return results
+        return self.simulator.run_campaign(
+            decks, tsettle=tsettle, signals=signals, workdir=workdir,
+            progress=progress)
 
 
 class AgentExecutor:
