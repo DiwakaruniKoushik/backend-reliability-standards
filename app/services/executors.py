@@ -126,16 +126,22 @@ class AgentExecutor:
     """
 
     def __init__(self, repo, *, runner_id: str, run_id: str, user_id: str,
-                 loop: asyncio.AbstractEventLoop):
+                 loop: asyncio.AbstractEventLoop,
+                 simulator_name: str = DEFAULT_SIMULATOR):
         self.repo = repo
         self.runner_id = runner_id
         self.run_id = run_id
         self.user_id = user_id
         self.loop = loop
+        # No engine object lives here -- the campaign runs on the paired
+        # machine, not in this process -- so the simulator this executor was
+        # dispatched for is recorded by name instead, the same way LocalExecutor
+        # records the engine it actually holds.
         #: Filled in from the runner's reply. Which machine, which LTspice --
         #: two engineers on different builds can legitimately disagree, and that
         #: has to be visible on the run rather than inferred later.
-        self.provenance: dict[str, Any] = {"ranOn": "runner", "runnerId": runner_id}
+        self.provenance: dict[str, Any] = {
+            "ranOn": "runner", "runnerId": runner_id, "simulator": simulator_name}
 
     def _await(self, coro, timeout: float = 30.0):
         return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout)
