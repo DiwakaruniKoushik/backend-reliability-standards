@@ -39,7 +39,6 @@ from app.services.simulators.ltspice import (
     MAX_RAW_BYTES,
     RUNAWAY_MB_PER_S,
     RUNAWAY_WINDOW,
-    LTspiceSimulator,
     MissingAnalysis,
     SimResult,
     SimulatorUnavailable,
