@@ -343,6 +343,20 @@ of conditionals: every registered dialect scores the netlist from its markers, t
 highest wins, and a tie or an all-zero result falls back to the project setting
 with the ambiguity reported. This is what keeps detection working at five dialects.
 
+**An unmarked deck is genuinely ambiguous, and that is not a detection defect.**
+Found during implementation: a plain LTspice-exported netlist carrying no
+`.backanno`, no `.asc` path comment and no `§` scores zero — because such a deck
+*is* valid input for both simulators, so no marker set can identify it without
+guessing. Detection recognises positively marked dialects and says honestly when
+it cannot tell. Altium decks are strongly marked; plain SPICE decks are not. So
+in a mixed project the unmarked ones are decided by the project setting, and the
+UI must say which happened:
+
+> Identified from your project setting, not from the file.
+
+Loosening the markers to force a verdict would trade an honest "not confident"
+for a confident guess. In a safety tool that is strictly worse.
+
 When file and setting disagree, the file wins and the mismatch is shown, never
 resolved silently:
 
