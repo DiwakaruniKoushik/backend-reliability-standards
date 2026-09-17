@@ -54,7 +54,7 @@ from app.services.fault_simulation_service import (
 )
 from app.services.simulators import SimulatorUnavailable, UnmeasurableSignal, find_ltspice
 from app.services.simulators.ltspice import can_measure_current, tran_directive
-from app.services.simulators.registry import get as _spec
+from app.services.simulators.registry import DEFAULT_SIMULATOR, get as _spec
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -127,7 +127,7 @@ async def capability(
         "hasNetlist": latest is not None,
         "netlistImportId": str(latest.get("id")) if latest else None,
         "simulatorAvailable": bool(exe or runner),
-        "simulator": _spec("ltspice").label if (exe or runner) else None,
+        "simulator": _spec(DEFAULT_SIMULATOR).label if (exe or runner) else None,
         "runsOn": where,
         "runner": ({"id": runner["id"], "hostname": runner["hostname"],
                     "ltspiceVersion": (runner.get("capabilities") or {}).get(

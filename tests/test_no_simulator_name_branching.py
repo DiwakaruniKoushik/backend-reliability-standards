@@ -1,9 +1,13 @@
 # tests/test_no_simulator_name_branching.py
-"""No code outside the registry and the plugin modules may branch on a
-simulator's name (spec 5.4).
+"""No code outside the registry and the plugin modules may name a simulator
+as a string literal (spec 5.4).
 
-Without this test such comparisons accumulate in services, routes and
-components, and adding the third simulator stops being a plugin change.
+The rule is "no simulator names in app/ at all", not "no comparisons". The
+first version of this guard only matched a name compared with `==`/`!=`/
+`in`/`is`, and it missed its own motivating offender -- a dict VALUE
+(`"simulator": "LTspice"`), not a comparison. Without a rule this broad,
+literal simulator names accumulate quietly in services, routes and
+components, and adding a third simulator stops being a plugin change.
 """
 from __future__ import annotations
 
@@ -19,12 +23,12 @@ ALLOWED = {
     Path("app/services/simulators/dialects/ltspice_dialect.py"),
 }
 
-#: A comparison against a literal simulator name, in any of the shapes it
-#: tends to take. Matching the NAMES rather than a keyword catches the ones
-#: spelled as dict lookups and membership tests too.
-_NAMES = r'"(?:ltspice|altium|ngspice)"|\'(?:ltspice|altium|ngspice)\''
-_BRANCH = re.compile(
-    rf"(?:==|!=|\bin\b|\bis\b)\s*(?:\[|\{{|\()?\s*(?:{_NAMES})", re.I)
+#: A simulator named as a string literal in code. Deliberately broader than a
+#: comparison: the offender this guard was written for was a dict VALUE
+#: (`"simulator": "LTspice"`), not an `==`, and a rule that only catches
+#: comparisons would have passed it. Docstring prose naming a simulator is
+#: unquoted and so is untouched.
+_LITERAL = re.compile(r"""['"](?:ltspice|altium|ngspice)['"]""", re.I)
 
 
 def _python_files():
@@ -41,10 +45,11 @@ def test_no_module_branches_on_a_simulator_name():
         for n, line in enumerate(text.split("\n"), start=1):
             if line.lstrip().startswith("#"):
                 continue
-            if _BRANCH.search(line):
+            if _LITERAL.search(line):
                 offenders.append(f"{rel}:{n}: {line.strip()}")
     assert not offenders, (
-        "Simulator names must not be compared outside the registry and plugin "
-        "modules -- add a capability or a Dialect method instead:\n  "
+        "Simulator names must not appear as string literals outside the "
+        "registry and plugin modules -- reach for a declared capability, a "
+        "Dialect method, or a registry lookup instead:\n  "
         + "\n  ".join(offenders)
     )
