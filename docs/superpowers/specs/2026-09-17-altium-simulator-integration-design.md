@@ -199,23 +199,46 @@ the API routes, the frontend, or the runner's job protocol.
 
 # 6. Execution: campaign-level
 
-`LTspiceEngine.run_campaign` **is the existing `LocalExecutor` loop, moved
-verbatim** — golden-first ordering, `GOLDEN_TIMEOUT`, the fault time budget
-calibrated off the golden run, and the `.raw` size budget. Those constants are
-LTspice-shaped (`raw_budget` has no Altium analogue), so they move with it.
+The existing `LocalExecutor` loop — golden-first ordering, `GOLDEN_TIMEOUT`, the
+fault time budget calibrated off the golden run, and the `.raw` size budget —
+moves **verbatim in its logic** into a reusable base:
+
+```python
+class PerDeckEngine:
+    """run_campaign for engines whose natural unit is one deck.
+
+    Owns golden-first ordering and the budget calibration. Subclasses implement
+    run_deck() and inherit the campaign behaviour unchanged.
+    """
+    def run_campaign(self, decks, *, tsettle, signals, workdir, progress): ...
+    def run_deck(self, netlist, *, tsettle, signals, workdir, timeout,
+                 raw_budget, is_golden) -> SimResult: ...   # abstract
+```
+
+It belongs here rather than inside LTspice because it is not LTspice-specific:
+ngspice, the likeliest third engine (§5.1), is per-deck too and inherits it free.
+`LTspiceEngine` extends it; `AltiumEngine` implements `run_campaign` directly,
+opening one session, running every deck in it and closing it — the prototype's
+proven path, including in-session retries and a fresh-session retry round for
+lost keystrokes.
 
 `LocalExecutor` shrinks to a `run_campaign` call plus provenance. `AgentExecutor`
 is unchanged except that its payload names the simulator.
 
-**The guard on this move:** the existing executor tests must pass untouched. If
-they need editing, the move is wrong, not the tests.
+**The guard on this move — stated accurately.** An earlier draft of this spec
+claimed the existing executor tests would pass untouched. That is false and was
+checked: `test_local_executor_calibrates_fault_budget_from_the_golden`
+(`tests/test_fault_sim_binary_and_guards.py:288`) constructs
+`LocalExecutor(simulator=StubSim())` where the stub exposes a per-deck `run()`,
+which is exactly the seam that moves. The real guard is therefore narrower and
+stricter:
 
-`AltiumEngine.run_campaign` opens one Altium session, runs every deck in it, and
-closes it — the prototype's proven path, including its in-session retries and
-fresh-session retry round for lost keystrokes.
+> That test's **assertions must not change by a character**. Only the object it
+> constructs may change — from `LocalExecutor` to a stub `PerDeckEngine` — and
+> the calibration it asserts must still hold. If an assertion needs editing, the
+> move is wrong, not the test.
 
-Per-deck execution is not lost: an engine whose natural unit is one deck simply
-loops inside `run_campaign`, which is exactly what LTspice's implementation does.
+Every other executor test must pass untouched.
 
 # 7. Injection and dialect
 
@@ -251,7 +274,8 @@ trailing unit letters, accept both micro code points (U+00B5 and U+03BC).
 
 Consequence to state plainly: saved LTspice runs with unit-suffixed drift values
 will produce different numbers after this fix. They change because they are
-currently wrong, and that belongs in release notes rather than being discovered.
+currently wrong. Accepted by the product owner on 2026-09-17: the application is
+still in its test phase, so no existing run needs preserving or migrating.
 
 **Both parsers mishandle the SPICE title line, in opposite directions.**
 
@@ -462,7 +486,9 @@ title commented  → ['CC','LL','RR','VV'];  CC value='1ÂµF'
 
 # 16. Testing
 
-- **Regression guard on §6:** existing executor tests pass unedited.
+- **Regression guard on §6:** every executor test passes untouched except
+  `test_local_executor_calibrates_fault_budget_from_the_golden`, whose
+  construction line changes and whose assertions must not.
 - **The §5.4 invariant:** a test failing on any simulator-name comparison outside
   the registry and plugin modules.
 - **Plugin conformance:** §14, run for every registered simulator.
@@ -483,8 +509,8 @@ title commented  → ['CC','LL','RR','VV'];  CC value='1ÂµF'
 
 | Risk | Mitigation |
 |---|---|
-| Moving budget logic out of `LocalExecutor` changes campaign behaviour | Existing tests must pass unedited |
-| `parse_value` fix changes saved LTspice results | True and intended; they are wrong today. Release notes |
+| Moving budget logic out of `LocalExecutor` changes campaign behaviour | Its test's assertions must survive character-identical; only what it constructs may change (§6) |
+| `parse_value` fix changes saved LTspice results | True and intended; they are wrong today. Accepted 2026-09-17 — test phase, no runs to preserve |
 | Abstraction built for two simulators fits the third badly | The dialect/engine split is justified against a real candidate (ngspice, §5.1), and §5.5 states the cost of adding one as a checkable target |
 | Simulator-name branches creep back in | The §5.4 test |
 | Altium file handles defeat cleanup | `Engine.close()` before cleanup, verified by test |
