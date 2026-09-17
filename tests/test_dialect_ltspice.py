@@ -22,6 +22,20 @@ RR W X 12k TC1=0 TC2=0
 .END
 """
 
+# Carries BOTH an LTspice marker (the .asc path comment and .backanno) AND an
+# Altium marker (.options MixedSimGenerated). The plain ALTIUM sample above
+# scores 0 from marker-ABSENCE alone -- LTspiceDialect never claims it whether
+# or not _FOREIGN exists -- so it cannot prove the guard does anything. This
+# one would score > 0 on markers alone if _FOREIGN were deleted.
+HYBRID = """* C:\\work\\board.asc
+V1 vcc 0 DC 5
+R1 vcc out 1k
+.options MixedSimGenerated
+.backanno
+.tran 0 1m 0 1u
+.end
+"""
+
 
 def test_it_recognises_its_own_dialect():
     assert LTspiceDialect().detect(LT) > 0
@@ -29,6 +43,10 @@ def test_it_recognises_its_own_dialect():
 
 def test_it_does_not_claim_an_altium_deck():
     assert LTspiceDialect().detect(ALTIUM) == 0
+
+
+def test_a_foreign_marker_overrides_ltspice_markers_it_also_carries():
+    assert LTspiceDialect().detect(HYBRID) == 0
 
 
 def test_a_section_sign_designator_maps_to_the_schematic_name():

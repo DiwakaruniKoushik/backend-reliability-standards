@@ -61,11 +61,11 @@ RUNAWAY GUARDS
       * a golden-relative budget the CALLER sets from the fault-free run's own
         size, so a fault whose `.raw` balloons past a few times the healthy
         circuit's is caught in seconds -- and a big healthy `.raw`, having no
-        fault to blow it up, never trips it (see executors.py);
+        fault to blow it up, never trips it (see per_deck.py's PerDeckEngine);
       * a growth-RATE backstop (RUNAWAY_MB_PER_S sustained over RUNAWAY_WINDOW)
         for the rare spiral that would reach the cap only after a long time.
     These three are heuristics; the real "never finishes" detector is the
-    golden-relative TIME limit in executors.py, left untouched.
+    golden-relative TIME limit in per_deck.py's PerDeckEngine, left untouched.
 """
 
 from __future__ import annotations

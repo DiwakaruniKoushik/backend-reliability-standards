@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Optional
 
+from app.services.simulators.base import Dialect, Engine
 from app.services.simulators.dialects.ltspice_dialect import LTspiceDialect
 from app.services.simulators.ltspice import LTspiceEngine
 
@@ -23,8 +24,8 @@ class SimulatorSpec:
     name: str
     #: Display only; safe to change.
     label: str
-    dialect: object
-    engine: Callable[[], object]
+    dialect: Dialect
+    engine: Callable[[], Engine]
     file_extensions: tuple[str, ...]
 
 

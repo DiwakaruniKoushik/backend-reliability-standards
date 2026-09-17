@@ -28,7 +28,6 @@ from app.services.executors import (
     RUNAWAY_FLOOR_BYTES,
     RUNAWAY_GOLDEN_MULTIPLE,
     Deck,
-    LocalExecutor,
 )
 from app.services.simulators import ltspice
 from app.services.simulators.base import EngineCapabilities
