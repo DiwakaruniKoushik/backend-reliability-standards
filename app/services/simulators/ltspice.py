@@ -75,28 +75,24 @@ import re
 import shutil
 import subprocess
 import time
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
 
 import numpy as np
 from spicelib import RawRead
 
+from app.services.simulators.base import (      # re-exported: these names are
+    MAX_RAW_BYTES,                              # imported from this module by
+    RUNAWAY_MB_PER_S,                           # executors.py, the tests and
+    RUNAWAY_WINDOW,                             # simulators/__init__.py
+    MissingAnalysis,
+    SimResult,
+    SimulatorUnavailable,
+    UnmeasurableSignal,
+)
+
 _CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
-#: Absolute cap on any `.raw`, healthy or faulted -- the backstop under the
-#: golden-relative budget the caller passes. A BINARY transient of a real
-#: circuit is far smaller than this; crossing it means the run is not
-#: converging. (Deliberately generous: the file is binary now, so this is a
-#: "clearly broken" threshold, not a "typical size" one.)
-MAX_RAW_BYTES = 4000 * 1024 * 1024
-#: Growth-rate backstop (heuristic). 50 MB/s of BINARY `.raw` is far more
-#: computed points per second than a real transient emits; only a degenerate
-#: timestep spiral sustains it. Measured as an AVERAGE over RUNAWAY_WINDOW
-#: seconds, so a single fast poll cannot trip it and a large-but-healthy run
-#: that writes steadily-but-slower (or simply finishes) is never false-killed.
-RUNAWAY_MB_PER_S = 50
-RUNAWAY_WINDOW = 3.0
 POLL_SECONDS = 0.25
 
 #: Elements LTspice reports a single branch current for, as I(<designator>).
@@ -136,24 +132,6 @@ def find_ltspice() -> Optional[str]:
     return shutil.which("LTspice") or shutil.which("ltspice")
 
 
-class SimulatorUnavailable(RuntimeError):
-    """LTspice is not installed where this code is running."""
-
-
-class UnmeasurableSignal(ValueError):
-    """A requested measurement LTspice cannot express."""
-
-
-class MissingAnalysis(ValueError):
-    """The deck carries no `.tran`, so there is nothing to run.
-
-    Raised rather than defaulted. A guessed time window is not a neutral choice
-    -- it is the single setting that decides whether a circuit's behaviour is
-    resolved at all -- and a guess that silently produced a flat trace is
-    exactly the failure this module now exists to prevent.
-    """
-
-
 def tran_directive(netlist: str) -> Optional[str]:
     """The deck's `.tran` line, or None.
 
@@ -175,23 +153,6 @@ def tran_directive(netlist: str) -> Optional[str]:
 #: not the megabytes of the raw -- so the storage cost stays negligible while
 #: the client-side zoom (FaultWaveChart) becomes worth having.
 WAVE_BUCKETS = 2000
-
-
-@dataclass
-class SimResult:
-    status: str                                   # "ok" | "failed"
-    measures: dict[str, float] = field(default_factory=dict)
-    warnings: list[str] = field(default_factory=list)
-    error: str = ""
-    seconds: float = 0.0
-    #: Final size of the `.raw` this run produced, in bytes. Zero when nothing
-    #: was written. The fault-free run's value calibrates the size budget for
-    #: the faults (executors.py), the same way `seconds` calibrates their time
-    #: budget.
-    raw_bytes: int = 0
-    #: signal key -> (t, y), downsampled. Kept so a fault can be plotted against
-    #: the golden run; the full .raw is megabytes and is discarded.
-    waves: dict[str, tuple[list[float], list[float]]] = field(default_factory=dict)
 
 
 def decimate(x: np.ndarray, y: np.ndarray,
