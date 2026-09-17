@@ -195,6 +195,30 @@ registry, discovery added to the runner agent, and a passing conformance run (§
 **Must not be required:** any change to `executors.py`, `fault_simulation_service.py`,
 the API routes, the frontend, or the runner's job protocol.
 
+### 5.5.1 Where that is true today, and where it is not
+
+Corrected after plan 1 shipped, because the claim above was measured and found
+overstated. It describes the finished state, not the state after plan 1.
+
+**True after plan 1 — the execution path is pluggable.** The campaign loop, the
+budget calibration and `LocalExecutor` are engine-agnostic; `app/` contains no
+simulator-name literal at all, enforced by a test; the registry resolves the
+engine; and a real LTspice campaign proves the refactor moved no numbers.
+
+**Not yet true.** Adding a third engine today would still touch:
+
+| Area | Why |
+|---|---|
+| `tests/test_no_simulator_name_branching.py` | a new plugin module must join `ALLOWED`, and its name join `_LITERAL` |
+| `app/api/v1/fault_simulation.py` | imports `find_ltspice`, `can_measure_current`, `tran_directive` straight from `ltspice.py` |
+| `SimulationRequest` / the route | has no `simulator` field, so nothing can *select* a second engine |
+| `app/engine/injection/*` | `strip_simulation_directives`, `normalize_designator`, `parse_cards` are LTspice-flavoured, and `Dialect.normalize`/`to_schematic`/`strip_analyses` have no call sites yet |
+| `check_signals` | declared but unwired, so a new engine's capabilities are decorative until it is called |
+| the runner path | `runner/jobrunner.py` constructs LTspice directly; `runner_repo` queries `capabilities.ltspice`; `executors.py` and the route key on `ltspiceVersion` |
+
+Plan 2 closes these. Stating it this way costs nothing and stops the next reader
+trusting a seam that is only half built.
+
 ---
 
 # 6. Execution: campaign-level
