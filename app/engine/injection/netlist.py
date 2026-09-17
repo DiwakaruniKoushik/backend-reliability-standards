@@ -136,6 +136,7 @@ def fmt(x: float) -> str:
 #: letter run as the key silently dropped the multiplier.
 _SCALES: tuple[tuple[str, float], ...] = (
     ("meg", 1e6),
+    ("mil", 25.4e-6),   # thousandth of an inch, matched before the bare 'm'
     ("f", 1e-15), ("p", 1e-12), ("n", 1e-9),
     ("u", 1e-6), ("µ", 1e-6), ("μ", 1e-6),
     ("m", 1e-3), ("k", 1e3), ("g", 1e9), ("t", 1e12),

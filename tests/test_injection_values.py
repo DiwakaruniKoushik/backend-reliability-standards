@@ -21,6 +21,9 @@ from app.engine.injection.netlist import parse_value
     ("4.7kOhm", 4700.0),
     ("1Meg", 1e6),           # 'meg' must beat 'm'
     ("1MegOhm", 1e6),
+    ("1meg", 1e6),           # lowercase 'meg' must still beat plain 'm'
+    ("1mil", 25.4e-6),       # SPICE 'mil' = one thousandth of an inch
+    ("2.5mil", 2.5 * 25.4e-6),
     ("1µF", 1e-6),           # U+00B5 MICRO SIGN
     ("1μF", 1e-6),      # U+03BC GREEK SMALL LETTER MU
     ("10", 10.0),
