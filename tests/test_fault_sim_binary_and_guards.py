@@ -237,7 +237,7 @@ def test_run_kills_a_fault_raw_that_blows_the_budget(tmp_path, monkeypatch):
         return _FakeProc([None])          # "runs" until killed
     _install_fake_ltspice(monkeypatch, fake_popen)
 
-    res = LTspiceSimulator(exe="X:/fake-ltspice.exe").run(
+    res = LTspiceSimulator(exe="X:/fake-ltspice.exe").run_deck(
         _NET, tsettle=0.0, signals=_SIGNALS, workdir=tmp_path,
         raw_budget=budget, is_golden=False)
 
@@ -254,7 +254,7 @@ def test_run_kills_a_golden_budget_blow_with_golden_wording(tmp_path, monkeypatc
         return _FakeProc([None])
     _install_fake_ltspice(monkeypatch, fake_popen)
 
-    res = LTspiceSimulator(exe="X:/fake-ltspice.exe").run(
+    res = LTspiceSimulator(exe="X:/fake-ltspice.exe").run_deck(
         _NET, tsettle=0.0, signals=_SIGNALS, workdir=tmp_path,
         raw_budget=budget, is_golden=True)
 
@@ -272,7 +272,7 @@ def test_run_parses_a_bounded_binary_raw_that_stops_growing(tmp_path, monkeypatc
         return _FakeProc([None, 0])       # one poll running, then it exits
     _install_fake_ltspice(monkeypatch, fake_popen)
 
-    res = LTspiceSimulator(exe="X:/fake-ltspice.exe").run(
+    res = LTspiceSimulator(exe="X:/fake-ltspice.exe").run_deck(
         _NET, tsettle=0.0, signals=_SIGNALS, workdir=tmp_path,
         raw_budget=MAX_RAW_BYTES, is_golden=False)
 

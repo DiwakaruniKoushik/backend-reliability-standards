@@ -85,11 +85,14 @@ from app.services.simulators.base import (      # re-exported: these names are
     MAX_RAW_BYTES,                              # imported from this module by
     RUNAWAY_MB_PER_S,                           # executors.py, the tests and
     RUNAWAY_WINDOW,                             # simulators/__init__.py
+    EngineCapabilities,
     MissingAnalysis,
     SimResult,
     SimulatorUnavailable,
     UnmeasurableSignal,
+    file_version,
 )
+from app.services.simulators.per_deck import PerDeckEngine
 
 _CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -391,10 +394,17 @@ def _runaway_reason(samples: list[tuple[float, int]], raw_budget: int,
     return None
 
 
-class LTspiceSimulator:
-    """Runs decks through a local LTspice."""
+class LTspiceEngine(PerDeckEngine):
+    """Runs decks through a local LTspice, one subprocess each."""
 
+    name = "ltspice"
     PARAMS = ["dc", "pp", "rms"]
+    capabilities = EngineCapabilities(
+        signal_kinds=frozenset({"v", "vdiff", "i"}),
+        analyses=frozenset({"tran"}),
+        exclusive=False,
+        headless=False,
+    )
 
     def __init__(self, exe: Optional[str] = None):
         self.exe = exe or find_ltspice()
@@ -403,7 +413,13 @@ class LTspiceSimulator:
     def available(self) -> bool:
         return bool(self.exe)
 
-    def run(self, netlist: str, *, tsettle: float, signals, workdir: Path,
+    def discover(self) -> Optional[str]:
+        return find_ltspice()
+
+    def version(self, exe: str) -> Optional[str]:
+        return file_version(exe)
+
+    def run_deck(self, netlist: str, *, tsettle: float, signals, workdir: Path,
             timeout: float = 600.0, capture_waves: bool = True,
             raw_budget: int = MAX_RAW_BYTES, is_golden: bool = False) -> SimResult:
         """Run one deck. `raw_budget` caps the `.raw` (the caller narrows it from
@@ -493,6 +509,10 @@ class LTspiceSimulator:
                 waves[s.key()] = decimate(x, arr)
         return SimResult("ok", measures=measures, warnings=warns, seconds=elapsed,
                          raw_bytes=raw_size, waves=waves)
+
+
+#: The name three call sites and several tests already import.
+LTspiceSimulator = LTspiceEngine
 
 
 def _kill(proc) -> None:
