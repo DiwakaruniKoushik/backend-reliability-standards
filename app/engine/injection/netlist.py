@@ -209,14 +209,28 @@ def strip_simulation_directives(text: str) -> tuple[str, list[str]]:
 
     Only TOP-LEVEL directives are scanned. Content behind `.include`/`.lib` is
     not followed here.
+
+    LINE 1 IS NEVER INSPECTED
+        SPICE line 1 is the deck's TITLE, not a command or directive, exactly
+        as parse_cards() treats it (see its own comment) -- whatever word it
+        starts with is text, not an instruction. Scanning it here used to strip
+        a title beginning with a word like "print" or "write" as a bare
+        control command. On its own that just mis-described a title line as
+        "removed"; composed with parse_cards() -- which unconditionally skips
+        index 0 as the title -- it silently deleted the deck's first real
+        component: parse_cards() skipped the (now-shifted) title-less line 0,
+        which was actually the first component.
     """
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     out: list[str] = []
     removed: list[str] = []
     control_depth = 0
 
-    for raw in lines:
+    for index, raw in enumerate(lines):
         line = raw.rstrip()
+        if index == 0:
+            out.append(line)
+            continue
         low = line.strip().lower()
         first = low.split()[0] if low else ""
         if first == ".control":
