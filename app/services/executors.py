@@ -51,6 +51,7 @@ from app.services.simulators.per_deck import (
     RUNAWAY_FLOOR_BYTES,
     RUNAWAY_GOLDEN_MULTIPLE,
 )
+from app.services.simulators.registry import DEFAULT_SIMULATOR, get
 
 logger = logging.getLogger(__name__)
 
@@ -78,26 +79,35 @@ class Deck:
 
 
 class LocalExecutor:
-    """Runs every deck in this process, one at a time.
+    """Runs a campaign in this process.
 
-    Serial by design: LTspice parallelises internally, and running several
-    instances against one machine makes each slower without finishing sooner.
+    WHERE, NOT WHICH
+        Which engine runs is the registry's decision; this class only knows that
+        it runs here rather than on a paired machine.
     """
 
-    def __init__(self, simulator: Optional[LTspiceSimulator] = None):
-        self.simulator = simulator or LTspiceSimulator()
+    def __init__(self, simulator=None, *, simulator_name: str = DEFAULT_SIMULATOR):
+        if simulator is None:
+            simulator = get(simulator_name).engine()
+        self.simulator = simulator
         #: Where these numbers came from. Read by the caller after execute() and
         #: stored on the run, because a coverage figure that cannot be traced to
         #: a simulator build is not evidence a reviewer can check.
-        self.provenance: dict[str, Any] = {"ranOn": "server"}
+        self.provenance: dict[str, Any] = {
+            "ranOn": "server", "simulator": getattr(simulator, "name", None)}
 
     def execute(self, decks: list[Deck], *, tsettle: float,
                 signals: list[MeasurementSignal], workdir: Path,
                 progress: Optional[Callable[[int, int], None]] = None,
                 ) -> dict[int, SimResult]:
-        return self.simulator.run_campaign(
-            decks, tsettle=tsettle, signals=signals, workdir=workdir,
-            progress=progress)
+        try:
+            return self.simulator.run_campaign(
+                decks, tsettle=tsettle, signals=signals, workdir=workdir,
+                progress=progress)
+        finally:
+            # A GUI engine holds its files open; the campaign's scratch
+            # directory cannot be removed until it lets go.
+            self.simulator.close()
 
 
 class AgentExecutor:
