@@ -130,18 +130,33 @@ def fmt(x: float) -> str:
     return "%.9g" % x
 
 
+#: SPICE scale prefixes, longest first so 'meg' is matched before 'm'.
+#: A token is a number, then at most one prefix, then an optional unit that
+#: carries no meaning here ('100nF' is 100 nano, not 100). Reading the whole
+#: letter run as the key silently dropped the multiplier.
+_SCALES: tuple[tuple[str, float], ...] = (
+    ("meg", 1e6),
+    ("f", 1e-15), ("p", 1e-12), ("n", 1e-9),
+    ("u", 1e-6), ("µ", 1e-6), ("μ", 1e-6),
+    ("m", 1e-3), ("k", 1e3), ("g", 1e9), ("t", 1e12),
+)
+
+
 def parse_value(token: str) -> float:
-    """Parse a SPICE value token ('2.2k', '100n', '1meg') to a float."""
-    m = re.match(r"^([-+0-9.eE]+)([a-zA-Zµ]*)$", token.strip())
+    """Parse a SPICE value token ('2.2k', '100nF', '1meg', '10mH') to a float.
+
+    The unit is ignored: SPICE reads the first valid scale prefix and discards
+    whatever follows, so '100nF' and '100n' are the same number.
+    """
+    m = re.match(r"^([-+0-9.eE]+)([a-zA-Zµμ]*)$", token.strip())
     if m is None:
         raise ValueError(f"cannot parse SPICE value token {token!r}")
     num = float(m.group(1))
-    suffix = m.group(2).lower()
-    scale = {
-        "": 1, "f": 1e-15, "p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6,
-        "m": 1e-3, "k": 1e3, "meg": 1e6, "g": 1e9, "t": 1e12,
-    }
-    return num * scale.get(suffix, 1.0)
+    rest = m.group(2).lower()
+    for prefix, scale in _SCALES:
+        if rest.startswith(prefix):
+            return num * scale
+    return num
 
 
 @dataclass
