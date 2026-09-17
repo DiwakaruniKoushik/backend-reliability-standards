@@ -74,8 +74,8 @@ class SimResult:
     seconds: float = 0.0
     #: Final size of the `.raw` this run produced, in bytes. Zero when nothing
     #: was written. The fault-free run's value calibrates the size budget for
-    #: the faults (executors.py), the same way `seconds` calibrates their time
-    #: budget.
+    #: the faults (per_deck.py's PerDeckEngine), the same way `seconds`
+    #: calibrates their time budget.
     raw_bytes: int = 0
     #: signal key -> (t, y), downsampled. Kept so a fault can be plotted against
     #: the golden run; the full .raw is megabytes and is discarded.
@@ -163,9 +163,13 @@ class Engine(Protocol):
 def check_signals(engine, signals) -> None:
     """Refuse a signal the engine cannot measure, BEFORE anything runs.
 
-    An engine that silently returns nothing for a signal it does not support
-    produces a campaign whose faults all look undetected -- a wrong answer
-    rather than a missing one, which is the failure `rules.py` already forbids.
+    NOT YET WIRED INTO THE CAMPAIGN PATH
+        There is only one engine today, and its signal support is already
+        enforced elsewhere (measure_signal's own UnmeasurableSignal), so no
+        production code calls this yet. It exists as scaffolding for when a
+        second engine with a genuinely different signal_kinds set shows up: at
+        that point a campaign needs an upfront check across ALL requested
+        signals, not just the ones the first engine happens to choke on.
     """
     kinds = engine.capabilities.signal_kinds
     for s in signals:
