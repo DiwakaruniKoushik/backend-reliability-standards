@@ -252,7 +252,12 @@ def parse_cards(netlist: str) -> list[Card]:
     depth = 0
     continuable = False
 
-    for raw in netlist.split("\n"):
+    for index, raw in enumerate(netlist.split("\n")):
+        # SPICE line 1 is the TITLE, never an element. LTspice writes it as a
+        # comment so this never showed there; Altium writes a bare title, which
+        # tokenized into a phantom component named after the project.
+        if index == 0:
+            continue
         s = raw.strip()
         if not s or s.startswith("*"):
             continuable = False
