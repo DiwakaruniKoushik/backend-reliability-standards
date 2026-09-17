@@ -1,0 +1,47 @@
+# app/services/simulators/dialects/ltspice_dialect.py
+"""LTspice-flavoured SPICE.
+
+Nothing here is new behaviour: it is the handling that was already spread across
+ltspice.py and the injection engine, named as a dialect so a second one can
+differ without either branching on a simulator name.
+"""
+from __future__ import annotations
+
+import re
+
+from app.engine.injection import strip_simulation_directives
+from app.engine.injection.netlist import normalize_designator
+from app.services.simulators.ltspice import prepare_deck
+
+#: Markers only LTspice writes. `.backanno` is emitted into every netlist it
+#: exports; the section sign appears in subcircuit instance names.
+_MARKERS = (
+    (re.compile(r"^\s*\.backanno\b", re.I | re.M), 3),
+    (re.compile(r"§"), 2),
+    (re.compile(r"^\*\s*[A-Za-z]:\\.*\.asc\s*$", re.M), 2),
+)
+
+#: Markers that mean this is NOT an LTspice deck, however LTspice-ish it looks.
+_FOREIGN = re.compile(r"MixedSimGenerated|=PLOT\(", re.I)
+
+
+class LTspiceDialect:
+    name = "ltspice"
+
+    def detect(self, netlist: str) -> int:
+        if _FOREIGN.search(netlist):
+            return 0
+        return sum(w for pat, w in _MARKERS if pat.search(netlist))
+
+    def normalize(self, netlist: str) -> str:
+        """Already the dialect every parser here was written against."""
+        return netlist
+
+    def to_schematic(self, card_name: str) -> str:
+        return normalize_designator(card_name)
+
+    def request_outputs(self, netlist: str, signals) -> str:
+        return prepare_deck(netlist, signals)
+
+    def strip_analyses(self, netlist: str) -> tuple[str, list[str]]:
+        return strip_simulation_directives(netlist)
