@@ -56,13 +56,16 @@ Every claim below was measured, not assumed. Observed output is in §15.
 | # | Question | Finding |
 |---|---|---|
 | E1 | Do Altium traces feed SB-FMEDA's measurement code? | **Yes, unchanged.** `measure_signal` and `decimate` consumed a real `.sdf`; `pp` matched the prototype's own parser exactly; `rms` 0.7068 ≈ 1/√2 for a 1 V sine. |
-| E2 | Can Altium probe device currents? | **No, and silently.** `I(RR1)`, `I(CC1)`, `I(VVin)`, `@RR1[i]` and a 0 V sense source all produced no wave. Every deck reported `ok`. |
+| E2 | Can Altium probe device currents? | **Originally reported "No, and silently"**: `I(RR1)`, `I(CC1)`, `I(VVin)`, `@RR1[i]` and a 0 V sense source all produced no wave while every deck reported `ok`. **Correction (2026-09-18): that finding was wrong.** All four probes were written against the netlist CARD name (`RR1`); Altium's `.PROBE` directives take the SCHEMATIC designator (`R1`) instead — Altium doubles the device letter only on the element card, never in the probe it accepts. Altium's own exporter proves it: a real export pairs card `RR1 A B 1k TC1=0 TC2=0` with probe `.PROBE {i(R1)} =PLOT(1) =AXIS(2) =UNITS(A)`. Re-verified against a real Altium run: `.PROBE {i(R1)}` / `.PROBE {i(R2)}` returned waves `['i(r1)', 'i(r2)', 'time', 'v(mid)']`. **Yes** — device currents are measured like any other signal once probed under the schematic name (see `AltiumDialect.request_outputs` / `AltiumEngine._measure`). |
 | E3 | Does the injection engine handle an Altium deck? | **No.** Title line became a phantom resistor; `.PROBE` lines stripped; `apply_fault` raised on `1µF`. |
 | E4 | Does the component parser handle an Altium deck? | **No.** `NetlistParseError` — rejected at upload, loudly. |
 | E5 | Can spicelib read an Altium deck at all? | **Yes**, once line 1 is a comment. Then: designators doubled (`RR`, `CC`), and `µ` mangled to `Âµ` by spicelib's encoding detection. |
 
-E2 carries a caveat: it was tested with externally supplied `.nsx` decks. A current
-probe placed on an Altium schematic may behave differently; that was not tested.
+E2's original caveat noted it was tested only with externally supplied `.nsx` decks,
+and that a current probe placed on an Altium schematic itself might behave
+differently. That distinction turned out not to matter: the bug was the probe's
+device name (card vs. schematic), not where the deck came from, and the corrected
+probe form works on the externally supplied decks this design already targets.
 
 ## Decisions
 
@@ -72,7 +75,7 @@ probe placed on an Altium schematic may behave differently; that was not tested.
 | Where execution plugs in | Campaign-level protocol | Altium pays ~49 s of startup once per session. Per-deck, a 10-fault campaign costs ~8 min instead of ~100 s |
 | `parse_value` unit bug | Fix in the engine, with tests | It is wrong on the LTspice path today (§7.1) |
 | Simulator choice | Project setting defaults; the file decides | The parser runs at upload, before any simulation choice exists. But a file is evidence and a setting is a memory |
-| Device currents on Altium | Refuse up front, from declared capability | E2. A wrong answer is worse than a missing one — the rule already stated in `rules.py:59` |
+| Device currents on Altium | ~~Refuse up front, from declared capability~~ Superseded 2026-09-18: measure them, probed under the schematic designator | E2, as originally (mis)measured. A wrong answer is worse than a missing one — the rule already stated in `rules.py:59` — but E2 itself was the wrong answer: the probe was written with the netlist card name instead of the schematic designator Altium's `.PROBE` actually takes. Corrected, currents behave like any other signal (§11) |
 
 ---
 
@@ -145,7 +148,7 @@ code can act on it without knowing which engine it holds:
 ```python
 @dataclass(frozen=True)
 class EngineCapabilities:
-    signal_kinds: frozenset[str]   # {"v","vdiff"} Altium; {"v","vdiff","i"} LTspice
+    signal_kinds: frozenset[str]   # {"v","vdiff","i"} for both engines (§11)
     analyses: frozenset[str]       # {"tran"} for both today
     exclusive: bool                # GUI singleton -> machine-wide lock
     headless: bool                 # can run without a desktop session
@@ -153,9 +156,9 @@ class EngineCapabilities:
 ```
 
 `check_signals` then becomes one generic implementation: reject any signal whose
-kind is absent from `signal_kinds`, quoting `unsupported_reason`. Altium's refusal
-of currents (§11) needs no Altium-specific code path — it is a set membership test
-against declared data.
+kind is absent from `signal_kinds`, quoting `unsupported_reason`. A future engine
+that genuinely cannot measure some kind (§11) needs no engine-specific code path
+for that refusal — it is a set membership test against declared data.
 
 Likewise `exclusive` drives the runner lock, and `headless` decides whether an
 engine may run in the container rather than on a paired machine.
@@ -399,13 +402,26 @@ which engine produced it.
 
 `check_signals` rejects any signal kind absent from the engine's declared
 `signal_kinds`, before a campaign starts, raising the existing `UnmeasurableSignal`
-with the engine's own reason. For Altium that means `kind: "i"` (E2). It must never
-run and return nothing, which is what Altium does on its own.
+with the engine's own reason. This design originally scoped that mechanism around
+Altium refusing `kind: "i"` (E2) — device currents were measured as unsupported
+because every probe tried was written against the netlist CARD name (`RR1`, `CC1`,
+`VVin`) rather than the SCHEMATIC designator (`R1`, `C1`, `Vin`) Altium's `.PROBE`
+directives actually take. **Correction (2026-09-18):** that was a naming bug in how
+the probe was written, not a property of the simulator. Probed under the schematic
+name — `AltiumDialect.request_outputs` now runs a current signal's device through
+`to_schematic` before emitting `.PROBE {i(<name>)}`, and `AltiumEngine._measure`
+resolves the resulting `.sdf` wave under either the schematic or card spelling —
+device currents are measured on Altium exactly like a node voltage. `signal_kinds`
+for both engines is therefore `{"v", "vdiff", "i"}`; `unsupported_reason` stays as a
+mechanism (E2's original evidence is kept, corrected, in §2) for a future kind that
+turns out to be genuinely unsupported.
 
-Node voltages (`v`) and differential voltages (`vdiff`) work on both engines today.
+Node voltages (`v`), differential voltages (`vdiff`), and device currents (`i`)
+work on both engines today.
 
 A later option, explicitly out of scope: derive a resistor's current as `vdiff / R`,
-exact for resistors only.
+exact for resistors only — no longer needed for Altium specifically now that `i` is
+measured directly, but still a legitimate cross-engine convenience.
 
 # 12. Artifact lifecycle
 
@@ -464,8 +480,11 @@ registered engine and asserts:
 - every fault declared undetectable stays undetected, on every engine
 - measured values agree across engines within a stated tolerance
 - declared capabilities are truthful — a signal kind an engine claims to support
-  must actually come back with data, which is precisely what Altium fails for
-  currents and would otherwise have hidden
+  must actually come back with data. This is what originally caught Altium's own
+  bug the other way round: currents claimed unsupported (E2) were, once probed
+  under the schematic designator instead of the netlist card name, measurable
+  all along (corrected 2026-09-18, §11) — the same truthfulness check would
+  equally catch a real capability lie in either direction
 
 Registering a simulator without a passing conformance run is the one thing this
 architecture forbids. Where engines legitimately disagree, the suite records the
@@ -497,6 +516,14 @@ v_c.sdf -> ['time', 'v(mid)']      # .PROBE {I(VVsense)} dropped
 ```
 
 Both decks reported `ok`.
+
+**Correction (2026-09-18):** every spelling above probed the netlist CARD name
+(`RR1`, `VVsense`). Re-run with the SCHEMATIC designator instead —
+`.PROBE {i(R1)}` / `.PROBE {i(R2)}` — the waves came back:
+`['i(r1)', 'i(r2)', 'time', 'v(mid)']`. The original E2 log is kept above
+verbatim because it is what was actually run; the conclusion drawn from it
+("Altium cannot probe device currents") was wrong. See §11 and the Evidence
+table above.
 
 **E3** — `build_inventory` and `apply_fault`:
 
@@ -536,7 +563,10 @@ title commented  → ['CC','LL','RR','VV'];  CC value='1ÂµF'
   no rejection.
 - **Dialect detection:** every example deck, asserting the winning score and that
   an unrecognised deck falls back rather than guessing.
-- **Capability truthfulness:** a current signal raises before any session opens.
+- **Capability truthfulness:** `check_signals` accepts every signal kind an
+  engine declares in `signal_kinds` and rejects, before any session opens,
+  every kind that is not declared (superseded 2026-09-18: a current signal on
+  Altium is now one of the accepted kinds, not the rejected one — see §11).
 - **Cleanup:** after a campaign the work directory is gone — asserted on Altium,
   where open file handles make it able to fail.
 - **Back-compat:** an old runner pairing with `{ltspice: true}` still dispatches.

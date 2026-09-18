@@ -21,12 +21,22 @@ FAILURES ARE EXPLICIT, NEVER A SILENT EMPTY RESULT
     as "fault not detected" -- the worst failure this system can have, because
     it inflates the very coverage number this service exists to report.
 
-DEVICE CURRENTS ARE MEASURED AS UNSUPPORTED, NOT ASSUMED
-    Four probe syntaxes (`I(RR1)`, `I(CC1)`, `I(VVin)`, `@RR1[i]`) and a 0 V
-    sense source were all tried against a real Altium simulation. Every one
-    returned no wave while the deck itself reported success -- silence, not an
-    error, which is exactly the shape of failure a capability declaration has
-    to catch before a campaign ever starts (see `check_signals` in base.py).
+DEVICE CURRENTS WORK -- THE EARLIER "UNSUPPORTED" FINDING WAS A NAMING BUG
+    This module used to declare device currents unmeasurable: four probe
+    syntaxes (`I(RR1)`, `I(CC1)`, `I(VVin)`, `@RR1[i]`) and a 0 V sense source
+    were tried against a real Altium simulation, and every one returned no
+    wave while the deck itself reported success. That finding was wrong, not
+    Altium's limitation -- every probe was written with the CARD name
+    (`RR1`), but Altium's `.PROBE` directives take the SCHEMATIC designator
+    (`R1`); Altium doubles the device letter only on the element card, never
+    in the probe it accepts. Altium's own exporter proves it: a real export
+    pairs the card `RR1 A B 1k TC1=0 TC2=0` with the probe
+    `.PROBE {i(R1)} =PLOT(1) =AXIS(2) =UNITS(A)`. Re-run with the schematic
+    name: `.PROBE {i(R1)}` / `.PROBE {i(R2)}` returned waves
+    `['i(r1)', 'i(r2)', 'time', 'v(mid)']`. Currents are measured like any
+    other signal -- `request_outputs` (altium_dialect.py) emits the probe
+    under `to_schematic(device)`, and `_measure` below resolves the `.sdf`
+    wave under both the schematic and card name so a caller can pass either.
 """
 from __future__ import annotations
 
@@ -59,15 +69,6 @@ from app.services.simulators.ltspice import decimate, measure_signal
 #: arithmetic itself (measure_signal) is what must not be duplicated.
 PARAMS = ["dc", "pp", "rms"]
 
-_UNSUPPORTED_CURRENT = (
-    "Altium's simulator returns no wave for a device current probe -- "
-    "I(RR1), I(CC1), I(VVin) and @RR1[i] plus a 0 V sense source were all "
-    "tried and every one silently produced nothing while the deck reported "
-    "success. Measure a node voltage instead, or run this campaign on "
-    "LTspice."
-)
-
-
 class AltiumEngine:
     """Drives Altium through `batch.simulate_batch` for a whole campaign."""
 
@@ -77,11 +78,15 @@ class AltiumEngine:
     #: two campaigns at once on one machine would fight over focus. Needs an
     #: interactive desktop session (headless=False) -- there is no batch mode.
     capabilities = EngineCapabilities(
-        signal_kinds=frozenset({"v", "vdiff"}),
+        signal_kinds=frozenset({"v", "vdiff", "i"}),
         analyses=frozenset({"tran"}),
         exclusive=True,
         headless=False,
-        unsupported_reason={"i": _UNSUPPORTED_CURRENT},
+        #: Empty today -- device currents (the only kind that ever needed an
+        #: entry) are measurable once probed under the schematic designator
+        #: (see the module docstring). Kept, not deleted: the mechanism is
+        #: still how a future unsupported kind would explain itself.
+        unsupported_reason={},
     )
 
     def __init__(self, exe: Optional[str] = None, work_root: Optional[Path] = None,
@@ -165,6 +170,27 @@ class AltiumEngine:
                                              signals, tsettle)
                 for deck in decks}
 
+    def _current_key(self, data, s: MeasurementSignal) -> str:
+        """Which `.sdf` wave name answers a current signal.
+
+        `request_outputs` (altium_dialect.py) always probes a current under
+        the SCHEMATIC designator -- that is the only name Altium's `.PROBE`
+        accepts -- so that is the name the `.sdf` actually carries (Altium
+        lower-cases it: `i(r1)`). A signal built from the BOM already names
+        the device that way, but one built by reading the netlist directly
+        may instead carry the CARD name (`RR1`), so the schematic form is
+        tried first and the card form is the fallback -- resolving either
+        spelling a caller might pass. If neither wave exists, `s.key()` (the
+        name as the caller wrote it) is returned unchanged so `data.require`
+        raises with an explicit, honest error rather than this method
+        guessing a wave that was never written.
+        """
+        device = s.device or s.a
+        schematic_key = f"i({self._dialect.to_schematic(device)})"
+        if data.get(schematic_key) is not None:
+            return schematic_key
+        return s.key()
+
     def _measure(self, deck_result: Optional[DeckResult],
                 signals: list[MeasurementSignal], tsettle: float) -> SimResult:
         """One deck's `.sdf` -> `SimResult`, or an explicit failure.
@@ -191,7 +217,8 @@ class AltiumEngine:
         waves: dict[str, tuple[list[float], list[float]]] = {}
         for s in signals:
             try:
-                wave = data.require(s.key())
+                key = self._current_key(data, s) if s.kind == "i" else s.key()
+                wave = data.require(key)
             except SdfError as exc:
                 return SimResult("failed", error=str(exc),
                                  seconds=deck_result.seconds)

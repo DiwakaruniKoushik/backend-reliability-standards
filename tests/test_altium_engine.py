@@ -2,12 +2,11 @@
 """Altium as an engine plugin. What can be asserted without opening Altium."""
 from __future__ import annotations
 
-import pytest
+import struct
 
 from app.models.fault_simulation import MeasurementSignal
 from app.services.simulators.altium.engine import AltiumEngine
 from app.services.simulators.base import check_signals
-from app.services.simulators.ltspice import UnmeasurableSignal
 from app.services.simulators.registry import REGISTRY, get
 
 
@@ -17,19 +16,20 @@ def test_it_is_registered_under_a_stable_name():
     assert ".nsx" in get("altium").file_extensions
 
 
-def test_it_declares_that_it_cannot_measure_device_currents():
-    """Measured, not assumed: four probe syntaxes plus a 0 V sense source all
-    returned no wave while the deck reported ok. Silence is the danger."""
+def test_it_declares_that_it_can_measure_device_currents():
+    """The earlier "unsupported" finding was a naming bug, not a simulator
+    limit: every probe was written with the CARD name (RR1) when Altium's
+    `.PROBE` directives take the SCHEMATIC designator (R1). Probed correctly,
+    currents return a wave like any other signal (see engine.py's module
+    docstring)."""
     caps = AltiumEngine.capabilities
-    assert "i" not in caps.signal_kinds
-    assert {"v", "vdiff"} <= caps.signal_kinds
-    assert "i" in caps.unsupported_reason
+    assert "i" in caps.signal_kinds
+    assert {"v", "vdiff", "i"} <= caps.signal_kinds
 
 
-def test_a_current_signal_is_refused_before_anything_runs():
-    with pytest.raises(UnmeasurableSignal):
-        check_signals(AltiumEngine(exe="X:/fake/X2.exe"),
-                      [MeasurementSignal(kind="i", a="RR1", device="RR1")])
+def test_a_current_signal_is_accepted():
+    check_signals(AltiumEngine(exe="X:/fake/X2.exe"),
+                  [MeasurementSignal(kind="i", a="RR1", device="RR1")])
 
 
 def test_a_voltage_signal_is_accepted():
@@ -97,3 +97,66 @@ def test_run_campaign_stages_a_deck_carrying_a_directive_for_each_measured_signa
                   if ln.strip().upper().startswith((".PROBE", ".PLOT"))]
     assert directives, "staged deck carries no output directive at all"
     assert any("MID" in d.upper() for d in directives)
+
+
+def _write_sdf(path, waves: dict[str, tuple[list[float], list[float]]]) -> None:
+    """A minimal `.sdf`: one paired (x, y) float64 block per wave, per the
+    format documented in altium/sdf.py's module docstring. Enough for
+    `read_sdf` to parse, not a full Altium export."""
+    total = sum(len(xs) for xs, _ in waves.values())
+    parts = [f"SDF: 1.0\nTotalPoints: {total}\n".encode("ascii")]
+    for name, (xs, ys) in waves.items():
+        parts.append((
+            f"Wave: {name}\n"
+            "WaveYUnitStr: A\n"
+            f"WavePoints: {len(xs)}\n"
+            "WaveIsXComplex: FALSE\n"
+            "WaveIsYComplex: FALSE\n"
+            "@\n"
+            "WaveDataStart\n"
+        ).encode("ascii"))
+        for x, y in zip(xs, ys):
+            parts.append(struct.pack("<dd", x, y))
+    path.write_bytes(b"".join(parts))
+
+
+def test_a_current_signal_resolves_against_its_schematic_named_sdf_wave(tmp_path):
+    """The `.sdf` Altium writes for a current probe issued under the
+    schematic designator carries a wave literally named `i(r1)` (Altium
+    lower-cases wave names -- see altium/sdf.py). A signal that names the
+    device `R1` (the schematic form a BOM-built plan carries) must resolve
+    against it, not fail as "not measured"."""
+    from app.services.simulators.altium.batch import DeckResult
+    from app.services.simulators.altium.engine import AltiumEngine as _Eng
+
+    sdf_path = tmp_path / "deck.sdf"
+    _write_sdf(sdf_path, {"i(r1)": ([0.0, 1e-3], [0.0, 0.5])})
+    deck_result = DeckResult(ran=True, status="ok", sdf_path=sdf_path)
+
+    result = _Eng(exe="X:/fake/X2.exe")._measure(
+        deck_result, [MeasurementSignal(kind="i", a="R1", device="R1")],
+        tsettle=0.0)
+
+    assert result.status == "ok", result.error
+    assert "i(R1).dc" in result.measures
+
+
+def test_a_current_signal_resolves_when_the_caller_passes_the_card_name(tmp_path):
+    """A caller that names the device by its netlist CARD (`RR1`) rather than
+    the schematic designator (`R1`) must still resolve: the `.sdf` only ever
+    carries the schematic name Altium was actually asked to probe (see
+    `AltiumDialect.to_schematic` / `request_outputs`), so the lookup must map
+    the card name through it rather than failing."""
+    from app.services.simulators.altium.batch import DeckResult
+    from app.services.simulators.altium.engine import AltiumEngine as _Eng
+
+    sdf_path = tmp_path / "deck.sdf"
+    _write_sdf(sdf_path, {"i(r1)": ([0.0, 1e-3], [0.0, 0.5])})
+    deck_result = DeckResult(ran=True, status="ok", sdf_path=sdf_path)
+
+    result = _Eng(exe="X:/fake/X2.exe")._measure(
+        deck_result, [MeasurementSignal(kind="i", a="RR1", device="RR1")],
+        tsettle=0.0)
+
+    assert result.status == "ok", result.error
+    assert "i(RR1).dc" in result.measures

@@ -81,6 +81,20 @@ def test_request_outputs_does_not_duplicate_a_signal_already_probed():
     assert out.count("V(Y)") == 1
 
 
+def test_request_outputs_probes_a_current_under_the_schematic_designator():
+    """A current probe must name the SCHEMATIC designator, never the netlist
+    card: Altium doubles the device letter onto the card (R1 -> RR1) but its
+    `.PROBE` directives take the schematic name -- a real Altium export pairs
+    card `RR1 A B 1k TC1=0 TC2=0` with probe
+    `.PROBE {i(R1)} =PLOT(1) =AXIS(2) =UNITS(A)`. Probing the card name
+    instead is exactly the earlier bug that was misread as "Altium cannot
+    measure currents" (see altium/engine.py's module docstring)."""
+    out = AltiumDialect().request_outputs(
+        ALTIUM, [MeasurementSignal(kind="i", a="RR1", device="RR1")])
+    assert ".PROBE {i(R1)} =PLOT(1) =AXIS(2) =UNITS(A)" in out
+    assert "i(RR1)" not in out
+
+
 def test_plot_directives_survive_stripping():
     """Altium writes EITHER `.PROBE` or `.PLOT` depending on version and
     configuration -- both are output requests, and both must survive

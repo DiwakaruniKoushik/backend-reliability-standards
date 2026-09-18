@@ -9,7 +9,14 @@ left unhandled:
     schematic name -- R1 -> RR1, IC -> XIC -- so a card in the netlist does not
     read the way the engineer who drew the schematic would recognise it, and
     BOM matching by name would miss. `to_schematic` undoes this, ported from
-    afsp/parse.py's `display_designator`.
+    afsp/parse.py's `display_designator`. The same doubling is why a device
+    CURRENT probe must be written against the schematic name, never the
+    card: Altium's `.PROBE` directives take `i(R1)`, not `i(RR1)` -- an
+    earlier attempt that probed the card name got no wave back and was
+    misread as "Altium cannot measure currents" (see altium/engine.py's
+    module docstring). `request_outputs` runs every current signal's device
+    through `to_schematic` before emitting its probe for exactly this
+    reason.
 
   * BARE TITLE. Line 1 is the SPICE title with no leading `*`, unlike
     LTspice's exported comment -- other SPICE tooling rejects that outright.
@@ -105,12 +112,30 @@ def _plotted(line: str) -> set[str]:
             for e in _PLOT_EXPR.findall(line)}
 
 
-def _signal_expr(signal) -> str:
-    """A MeasurementSignal as the SPICE expression Altium plots/probes."""
+def _signal_expr(signal, to_schematic) -> str:
+    """A MeasurementSignal as the SPICE expression Altium plots/probes.
+
+    A current probe takes the SCHEMATIC designator, never the netlist card
+    name: Altium doubles the device letter onto the card (`R1` -> `RR1`),
+    but its `.PROBE` directives are written against the schematic name it
+    was drawn with. A real Altium export proves it -- the card line reads
+    `RR1 A B 1k TC1=0 TC2=0` while the probe it emits for that same device
+    reads `.PROBE {i(R1)} =PLOT(1) =AXIS(2) =UNITS(A)`. `signal.device` (or
+    `.a` when `device` is unset) may be either spelling -- a BOM-built plan
+    already carries the schematic name, but a caller reading the netlist
+    directly may pass the card name -- so it is normalised through
+    `to_schematic` unconditionally; that call is a no-op on a name that is
+    already the schematic form (see `AltiumDialect.to_schematic`). The
+    lower-case `i(...)` (as opposed to voltage's upper-case `V(...)`) matches
+    the case Altium's own exporter writes for a current probe -- cosmetic
+    only, since `.sdf` wave names are lower-cased on the way in regardless
+    (see altium/sdf.py), but matching it keeps a written-out deck readable
+    against a real Altium export.
+    """
     if signal.kind == "vdiff":
         return f"V({signal.a},{signal.b})"
     if signal.kind == "i":
-        return f"I({signal.device or signal.a})"
+        return f"i({to_schematic(signal.device or signal.a)})"
     return f"V({signal.a})"
 
 
@@ -147,9 +172,14 @@ def _ensure_probed(netlist: str, exprs: list[str]) -> str:
     added: list[str] = []
     for expr in exprs:
         name = expr.strip()
-        units = "A" if name.upper().startswith("I(") else "V"
+        is_current = name.upper().startswith("I(")
+        units = "A" if is_current else "V"
+        #: Altium's own exporter pairs a current probe with AXIS(2), not the
+        #: AXIS(1) a voltage probe gets -- verified against a real export:
+        #: `.PROBE {i(R1)} =PLOT(1) =AXIS(2) =UNITS(A)`.
+        axis = "2" if is_current else "1"
         if name.lower() not in have:
-            added.append(f".PROBE {{{name}}} =PLOT(1) =AXIS(1) =UNITS({units})")
+            added.append(f".PROBE {{{name}}} =PLOT(1) =AXIS({axis}) =UNITS({units})")
             have.add(name.lower())
 
     if not seen_end:
@@ -221,7 +251,8 @@ class AltiumDialect:
         return schematic_name
 
     def request_outputs(self, netlist: str, signals) -> str:
-        return _ensure_probed(netlist, [_signal_expr(s) for s in signals])
+        return _ensure_probed(
+            netlist, [_signal_expr(s, self.to_schematic) for s in signals])
 
     def strip_analyses(self, netlist: str) -> tuple[str, list[str]]:
         """Remove what injection requires removing; keep what Altium needs.
