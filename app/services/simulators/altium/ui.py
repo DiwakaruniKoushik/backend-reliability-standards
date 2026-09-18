@@ -19,14 +19,45 @@ WHY THIS EXISTS
 from __future__ import annotations
 
 import ctypes
-import ctypes.wintypes as wt
+import sys
 import time
 from typing import Optional
 
-user32 = ctypes.windll.user32
-kernel32 = ctypes.windll.kernel32
+#: THIS MODULE MUST IMPORT ON LINUX.
+#:
+#: Altium only runs on Windows, but the registry imports every plugin at module
+#: load so it can list what exists, and the service itself deploys to a Linux
+#: container. `ctypes.wintypes` raises on import there and `ctypes.windll` does
+#: not exist at all -- which took the whole deployed API down with a 502, since
+#: a service that cannot import cannot answer anything, CORS preflight included.
+#:
+#: So the bindings are bound only on Windows. Everywhere else this module
+#: imports cleanly and every function that needs a window raises a clear error
+#: if it is ever called -- which it will not be, because discovery finds no
+#: Altium and dispatch never selects it.
+_IS_WINDOWS = sys.platform == "win32"
 
-WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+if _IS_WINDOWS:
+    import ctypes.wintypes as wt
+
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+else:                                                    # pragma: no cover
+    wt = None
+    WNDENUMPROC = None
+
+    class _Unavailable:
+        """Fails loudly if Windows-only UI automation is somehow reached."""
+
+        def __getattr__(self, name: str):
+            raise RuntimeError(
+                f"Altium is driven through the Windows UI ({name}), which is "
+                f"not available on {sys.platform}. Run this campaign on a "
+                "paired Windows machine that has Altium installed."
+            )
+
+    user32 = kernel32 = _Unavailable()
 
 VK_F9 = 0x78
 VK_S = 0x53
