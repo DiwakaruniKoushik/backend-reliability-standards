@@ -64,6 +64,27 @@ app/engine/stages/base/iec62380.py.
 Ported/trimmed from the FMEDA backend's netlist_parser.py (same spicelib
 version, 1.4.7). Dropped as inapplicable here: node-dependency graph, MIL-HDBK
 attention reasons, description requirements, unknown-model placeholder naming.
+
+DIALECT-AWARE, NOT JUST LTSPICE
+    spicelib was written against LTspice's dialect and enforces two things an
+    Altium export does not satisfy: a title line starting with '*'/'.title',
+    and micro signs it can decode. Before content reaches spicelib this module
+    now (1) detects the dialect (`detect_dialect`) and runs its `normalize()`
+    -- for Altium this rewrites the literal micro sign that spicelib would
+    otherwise mangle into 'Âµ'; a no-op for LTspice -- and (2) comments out
+    line 1 when it is neither '*' nor '.title'. That second fix is not
+    Altium-specific: line 1 IS the SPICE title by definition, so making it a
+    valid comment preserves its text while satisfying spicelib's own format
+    check, for any dialect that ever writes a bare one.
+
+    Card names are then translated through the dialect's `to_schematic`:
+    Altium doubles the device letter onto the card name (R1 -> RR1, IC ->
+    XIC), so the raw spicelib refdes is not what the engineer who drew the
+    schematic would recognise, and BOM matching by name would miss. `name` on
+    every ParsedComponent is therefore the SCHEMATIC designator; the original
+    netlist card name is kept alongside as `card_name` (identical to `name`
+    for LTspice) because fault injection matches against the STORED netlist
+    text, which still has the raw, undoubled card spelling.
 """
 
 import json
@@ -82,6 +103,8 @@ from app.services.llm_client import (
     LLMNotConfiguredError,
     complete_json,
 )
+from app.services.simulators.base import Dialect
+from app.services.simulators.registry import DEFAULT_SIMULATOR, detect_dialect, get
 
 logger = logging.getLogger(__name__)
 
@@ -280,6 +303,11 @@ class ParsedComponent:
     base_class_source: str       # "deterministic" | "llm" | "unresolved"
     needs_review: bool
     review_reason: Optional[str] = None
+    #: The refdes exactly as it appears in the netlist card (e.g. Altium's
+    #: doubled "RR1"), kept alongside the schematic `name` ("R1") because
+    #: fault injection matches against the STORED netlist text, which still
+    #: has the raw card spelling. Equal to `name` for LTspice.
+    card_name: Optional[str] = None
 
 
 @dataclass
@@ -303,6 +331,7 @@ class NetlistParseResult:
                     "base_class_source": c.base_class_source,
                     "needs_review": c.needs_review,
                     "review_reason": c.review_reason,
+                    "card_name": c.card_name,
                 }
                 for c in self.components
             ],
@@ -331,8 +360,23 @@ class NetlistParser:
     ) -> NetlistParseResult:
         logger.info("Parsing netlist: %s", filename)
 
-        cleaned = self._preprocess(file_content)
-        raw = self._extract_raw(cleaned, filename)
+        # Which language wrote this deck. Detected on the ORIGINAL text -- the
+        # markers (.options MixedSimGenerated, .backanno, section signs, ...)
+        # sit on lines the preprocessing below never rewrites, and every other
+        # caller of detect_dialect in this service (fault_plan_service,
+        # fault_simulation_service) detects on the raw stored netlist too, so
+        # the same file resolves to the same dialect everywhere.
+        dialect = get(
+            detect_dialect(file_content, default=DEFAULT_SIMULATOR).name
+        ).dialect
+
+        # normalize() is a no-op for LTspice; for Altium it rewrites the literal
+        # micro sign BEFORE spicelib's own encoding detection can turn it into
+        # 'Âµ'. Run first so downstream array-expansion / comment-stripping see
+        # the corrected text.
+        normalized = dialect.normalize(file_content)
+        cleaned = self._preprocess(normalized)
+        raw = self._extract_raw(cleaned, filename, dialect)
 
         components: List[ParsedComponent] = []
         skipped: List[Dict[str, str]] = []
@@ -340,7 +384,7 @@ class NetlistParser:
         llm_pending: List[ParsedComponent] = []
         llm_models: Dict[str, str] = {}
 
-        for name, first_char, value_model in raw:
+        for name, first_char, value_model, card_name in raw:
             spice_type = SPICE_ELEMENT_TYPES.get(first_char, "unknown")
 
             if first_char in EXCLUDED_PREFIXES:
@@ -378,6 +422,7 @@ class NetlistParser:
                             "models a real supply or battery (under IEC 62380 "
                             "that is energy_device / battery or converter)"
                         ),
+                        card_name=card_name,
                     )
                 )
                 continue
@@ -395,6 +440,7 @@ class NetlistParser:
                         family_source="deterministic",
                         base_class_source="deterministic",
                         needs_review=False,
+                        card_name=card_name,
                     )
                 )
                 continue
@@ -410,6 +456,7 @@ class NetlistParser:
                     base_class_source="unresolved",
                     needs_review=True,
                     review_reason="pending classification",
+                    card_name=card_name,
                 )
                 components.append(comp)
                 llm_pending.append(comp)
@@ -432,6 +479,7 @@ class NetlistParser:
                         f"unrecognized or unsupported SPICE element "
                         f"'{first_char}' -- set the component type manually"
                     ),
+                    card_name=card_name,
                 )
             )
 
@@ -594,8 +642,17 @@ class NetlistParser:
         self,
         content: str,
         filename: str,
-    ) -> List[Tuple[str, str, Optional[str]]]:
-        """Return (refdes, first_char, value_model) for every element."""
+        dialect: Dialect,
+    ) -> List[Tuple[str, str, Optional[str], str]]:
+        """Return (schematic_name, first_char, value_model, card_name) per element.
+
+        `card_name` is the refdes exactly as spicelib read it off the netlist
+        card (e.g. Altium's doubled "RR1"); `schematic_name` is that name
+        translated through the dialect (e.g. "R1"). They are identical for
+        LTspice.
+        """
+        content = self._ensure_title_line(content)
+        self._check_unannotated_designators(content, filename)
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".net", delete=False, encoding="utf-8"
         ) as tf:
@@ -612,11 +669,12 @@ class NetlistParser:
                     filename,
                 )
 
-            out: List[Tuple[str, str, Optional[str]]] = []
-            for name in names:
-                first_char = name[0].upper() if name else ""
-                value_model = self._value_of(editor, name)
-                out.append((name, first_char, value_model))
+            out: List[Tuple[str, str, Optional[str], str]] = []
+            for card_name in names:
+                first_char = card_name[0].upper() if card_name else ""
+                value_model = self._value_of(editor, card_name)
+                schematic_name = dialect.to_schematic(card_name)
+                out.append((schematic_name, first_char, value_model, card_name))
             return out
 
         except NetlistParseError:
@@ -627,6 +685,83 @@ class NetlistParser:
             )
         finally:
             Path(temp_path).unlink(missing_ok=True)
+
+    @staticmethod
+    def _check_unannotated_designators(content: str, filename: str) -> None:
+        """Refuse a deck with an un-annotated part, with an actionable message.
+
+        Altium writes a literal '?' in place of a designator for a schematic
+        part that was never annotated (e.g. 'VV?' instead of 'VV1'). Left
+        alone, that token reaches spicelib's own designator regex and fails
+        there with a raw regex dump that names no problem and no fix -- and
+        even if it matched, a '?' is not a usable identity: an un-annotated
+        part cannot carry a failure rate, match a BOM row, or be referenced by
+        a fault, so it has no place in an FMEDA regardless of whether spicelib
+        can tokenize it. Detected by the designator containing '?' -- NOT by
+        matching spicelib's regex text, which is that library's own
+        implementation detail and free to change.
+
+        Reports EVERY offending designator, not just the first, so a deck with
+        several un-annotated parts is fixed in one annotation pass.
+        """
+        offenders: List[Tuple[int, str]] = []
+        lines = content.split("\n")
+        for index, raw_line in enumerate(lines):
+            if index == 0:
+                continue  # line 1 is the title, never an element
+            s = raw_line.strip()
+            if not s or s.startswith("*") or s.startswith("."):
+                continue
+            designator = s.split()[0] if s.split() else ""
+            if "?" in designator:
+                offenders.append((index + 1, designator))
+
+        if not offenders:
+            return
+
+        if len(offenders) == 1:
+            line_no, designator = offenders[0]
+            named = f"a component whose designator was never assigned: {designator!r} on line {line_no}"
+        else:
+            listed = "; ".join(f"{d!r} on line {n}" for n, d in offenders)
+            named = (
+                f"{len(offenders)} components whose designators were never "
+                f"assigned: {listed}"
+            )
+
+        raise NetlistParseError(
+            f"'{filename}' contains {named}. Altium writes '?' for a part "
+            "that has not been annotated. Annotate the schematic (Tools → "
+            "Annotation) and re-export the netlist. An un-annotated part "
+            "cannot be included in an FMEDA, because it has no designator to "
+            "carry a failure rate or match against the BOM.",
+            filename,
+        )
+
+    @staticmethod
+    def _ensure_title_line(content: str) -> str:
+        """Make line 1 satisfy spicelib's own format check.
+
+        spicelib's SpiceEditor refuses any file whose first line does not
+        start with '*' or '.title' -- Altium's export writes a BARE title
+        there instead (no leading '*'), which spicelib rejects before parsing
+        ever starts (EncodingDetectError: pattern "^(?:\\*|\\.title)" not
+        found). Line 1 IS the SPICE title regardless of what dialect wrote it
+        -- see app/engine/injection/netlist.py's own note that it is "never a
+        command or directive, exactly as parse_cards() treats it" -- so
+        commenting it out changes nothing about the circuit, only satisfies
+        the check. A no-op for LTspice, whose exported title already starts
+        with '*'.
+        """
+        if not content:
+            return content
+        lines = content.split("\n")
+        first = lines[0]
+        stripped = first.strip()
+        if stripped.startswith("*") or stripped[:6].lower() == ".title":
+            return content
+        lines[0] = "*" + first
+        return "\n".join(lines)
 
     @staticmethod
     def _value_of(editor: Any, name: str) -> Optional[str]:

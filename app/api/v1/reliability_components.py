@@ -83,6 +83,7 @@ from app.services.bom_parser import BomParseError, parse_bom_content
 from app.services.gerber_parser import GerberParseError, parse_gerber_content
 from app.services.netlist_parser import NetlistParseError, parse_netlist_content
 from app.services.reliability_component_service import ReliabilityComponentService
+from app.services.simulators.registry import accepted_extensions
 
 logger = logging.getLogger(__name__)
 
@@ -220,6 +221,17 @@ async def parse_netlist(
         f"/components/parse-netlist - User: {user['email']}, File: {file.filename}"
     )
 
+    filename = file.filename or "netlist.net"
+    supported = accepted_extensions()
+    if not filename.lower().endswith(supported):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                f"Unsupported netlist file type '{filename}'. Accepted "
+                f"extensions: {', '.join(supported)}."
+            ),
+        )
+
     raw = await file.read()
     if not raw:
         raise HTTPException(
@@ -241,8 +253,6 @@ async def parse_netlist(
     except UnicodeDecodeError:
         content = raw.decode("latin-1")  # tolerate non-UTF-8 netlists
         encoding = "latin-1"
-
-    filename = file.filename or "netlist.net"
 
     try:
         parsed = await parse_netlist_content(content, filename)
@@ -274,6 +284,14 @@ async def parse_netlist(
             draft_request["source_kind"] = "voltage"
         elif spice_type == "current_source":
             draft_request["source_kind"] = "current"
+        # The raw netlist card name (e.g. Altium's doubled "RR1"), only when it
+        # differs from the schematic `name` above. Fault injection matches
+        # against the STORED netlist text, which still has the undoubled card
+        # spelling -- so this is kept for that lookup rather than discarded
+        # once the row shows the human-recognisable designator.
+        card_name = comp.get("card_name")
+        if card_name and card_name != comp["name"]:
+            draft_request["netlist_card_name"] = card_name
         incoming.append({
             "name": comp["name"],
             "value": comp.get("value_model"),
