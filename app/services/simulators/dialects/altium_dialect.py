@@ -71,14 +71,20 @@ _FOREIGN = re.compile(
 #: circuit -- only what spicelib's encoding guess can do to the byte.
 _MICRO = ("µ", "μ")
 
-_PROBE = re.compile(r"^\s*\.probe\b", re.IGNORECASE)
+#: Altium asks for output with EITHER `.PROBE` or `.PLOT` -- which one a given
+#: export uses depends on the Altium version and how the simulation command
+#: was configured on the schematic. Both are output requests in exactly the
+#: sense `.PROBE` alone used to be handled here: removing either leaves the
+#: `.sdf` with nothing to measure for that signal.
+_OUTPUT_REQUEST = re.compile(r"^\s*\.(probe|plot)\b", re.IGNORECASE)
 _END = re.compile(r"^\s*\.end\s*$", re.IGNORECASE)
 _PLOTTING = re.compile(r"^\s*\.(plot|print|probe)\b", re.IGNORECASE)
 _PLOT_EXPR = re.compile(r"\{([^}]*)\}")
 
 #: Prefix `strip_simulation_directives` puts on every directive it reports as
 #: removed (see app/engine/injection/netlist.py). Used to recognise, among
-#: what it removed, exactly the `.PROBE` lines this dialect must restore.
+#: what it removed, exactly the `.PROBE`/`.PLOT` lines this dialect must
+#: restore.
 _REMOVED_DIRECTIVE_PREFIX = "simulation directive: "
 
 
@@ -223,18 +229,20 @@ class AltiumDialect:
         `.options MixedSimGenerated` and the title survive untouched --
         `strip_simulation_directives` never strips the former (it is not one
         of its simulation directives) and never inspects line 0. `.PROBE`
-        lines are the one exception that call gets wrong for this dialect: it
-        treats `.probe` as a directive to strip (correct for the dialect it
-        was written against), which for an Altium deck would leave nothing to
-        measure -- so any `.PROBE` line it removed is restored here, ahead of
-        the trailing `.end`/`.END` if there is one.
+        and `.PLOT` lines are the one exception that call gets wrong for this
+        dialect: it treats `.probe`/`.plot` as directives to strip (correct
+        for the dialect it was written against), which for an Altium deck
+        would leave nothing to measure -- Altium writes either form depending
+        on version and configuration, and both are output requests -- so any
+        such line it removed is restored here, ahead of the trailing
+        `.end`/`.END` if there is one.
         """
         probes = [line.rstrip() for line in netlist.splitlines()
-                  if _PROBE.match(line)]
+                  if _OUTPUT_REQUEST.match(line)]
         stripped, removed = strip_simulation_directives(netlist)
         removed = [r for r in removed
                    if not (r.startswith(_REMOVED_DIRECTIVE_PREFIX)
-                           and _PROBE.match(r[len(_REMOVED_DIRECTIVE_PREFIX):]))]
+                           and _OUTPUT_REQUEST.match(r[len(_REMOVED_DIRECTIVE_PREFIX):]))]
         if not probes:
             return stripped, removed
 

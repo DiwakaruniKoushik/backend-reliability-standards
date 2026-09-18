@@ -45,11 +45,13 @@ from app.services.simulators.altium.driver import (
 )
 from app.services.simulators.altium.sdf import SdfError, read_sdf
 from app.services.simulators.base import (
+    Dialect,
     EngineCapabilities,
     SimResult,
     SimulatorUnavailable,
     file_version,
 )
+from app.services.simulators.dialects.altium_dialect import AltiumDialect
 from app.services.simulators.ltspice import decimate, measure_signal
 
 #: Same measurement params LTspice reports -- kept in sync by hand rather than
@@ -82,9 +84,18 @@ class AltiumEngine:
         unsupported_reason={"i": _UNSUPPORTED_CURRENT},
     )
 
-    def __init__(self, exe: Optional[str] = None, work_root: Optional[Path] = None):
+    def __init__(self, exe: Optional[str] = None, work_root: Optional[Path] = None,
+                 dialect: Optional[Dialect] = None):
         self.exe = exe or find_altium()
         self._work_root = work_root
+        #: Owned at construction rather than looked up through the registry:
+        #: `registry.py` imports THIS module to build `AltiumEngine`, so a
+        #: registry lookup here (`get("altium").dialect`) would be a circular
+        #: import, not just an indirection. This module already names its own
+        #: simulator in the source (`tests/test_no_simulator_name_branching.py`
+        #: allowlists it for exactly that reason), so importing its own
+        #: dialect directly costs nothing a registry lookup would have bought.
+        self._dialect: Dialect = dialect or AltiumDialect()
         self._driver: Optional[AltiumDriver] = None
         #: Altium pids that existed before THIS engine started a session, so
         #: close() can kill only what this campaign launched -- never a
@@ -120,12 +131,21 @@ class AltiumEngine:
         # Every deck is staged BEFORE the session starts: the one Altium
         # session opens all of them up front (see batch.py's module docstring)
         # and there is no later opportunity to add one.
+        #
+        # request_outputs is called here, not trusted to the netlist's own
+        # author: the signals a campaign measures come from the UI, and a
+        # deck's own .PROBE/.PLOT lines happening to already cover them is a
+        # coincidence, not a contract. request_outputs is additive and
+        # idempotent -- a signal already probed is never probed twice, and
+        # every directive the author wrote survives untouched -- so calling
+        # it unconditionally is always safe.
         netlists: dict[int, Path] = {}
         for deck in decks:
             deck_dir = workdir / f"deck_{deck.fault_id:04d}"
             deck_dir.mkdir(parents=True, exist_ok=True)
             path = deck_dir / f"deck_{deck.fault_id:04d}.nsx"
-            path.write_text(deck.netlist, encoding="utf-8")
+            netlist = self._dialect.request_outputs(deck.netlist, signals)
+            path.write_text(netlist, encoding="utf-8")
             netlists[deck.fault_id] = path
 
         self._before_pids = _x2_pids()
