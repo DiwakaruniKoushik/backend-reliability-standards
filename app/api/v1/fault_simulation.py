@@ -88,6 +88,19 @@ async def _load_context(db, document_id: str) -> tuple[dict, str, str]:
     return doc, content, str(latest.get("id") or latest.get("_id"))
 
 
+def _discover_locally(spec) -> Optional[str]:
+    """Where `spec`'s simulator lives in THIS process, or None if it is not
+    installed here.
+
+    One seam, independent of which simulator resolved -- so "this machine has
+    nothing installed" (what a deployed Linux container is, and what
+    test_runner_e2e.py simulates) is a single module-level patch target no
+    matter how many simulators the registry holds, rather than a
+    simulator-specific import a test has to reach into.
+    """
+    return spec.engine().discover()
+
+
 async def _entry_status(db, user_id: str, spec) -> dict[str, Any]:
     """One registry entry's status: available here, on a paired runner, or not
     at all -- generalised so a third simulator needs no new branch here.
@@ -97,7 +110,7 @@ async def _entry_status(db, user_id: str, spec) -> dict[str, Any]:
     pairing already writes) -- never assumed generically, since a machine
     paired for one tool is not thereby known to have another.
     """
-    exe = spec.engine().discover()
+    exe = _discover_locally(spec)
 
     # Two ways decks can run, reported separately because they have different
     # fixes: install the tool here (a dev box), or pair a machine (deployed).
@@ -335,7 +348,7 @@ async def start_simulation(
     # making a round trip to a paired machine is both faster and simpler.
     # PREFER_RUNNER overrides that, which is the only way a machine that HAS
     # the tool can exercise the path production takes.
-    use_runner = settings.PREFER_RUNNER or resolved_spec.engine().discover() is None
+    use_runner = settings.PREFER_RUNNER or _discover_locally(resolved_spec) is None
     runner_id = await _choose_runner(db, user, resolved_spec) if use_runner else None
 
     components = await ReliabilityComponentRepo(db).list_by_document(document_id)

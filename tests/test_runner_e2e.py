@@ -13,10 +13,11 @@ WHY A REAL SERVER RATHER THAN TestClient
     blocked server; the test would deadlock. So uvicorn runs on a real port in a
     thread and the runner talks to it exactly as it would in production.
 
-WHY find_ltspice IS FORCED TO None
+WHY _discover_locally IS FORCED TO RETURN NONE
     This machine has LTspice, so the service would run the campaign itself and
-    never dispatch. Forcing it absent reproduces the deployed condition, which
-    is the only condition where the runner matters.
+    never dispatch. Forcing the route's local-discovery seam to report nothing
+    reproduces the deployed condition, which is the only condition where the
+    runner matters.
 """
 from __future__ import annotations
 
@@ -137,9 +138,9 @@ def server(mongo_url):
     app.dependency_overrides[verify_supabase_token] = _fake_user
     app.dependency_overrides[get_db] = _override_db
 
-    # Reproduce the deployed condition: no LTspice on the service itself.
-    original_find = fs.find_ltspice
-    fs.find_ltspice = lambda: None
+    # Reproduce the deployed condition: no simulator on the service itself.
+    original_find = fs._discover_locally
+    fs._discover_locally = lambda spec: None
 
     async def seed():
         db = AsyncIOMotorClient(mongo_url)[TEST_DB]
@@ -186,7 +187,7 @@ def server(mongo_url):
 
     srv.should_exit = True
     thread.join(timeout=10)
-    fs.find_ltspice = original_find
+    fs._discover_locally = original_find
     app.dependency_overrides.clear()
 
 
