@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from app.engine.injection import InjectionSpec, apply_fault, strip_simulation_directives
+from app.engine.injection import InjectionSpec, apply_fault
 from app.models.fault_simulation import (
     FaultPlan,
     FaultRunResult,
@@ -48,7 +48,9 @@ from app.services.executors import (
     Deck,
     LocalExecutor,
 )
+from app.services.simulators.base import Dialect
 from app.services.simulators.ltspice import LTspiceSimulator, SimResult
+from app.services.simulators.registry import DEFAULT_SIMULATOR, detect_dialect, get
 
 logger = logging.getLogger(__name__)
 
@@ -162,8 +164,17 @@ class FaultSimulationService:
     def run_campaign(self, *, netlist_text: str, plan: FaultPlan,
                      request: SimulationRequest,
                      workdir: Optional[Path] = None,
-                     progress=None) -> CampaignOutcome:
-        netlist, _ = strip_simulation_directives(netlist_text)
+                     progress=None,
+                     dialect: Optional[Dialect] = None) -> CampaignOutcome:
+        # Resolve the dialect from the deck itself unless the caller already
+        # knows it (e.g. the route detected it once already). Stripping
+        # `.PROBE` is right for LTspice and wrong for Altium, where it is the
+        # only way to ask the simulator for output -- so which dialect strips
+        # this netlist must never default to LTspice silently.
+        dialect = dialect or get(
+            detect_dialect(netlist_text, default=DEFAULT_SIMULATOR).name
+        ).dialect
+        netlist, _ = dialect.strip_analyses(netlist_text)
         tmp = None
         if workdir is None:
             tmp = tempfile.TemporaryDirectory()

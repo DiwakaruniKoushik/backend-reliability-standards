@@ -35,7 +35,6 @@ from app.engine.injection import (
     apply_fault,
     build_inventory,
     mechanism,
-    strip_simulation_directives,
 )
 from app.engine.injection.netlist import Inventory
 from app.models.fault_simulation import (
@@ -44,6 +43,8 @@ from app.models.fault_simulation import (
     FaultPlan,
     PlannedFault,
 )
+from app.services.simulators.base import Dialect
+from app.services.simulators.registry import DEFAULT_SIMULATOR, detect_dialect, get
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +52,15 @@ logger = logging.getLogger(__name__)
 #: these is either degenerate (holding a rail at itself) or a different failure
 #: entirely, so per-pin expansion skips them.
 _RAIL_HINTS = {"0", "gnd", "vss", "vee", "agnd", "dgnd"}
+
+
+def _resolve_dialect(netlist_text: str, dialect: Optional[Dialect]) -> Dialect:
+    """The caller's dialect if it gave one, otherwise the one the netlist itself
+    indicates -- so stripping directives never assumes LTspice for a deck that
+    says it is something else."""
+    if dialect is not None:
+        return dialect
+    return get(detect_dialect(netlist_text, default=DEFAULT_SIMULATOR).name).dialect
 
 
 def _lambda_by_mode(items) -> float:
@@ -79,8 +89,9 @@ class FaultPlanService:
         netlist_import_id: Optional[str],
         supply_net: Optional[str] = None,
         require_confirmed: bool = True,
+        dialect: Optional[Dialect] = None,
     ) -> FaultPlan:
-        netlist, removed = strip_simulation_directives(netlist_text)
+        netlist, removed = _resolve_dialect(netlist_text, dialect).strip_analyses(netlist_text)
         inventory = build_inventory(netlist)
 
         plan = FaultPlan(
@@ -258,11 +269,12 @@ class FaultPlanService:
         plan.excluded.sort(key=lambda e: (e.designator, e.mode))
         return plan
 
-    def preview(self, netlist_text: str, spec: InjectionSpec) -> str:
+    def preview(self, netlist_text: str, spec: InjectionSpec,
+                dialect: Optional[Dialect] = None) -> str:
         """The faulted netlist for one fault, for inspection in the UI.
 
         Being able to look at the deck before running a campaign is what makes
         an unexpected result diagnosable rather than mysterious.
         """
-        netlist, _ = strip_simulation_directives(netlist_text)
+        netlist, _ = _resolve_dialect(netlist_text, dialect).strip_analyses(netlist_text)
         return apply_fault(netlist, spec)
