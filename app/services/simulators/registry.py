@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from app.services.simulators.base import Dialect, Engine
+from app.services.simulators.altium.engine import AltiumEngine
+from app.services.simulators.dialects.altium_dialect import AltiumDialect
 from app.services.simulators.dialects.ltspice_dialect import LTspiceDialect
 from app.services.simulators.ltspice import LTspiceEngine
 
@@ -47,7 +49,15 @@ LTSPICE = SimulatorSpec(
     file_extensions=(".net", ".cir", ".sp", ".txt"),
 )
 
-REGISTRY: dict[str, SimulatorSpec] = {s.name: s for s in (LTSPICE,)}
+ALTIUM = SimulatorSpec(
+    name="altium",
+    label="Altium",
+    dialect=AltiumDialect(),
+    engine=AltiumEngine,
+    file_extensions=(".nsx",),
+)
+
+REGISTRY: dict[str, SimulatorSpec] = {s.name: s for s in (LTSPICE, ALTIUM)}
 
 #: The simulator assumed when nothing says otherwise. Lives here rather than
 #: in a caller, so no module outside this one needs to name a simulator.

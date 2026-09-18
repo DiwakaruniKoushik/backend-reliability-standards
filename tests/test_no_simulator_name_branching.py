@@ -32,6 +32,8 @@ ALLOWED = {
     Path("app/services/simulators/registry.py"),
     Path("app/services/simulators/ltspice.py"),
     Path("app/services/simulators/dialects/ltspice_dialect.py"),
+    Path("app/services/simulators/altium/engine.py"),
+    Path("app/services/simulators/dialects/altium_dialect.py"),
 }
 
 #: A simulator named as a string literal in code. Deliberately broader than a
@@ -39,7 +41,12 @@ ALLOWED = {
 #: (`"simulator": "LTspice"`), not an `==`, and a rule that only catches
 #: comparisons would have passed it. Docstring prose naming a simulator is
 #: unquoted and so is untouched.
-_LITERAL = re.compile(r"""['"](?:ltspice|altium|ngspice)['"]""", re.I)
+#:
+#: The backreference matters: a plain ['"] on each end also matches
+#: `"Altium's`, i.e. an opening quote and a possessive apostrophe, so ordinary
+#: prose in a docstring tripped the guard. A guard that fires on English is
+#: one people silence by rewording English.
+_LITERAL = re.compile(r"""(['"])(?:ltspice|altium|ngspice)\1""", re.I)
 
 
 def _python_files():
@@ -79,3 +86,16 @@ def test_no_module_branches_on_a_simulator_name():
         "Dialect method, or a registry lookup instead:\n  "
         + "\n  ".join(offenders)
     )
+
+
+def test_prose_naming_a_simulator_does_not_trip_the_guard():
+    """A docstring saying "Altium's main frame" is English, not a hardcode.
+    The apostrophe used to close an opening double quote and match."""
+    assert not _LITERAL.search('''"""Altium\'s main frame, identified by title.''')
+    assert not _LITERAL.search("# LTspice's binary lives here")
+
+
+def test_a_real_literal_is_still_caught_in_every_shape():
+    for text in ('x == "altium"', "x == 'altium'", '{"simulator": "Altium"}',
+                 'name = "ngspice"'):
+        assert _LITERAL.search(text), text

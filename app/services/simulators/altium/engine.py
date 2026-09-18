@@ -1,0 +1,211 @@
+# app/services/simulators/altium/engine.py
+"""Run a whole fault campaign in one Altium session, then measure it.
+
+ONE MEASUREMENT IMPLEMENTATION, TWO SIMULATORS
+    A deck's `.sdf` is turned into a `SimResult` with `measure_signal` and
+    `decimate` imported from `ltspice.py`, not reimplemented here. Both engines
+    therefore compute `dc`/`pp`/`rms` and the plotted envelope identically, so a
+    coverage verdict can never depend on which one ran a given fault.
+
+NOT A PerDeckEngine
+    LTspice pays a process launch per deck; Altium pays a ~30s GUI startup
+    once and amortises it over the whole campaign (see batch.py's module
+    docstring). `run_campaign` is therefore implemented directly: every deck's
+    netlist is written to `workdir` up front, `simulate_batch` drives one
+    Altium session through all of them, and only afterwards does this module
+    read each deck's `.sdf`.
+
+FAILURES ARE EXPLICIT, NEVER A SILENT EMPTY RESULT
+    A deck with no `.sdf`, or whose `.sdf` is missing a requested wave, becomes
+    `SimResult("failed", error=...)`. Downstream, "measured nothing" would read
+    as "fault not detected" -- the worst failure this system can have, because
+    it inflates the very coverage number this service exists to report.
+
+DEVICE CURRENTS ARE MEASURED AS UNSUPPORTED, NOT ASSUMED
+    Four probe syntaxes (`I(RR1)`, `I(CC1)`, `I(VVin)`, `@RR1[i]`) and a 0 V
+    sense source were all tried against a real Altium simulation. Every one
+    returned no wave while the deck itself reported success -- silence, not an
+    error, which is exactly the shape of failure a capability declaration has
+    to catch before a campaign ever starts (see `check_signals` in base.py).
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Callable, Optional
+
+import numpy as np
+
+from app.models.fault_simulation import MeasurementSignal
+from app.services.simulators.altium.batch import DeckResult, simulate_batch
+from app.services.simulators.altium.driver import (
+    AltiumDriver,
+    _kill_new,
+    _x2_pids,
+    find_altium,
+)
+from app.services.simulators.altium.sdf import SdfError, read_sdf
+from app.services.simulators.base import (
+    EngineCapabilities,
+    SimResult,
+    SimulatorUnavailable,
+    file_version,
+)
+from app.services.simulators.ltspice import decimate, measure_signal
+
+#: Same measurement params LTspice reports -- kept in sync by hand rather than
+#: imported, because it is a small list of names, not the arithmetic; the
+#: arithmetic itself (measure_signal) is what must not be duplicated.
+PARAMS = ["dc", "pp", "rms"]
+
+_UNSUPPORTED_CURRENT = (
+    "Altium's simulator returns no wave for a device current probe -- "
+    "I(RR1), I(CC1), I(VVin) and @RR1[i] plus a 0 V sense source were all "
+    "tried and every one silently produced nothing while the deck reported "
+    "success. Measure a node voltage instead, or run this campaign on "
+    "LTspice."
+)
+
+
+class AltiumEngine:
+    """Drives Altium through `batch.simulate_batch` for a whole campaign."""
+
+    name = "altium"
+
+    #: A GUI singleton driven through the foreground window (exclusive=True):
+    #: two campaigns at once on one machine would fight over focus. Needs an
+    #: interactive desktop session (headless=False) -- there is no batch mode.
+    capabilities = EngineCapabilities(
+        signal_kinds=frozenset({"v", "vdiff"}),
+        analyses=frozenset({"tran"}),
+        exclusive=True,
+        headless=False,
+        unsupported_reason={"i": _UNSUPPORTED_CURRENT},
+    )
+
+    def __init__(self, exe: Optional[str] = None, work_root: Optional[Path] = None):
+        self.exe = exe or find_altium()
+        self._work_root = work_root
+        self._driver: Optional[AltiumDriver] = None
+        #: Altium pids that existed before THIS engine started a session, so
+        #: close() can kill only what this campaign launched -- never a
+        #: session the user already had open. Mirrors driver.py's own
+        #: before/after snapshot around run_script rather than reimplementing
+        #: it with different rules.
+        self._before_pids: frozenset[int] = frozenset()
+
+    @property
+    def available(self) -> bool:
+        return bool(self.exe)
+
+    def discover(self) -> Optional[str]:
+        return find_altium()
+
+    def version(self, exe: str) -> Optional[str]:
+        return file_version(exe)
+
+    def run_campaign(self, decks, *, tsettle: float,
+                     signals: list[MeasurementSignal], workdir: Path,
+                     progress: Optional[Callable[[int, int], None]] = None,
+                     ) -> dict[int, SimResult]:
+        if not self.exe:
+            raise SimulatorUnavailable(
+                "Altium Designer (X2.EXE) was not found. Install it, or run "
+                "this campaign on a machine that has it, or pass an explicit "
+                "path as AltiumEngine(exe=...)."
+            )
+
+        workdir = Path(workdir)
+        workdir.mkdir(parents=True, exist_ok=True)
+
+        # Every deck is staged BEFORE the session starts: the one Altium
+        # session opens all of them up front (see batch.py's module docstring)
+        # and there is no later opportunity to add one.
+        netlists: dict[int, Path] = {}
+        for deck in decks:
+            deck_dir = workdir / f"deck_{deck.fault_id:04d}"
+            deck_dir.mkdir(parents=True, exist_ok=True)
+            path = deck_dir / f"deck_{deck.fault_id:04d}.nsx"
+            path.write_text(deck.netlist, encoding="utf-8")
+            netlists[deck.fault_id] = path
+
+        self._before_pids = _x2_pids()
+        if self._driver is None:
+            self._driver = AltiumDriver(
+                exe=self.exe, work_root=self._work_root or workdir)
+
+        total = len(netlists)
+
+        def _on_deck(index: int, _total: int, _deck: DeckResult) -> None:
+            if progress:
+                progress(index, total)
+
+        batch = simulate_batch(self._driver, netlists, progress=_on_deck)
+
+        return {deck.fault_id: self._measure(batch.get(deck.fault_id),
+                                             signals, tsettle)
+                for deck in decks}
+
+    def _measure(self, deck_result: Optional[DeckResult],
+                signals: list[MeasurementSignal], tsettle: float) -> SimResult:
+        """One deck's `.sdf` -> `SimResult`, or an explicit failure.
+
+        Never returns "ok" with an empty `measures`: a deck that produced no
+        `.sdf`, or whose `.sdf` is missing a requested wave, is `"failed"`
+        with a reason -- an empty-but-"ok" result would read downstream as
+        "fault not detected", which is the inflated-coverage failure this
+        module exists to prevent.
+        """
+        if deck_result is None or not deck_result.ok:
+            error = (deck_result.error if deck_result and deck_result.error
+                     else "Altium produced no .sdf for this deck")
+            seconds = deck_result.seconds if deck_result else 0.0
+            return SimResult("failed", error=error, seconds=seconds)
+
+        try:
+            data = read_sdf(deck_result.sdf_path)
+        except SdfError as exc:
+            return SimResult("failed", error=str(exc),
+                             seconds=deck_result.seconds)
+
+        measures: dict[str, float] = {}
+        waves: dict[str, tuple[list[float], list[float]]] = {}
+        for s in signals:
+            try:
+                wave = data.require(s.key())
+            except SdfError as exc:
+                return SimResult("failed", error=str(exc),
+                                 seconds=deck_result.seconds)
+
+            x = np.asarray(wave.x, dtype=np.float64)
+            y = np.asarray(wave.y, dtype=np.float64)
+            for p, v in measure_signal(x, y, PARAMS, tsettle).items():
+                if np.isfinite(v):
+                    measures[f"{s.key()}.{p}"] = float(v)
+            waves[s.key()] = decimate(x, y)
+
+        raw_bytes = (deck_result.sdf_path.stat().st_size
+                    if deck_result.sdf_path and deck_result.sdf_path.exists()
+                    else 0)
+        return SimResult("ok", measures=measures, seconds=deck_result.seconds,
+                         raw_bytes=raw_bytes, waves=waves)
+
+    def close(self) -> None:
+        """End the Altium session this engine started; release its handles.
+
+        Altium holds the `.nsx` (and, once written, the `.sdf`) of every open
+        document for as long as it lives, so the campaign's scratch directory
+        cannot be deleted until the process that opened them is gone.
+
+        `simulate_batch` already kills every Altium instance IT launched at
+        the end of each session it drives (see batch.py's `_run_session` ->
+        driver.py's `_kill_new`), so on the normal path nothing is usually
+        still running by the time `run_campaign` returns. This is the
+        backstop for the abnormal path -- a campaign interrupted before that
+        teardown ran. Only pids that were NOT present before this engine
+        started its session are killed, so a session the user already had
+        open before the campaign began is never touched.
+        """
+        if self._driver is None:
+            return
+        _kill_new(self._before_pids)
+        self._driver = None
