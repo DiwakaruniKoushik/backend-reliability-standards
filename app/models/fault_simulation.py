@@ -27,7 +27,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ExclusionReason(str, Enum):
@@ -223,6 +223,12 @@ class SimulationRequest(BaseModel):
     #: Default on: an LLM-derived classification selects the Annex A table, and
     #: injecting on an unconfirmed guess yields confident nonsense.
     require_confirmed: bool = Field(True, alias="requireConfirmed")
+    #: Which tool should run this campaign. None means "decide automatically":
+    #: the netlist's own markers are detected fresh and win outright, and this
+    #: field supplies only the fallback when detection is not confident. Kept
+    #: as a plain string checked against the registry, not an enum -- a third
+    #: simulator must not require editing this model.
+    simulator: Optional[str] = None
     #: Fault labels to run. None or empty means every injectable fault.
     #:
     #: Narrowing the campaign does NOT narrow the denominator: everything left
@@ -232,6 +238,22 @@ class SimulationRequest(BaseModel):
     #: would rise every time the user ran fewer faults.
     faults: Optional[list[str]] = None
     thresholds: dict[str, float] = Field(default_factory=dict)
+
+    @field_validator("simulator")
+    @classmethod
+    def _simulator_is_registered(cls, v: Optional[str]) -> Optional[str]:
+        """Rejected against the live registry, not a hardcoded enum here --
+        deferred import so this module (loaded by the registry's own
+        dependencies) does not have to import the registry at module load
+        time, which would be circular."""
+        if v is None:
+            return v
+        from app.services.simulators.registry import REGISTRY
+
+        if v not in REGISTRY:
+            raise ValueError(
+                f"unknown simulator {v!r}; registered: {sorted(REGISTRY)}")
+        return v
 
 
 class SimulationSummary(BaseModel):

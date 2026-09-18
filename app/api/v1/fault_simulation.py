@@ -52,9 +52,14 @@ from app.services.fault_simulation_service import (
     FaultSimulationService,
     GoldenFailed,
 )
-from app.services.simulators import SimulatorUnavailable, UnmeasurableSignal, find_ltspice
+from app.services.simulators import SimulatorUnavailable, UnmeasurableSignal
 from app.services.simulators.ltspice import can_measure_current, tran_directive
-from app.services.simulators.registry import DEFAULT_SIMULATOR, get as _spec
+from app.services.simulators.registry import (
+    DEFAULT_SIMULATOR,
+    all_specs,
+    detect_dialect,
+    get as _spec,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -83,33 +88,31 @@ async def _load_context(db, document_id: str) -> tuple[dict, str, str]:
     return doc, content, str(latest.get("id") or latest.get("_id"))
 
 
-@router.get("/reliability-standards/{document_id}/simulation/capability")
-async def capability(
-    document_id: str,
-    user: Annotated[dict, Depends(verify_supabase_token)],
-    db=Depends(get_db),
-) -> dict[str, Any]:
-    """Whether this document can be simulated, and by this server.
+async def _entry_status(db, user_id: str, spec) -> dict[str, Any]:
+    """One registry entry's status: available here, on a paired runner, or not
+    at all -- generalised so a third simulator needs no new branch here.
 
-    Split deliberately: "you have no netlist" and "this server has no LTspice"
-    are different problems with different fixes, and a single boolean would
-    conflate them.
+    A runner is credited to a spec only when it advertises that spec by name
+    (`"{name}Version"` in its reported capabilities, the same shape LTspice
+    pairing already writes) -- never assumed generically, since a machine
+    paired for one tool is not thereby known to have another.
     """
-    imports = NetlistImportRepo(db)
-    latest = await imports.get_latest_by_document(document_id)
-    exe = find_ltspice()
+    exe = spec.engine().discover()
 
     # Two ways decks can run, reported separately because they have different
-    # fixes: install LTspice here (a dev box), or pair a machine (deployed).
+    # fixes: install the tool here (a dev box), or pair a machine (deployed).
     #
     # This MUST make the same choice as start_simulation, or the badge says
     # "runs on this server" while the campaign is dispatched to a laptop -- and
-    # the one place that difference shows up is the LTspice version on the
+    # the one place that difference shows up is the simulator version on the
     # result, which nobody would think to question.
     prefer_runner = settings.PREFER_RUNNER or exe is None
-    runners = await RunnerRepo(db).online_for_user(
-        str(user.get("id", ""))) if prefer_runner else []
-    runner = runners[0] if runners else None
+    online = await RunnerRepo(db).online_for_user(user_id) if prefer_runner else []
+    runner = next(
+        (r for r in online
+         if (r.get("capabilities") or {}).get(f"{spec.name}Version")),
+        None,
+    )
 
     if runner:
         where, detail = "runner", None
@@ -117,23 +120,101 @@ async def capability(
         where, detail = "server", None
     else:
         where, detail = None, (
-            "LTspice is a native Windows/macOS binary and cannot run on this "
-            "server. Pair a computer that has it installed and keep the "
-            "SLIKWORKS runner going there. Planning and coverage accounting "
-            "work either way."
+            f"{spec.label} was not found on this server, and no paired "
+            f"runner advertises it. Install {spec.label} here, or pair a "
+            "computer that has it and keep the SLIKWORKS runner going there. "
+            "Planning and coverage accounting work either way."
         )
+
+    return {
+        "name": spec.name,
+        "label": spec.label,
+        "available": bool(exe or runner),
+        "runsOn": where,
+        "runner": ({"id": runner["id"], "hostname": runner["hostname"],
+                    "version": (runner.get("capabilities") or {}).get(
+                        f"{spec.name}Version")}
+                   if runner else None),
+        "detail": detail,
+    }
+
+
+@router.get("/simulators")
+async def list_simulators(
+    user: Annotated[dict, Depends(verify_supabase_token)],
+    db=Depends(get_db),
+) -> list[dict[str, Any]]:
+    """The registry as data. A third entry needs no change here or in the
+    browser -- it renders whatever this returns."""
+    user_id = str(user.get("id", ""))
+    return [await _entry_status(db, user_id, spec) for spec in all_specs()]
+
+
+@router.get("/reliability-standards/{document_id}/simulation/capability")
+async def capability(
+    document_id: str,
+    user: Annotated[dict, Depends(verify_supabase_token)],
+    db=Depends(get_db),
+    simulator: Optional[str] = None,
+) -> dict[str, Any]:
+    """Whether this document can be simulated, and by this server.
+
+    Split deliberately: "you have no netlist" and "this server has no
+    simulator" are different problems with different fixes, and a single
+    boolean would conflate them.
+
+    `simulator` is the PROJECT SETTING -- a remembered default, nothing more.
+    The netlist is evidence: its own markers are detected fresh on every call
+    and win outright over that setting. When the two disagree, `mismatch`
+    says so rather than silently picking one -- a stale setting should cost a
+    visible warning, never a wrong component list in a safety document.
+    """
+    if simulator is not None:
+        try:
+            _spec(simulator)
+        except KeyError:
+            raise HTTPException(422, f"unknown simulator {simulator!r}")
+
+    imports = NetlistImportRepo(db)
+    latest = await imports.get_latest_by_document(document_id)
+    user_id = str(user.get("id", ""))
+    entries = [await _entry_status(db, user_id, spec) for spec in all_specs()]
+
+    detected_name: Optional[str] = None
+    detected_confident = False
+    mismatch: Optional[str] = None
+    content = latest.get("content") if latest else None
+    if content:
+        detection = detect_dialect(content, default=simulator or DEFAULT_SIMULATOR)
+        detected_name = detection.name
+        detected_confident = detection.confident
+        if simulator and detection.confident and detection.name != simulator:
+            mismatch = (
+                f"This netlist looks like {_spec(detection.name).label}, but "
+                f"the project setting is {_spec(simulator).label}. Reporting "
+                f"on {_spec(detection.name).label} -- the netlist's own "
+                "markers take precedence over a remembered setting."
+            )
+
+    resolved = detected_name or simulator or DEFAULT_SIMULATOR
+    resolved_entry = next((e for e in entries if e["name"] == resolved), None)
 
     return {
         "hasNetlist": latest is not None,
         "netlistImportId": str(latest.get("id")) if latest else None,
-        "simulatorAvailable": bool(exe or runner),
-        "simulator": _spec(DEFAULT_SIMULATOR).label if (exe or runner) else None,
-        "runsOn": where,
-        "runner": ({"id": runner["id"], "hostname": runner["hostname"],
-                    "ltspiceVersion": (runner.get("capabilities") or {}).get(
-                        "ltspiceVersion")}
-                   if runner else None),
-        "detail": detail,
+        # Backward-compatible single-simulator view, now for the RESOLVED tool
+        # (netlist detection first, project setting as fallback) rather than
+        # always the registry default.
+        "simulatorAvailable": bool(resolved_entry and resolved_entry["available"]),
+        "simulator": (resolved_entry["label"]
+                      if resolved_entry and resolved_entry["available"] else None),
+        "runsOn": resolved_entry["runsOn"] if resolved_entry else None,
+        "runner": resolved_entry["runner"] if resolved_entry else None,
+        "detail": resolved_entry["detail"] if resolved_entry else None,
+        #: Per-entry, so a third simulator needs no UI change to be shown.
+        "simulators": entries,
+        "detectedDialect": {"name": detected_name, "confident": detected_confident},
+        "mismatch": mismatch,
     }
 
 
@@ -229,14 +310,33 @@ async def start_simulation(
 ) -> dict[str, Any]:
     doc, netlist, import_id = await _load_context(db, document_id)
 
+    # The netlist is evidence; `request.simulator` is only a memory. Detection
+    # runs fresh on every campaign and wins outright when confident -- this
+    # MUST resolve the same way capability() reports, or a campaign could
+    # silently run a different tool than the one the badge just showed.
+    detection = detect_dialect(netlist, default=request.simulator or DEFAULT_SIMULATOR)
+    resolved_simulator = detection.name
+    mismatch: Optional[str] = None
+    if (request.simulator and detection.confident
+            and detection.name != request.simulator):
+        mismatch = (
+            f"This netlist looks like {_spec(detection.name).label}, but the "
+            f"campaign asked for {_spec(request.simulator).label}. Running on "
+            f"{_spec(detection.name).label} -- the netlist's own markers take "
+            "precedence over a remembered setting."
+        )
+        logger.warning("simulator mismatch on document %s: %s",
+                       document_id, mismatch)
+    resolved_spec = _spec(resolved_simulator)
+
     # Decide WHERE this will run before doing any work, so an impossible
     # campaign is refused up front instead of becoming a run that errors a
-    # moment later. Local LTspice wins when present -- that is a dev box, and
-    # not making a round trip to a paired machine is both faster and simpler.
+    # moment later. Local wins when present -- that is a dev box, and not
+    # making a round trip to a paired machine is both faster and simpler.
     # PREFER_RUNNER overrides that, which is the only way a machine that HAS
-    # LTspice can exercise the path production takes.
-    use_runner = settings.PREFER_RUNNER or find_ltspice() is None
-    runner_id = await _choose_runner(db, user) if use_runner else None
+    # the tool can exercise the path production takes.
+    use_runner = settings.PREFER_RUNNER or resolved_spec.engine().discover() is None
+    runner_id = await _choose_runner(db, user, resolved_spec) if use_runner else None
 
     components = await ReliabilityComponentRepo(db).list_by_document(document_id)
     plan = _PLANNER.build(
@@ -302,10 +402,18 @@ async def start_simulation(
             "supplyNet": request.supply_net,
             "faults": [f.label for f in plan.faults],
             "thresholds": request.thresholds or {},
+            #: The choice, and what it resolved to. Both are kept: `simulator`
+            #: is the memory the request carried in (None if left to
+            #: detection), `resolvedSimulator` is what the netlist's own
+            #: markers actually produced -- the thing `executedOn` must agree
+            #: with once the run finishes.
+            "simulator": request.simulator,
+            "resolvedSimulator": resolved_simulator,
+            "simulatorMismatch": mismatch,
         },
     )
     background.add_task(_execute, db, run["id"], netlist, plan, request,
-                        runner_id, str(user.get("id", "")))
+                        runner_id, str(user.get("id", "")), resolved_simulator)
     return {
         "id": run["id"],
         "state": run["state"],
@@ -314,10 +422,14 @@ async def start_simulation(
         "injectableShare": plan.injectable_share,
         #: null when it runs in-process, so a caller can tell the two apart.
         "runnerId": runner_id,
+        #: The tool actually resolved for this campaign -- never quietly
+        #: different from what `executedOn` reports once the run finishes.
+        "simulator": resolved_simulator,
+        "simulatorMismatch": mismatch,
     }
 
 
-async def _choose_runner(db, user: dict[str, Any]) -> str:
+async def _choose_runner(db, user: dict[str, Any], spec) -> str:
     """Pick a paired machine for this user, or explain why there is none.
 
     Most recently seen wins -- with several machines paired, the one that just
@@ -327,10 +439,11 @@ async def _choose_runner(db, user: dict[str, Any]) -> str:
     if not runners:
         raise HTTPException(
             503,
-            "No machine is available to run this simulation. LTspice is a "
-            "native Windows/macOS binary and cannot run on this server, so it "
-            "runs on a computer you have paired. Start the SLIKWORKS runner on "
-            "a machine that has LTspice installed, then try again.",
+            f"No machine is available to run this simulation. {spec.label} is "
+            "a native Windows/macOS binary and cannot run on this server, so "
+            "it runs on a computer you have paired. Start the SLIKWORKS "
+            f"runner on a machine that has {spec.label} installed, then try "
+            "again.",
         )
     return runners[0]["id"]
 
@@ -338,7 +451,8 @@ async def _choose_runner(db, user: dict[str, Any]) -> str:
 async def _execute(db, run_id: str, netlist: str, plan: FaultPlan,
                    request: SimulationRequest,
                    runner_id: Optional[str] = None,
-                   user_id: str = "") -> None:
+                   user_id: str = "",
+                   simulator_name: str = DEFAULT_SIMULATOR) -> None:
     repo = FaultRunRepo(db)
     loop = asyncio.get_running_loop()
 
@@ -348,11 +462,14 @@ async def _execute(db, run_id: str, netlist: str, plan: FaultPlan,
 
     # One seam, two places the decks can run. Everything downstream -- the
     # thresholds, the detection verdicts, the failure-rate weighting -- is the
-    # same code either way.
+    # same code either way. `simulator_name` is threaded through so the
+    # executor's own provenance (stamped onto `executedOn` below) names the
+    # tool this campaign actually resolved to, not always the registry
+    # default.
     executor = (
         AgentExecutor(RunnerRepo(db), runner_id=runner_id, run_id=run_id,
-                      user_id=user_id, loop=loop)
-        if runner_id else LocalExecutor()
+                      user_id=user_id, loop=loop, simulator_name=simulator_name)
+        if runner_id else LocalExecutor(simulator_name=simulator_name)
     )
 
     try:
