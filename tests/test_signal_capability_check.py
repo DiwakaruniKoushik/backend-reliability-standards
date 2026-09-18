@@ -195,18 +195,18 @@ VOLTAGE_SIGNAL_ALTIUM = [{"kind": "v", "a": "MID"}]
 VOLTAGE_SIGNAL_LTSPICE = [{"kind": "v", "a": "nled"}]
 
 
-def test_altium_current_request_is_refused_with_422_before_a_campaign_starts(client):
+def test_altium_current_request_is_accepted(client):
+    """Superseded 2026-09-18: Altium's declared refusal of currents was a
+    naming bug (every probe was written against the netlist CARD name; a
+    `.PROBE` directive needs the SCHEMATIC designator), not a simulator
+    limit -- see docs/superpowers/specs/2026-09-17-altium-simulator-
+    integration-design.md's E2 correction. A device-current request on
+    Altium is therefore accepted like any other signal, exactly as it
+    already is on LTspice below."""
     r = client.post(_run_url(ALTIUM_DOC_ID),
                     json={"tsettle": 0.0, "signals": CURRENT_SIGNAL,
                           "simulator": "altium"})
-    assert r.status_code == 422, r.text
-    detail = r.json()["detail"]
-    # Names the signal that was rejected...
-    assert "i(R1)" in detail
-    # ...and tells the user what to do instead, rather than describing a
-    # missing wave deep inside a result reader.
-    assert "Measure a node voltage instead" in detail
-    assert "LTspice" in detail
+    assert r.status_code == 202, r.text
 
 
 def test_ltspice_current_request_is_accepted(client):
