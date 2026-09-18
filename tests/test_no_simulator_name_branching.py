@@ -34,6 +34,12 @@ ALLOWED = {
     Path("app/services/simulators/dialects/ltspice_dialect.py"),
     Path("app/services/simulators/altium/engine.py"),
     Path("app/services/simulators/dialects/altium_dialect.py"),
+    #: Not a plugin, but the one place the PRE-MAP capability shape is
+    #: translated. Machines paired before `simulators` existed send
+    #: `{"ltspice": true, ...}` and cannot be upgraded in lockstep, so that
+    #: legacy name has to be written down somewhere. Here, once, rather than
+    #: wherever a reader happens to need it.
+    Path("app/models/runner.py"),
 }
 
 #: A simulator named as a string literal in code. Deliberately broader than a

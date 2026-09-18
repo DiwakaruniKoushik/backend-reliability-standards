@@ -39,6 +39,8 @@ from bson import ObjectId
 from bson.errors import InvalidId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from app.models.runner import RunnerCapabilities
+
 CODE_COLLECTION = "runner_pairing_codes"
 RUNNER_COLLECTION = "runners"
 JOB_COLLECTION = "runner_jobs"
@@ -122,7 +124,13 @@ class RunnerRepo:
             "id": str(doc["_id"]),
             "userId": doc.get("userId", ""),
             "hostname": doc.get("hostname", ""),
-            "capabilities": doc.get("capabilities", {}),
+            # Normalised on the way OUT, not on the way in: machines paired
+            # before the simulators map existed have the old flags stored in
+            # Mongo and will not re-pair just because the server changed. Reading
+            # them through the model fills the map in, so dispatch can filter on
+            # one shape without a migration or a stranded machine.
+            "capabilities": RunnerCapabilities.model_validate(
+                doc.get("capabilities") or {}).model_dump(by_alias=True),
             "createdAt": _iso(doc.get("createdAt")),
             "lastSeen": _iso(seen),
             "online": bool(seen) and (now - seen) < timedelta(
@@ -219,17 +227,25 @@ class RunnerRepo:
     async def online_for_user(self, user_id: str) -> list[dict[str, Any]]:
         """This user's runners that are polling AND can run LTspice.
 
-        Both halves matter: a runner that is awake but has no LTspice cannot
-        take the job, and offering it one would fail at execution instead of
-        being reported honestly up front.
+        Both halves still matter: a machine that is awake but has no simulator
+        at all cannot take any job, and offering it one would fail at execution
+        instead of being reported honestly up front.
+
+        But WHICH simulator is the caller's filter, not this one. A machine that
+        is useless for one tool may be exactly right for another, and excluding
+        it here would hide it from every dispatch rather than only the one it
+        cannot serve.
         """
         cutoff = _now() - timedelta(seconds=ONLINE_WINDOW_SECONDS)
         cur = self.runners.find({
             "userId": user_id,
             "lastSeen": {"$gt": cutoff},
-            "capabilities.ltspice": True,
         }).sort("lastSeen", -1)
-        return [self._runner_api(d) async for d in cur]
+        # Filtered after normalisation rather than in the query: a machine
+        # paired before the map existed has only the legacy flags stored, and a
+        # Mongo query over the map would not see it.
+        return [r for r in [self._runner_api(d) async for d in cur]
+                if r["capabilities"].get("simulators")]
 
     async def delete_runner(self, runner_id: str, user_id: str) -> bool:
         """Revoke. Scoped by owner so an id alone is not enough to unpair."""

@@ -469,16 +469,30 @@ async def _choose_runner(db, user: dict[str, Any], spec) -> str:
     checked in is the one most likely to still be awake.
     """
     runners = await RunnerRepo(db).online_for_user(str(user.get("id", "")))
-    if not runners:
-        raise HTTPException(
-            503,
+    # A machine is only a candidate if it advertises THIS simulator. Offering a
+    # job to a machine that cannot run it would fail after dispatch, minutes
+    # later, instead of here with something a user can act on.
+    capable = [r for r in runners
+               if (r.get("capabilities") or {}).get("simulators", {}).get(spec.name)
+               is not None]
+    if not capable:
+        detail = (
             f"No machine is available to run this simulation. {spec.label} is "
-            "a native Windows/macOS binary and cannot run on this server, so "
-            "it runs on a computer you have paired. Start the SLIKWORKS "
-            f"runner on a machine that has {spec.label} installed, then try "
-            "again.",
+            "a native binary and cannot run on this server, so it runs on a "
+            "computer you have paired. Start the SLIKWORKS runner on a machine "
+            f"that has {spec.label} installed, then try again."
         )
-    return runners[0]["id"]
+        if runners:
+            # Machines ARE online -- they just do not have this tool. Say so,
+            # because "no machine is available" reads as a connection problem.
+            detail = (
+                f"{len(runners)} paired machine(s) are online, but none of them "
+                f"has {spec.label} installed. Install it on one of them and "
+                "restart the SLIKWORKS runner there, or run this campaign on a "
+                "simulator one of them does have."
+            )
+        raise HTTPException(503, detail)
+    return capable[0]["id"]
 
 
 async def _execute(db, run_id: str, netlist: str, plan: FaultPlan,

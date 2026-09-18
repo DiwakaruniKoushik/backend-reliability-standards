@@ -132,6 +132,10 @@ class AgentExecutor:
         self.run_id = run_id
         self.user_id = user_id
         self.loop = loop
+        #: Sent with the job so the machine builds the right engine. It only
+        #: ever names a simulator that machine advertised, because dispatch
+        #: filtered on exactly that.
+        self.simulator_name = simulator_name
         # No engine object lives here -- the campaign runs on the paired
         # machine, not in this process -- so the simulator this executor was
         # dispatched for is recorded by name instead, the same way LocalExecutor
@@ -156,6 +160,10 @@ class AgentExecutor:
         payload: dict[str, Any] = {
             "decks": [{"faultId": d.fault_id, "label": d.label,
                        "netlist": d.netlist} for d in decks],
+            # Which simulator to build. An agent from before this field existed
+            # ignores it and runs its only engine, which is the same one the
+            # server would have chosen for it.
+            "simulator": self.simulator_name,
             "tsettle": tsettle,
             "signals": [s.model_dump(by_alias=True) for s in signals],
             "goldenTimeout": GOLDEN_TIMEOUT,

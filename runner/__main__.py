@@ -30,16 +30,16 @@ from runner.jobrunner import execute_job
 log = logging.getLogger(logsetup.LOGGER_NAME)
 
 
-def capabilities(exe: str | None) -> dict:
+def capabilities(cfg=None) -> dict:
     """What this machine advertises at pairing.
 
-    `ltspice` is what the server gates dispatch on -- a machine that cannot run
-    LTspice is never offered a job, so the failure is reported before a campaign
-    starts rather than after it has been queued.
+    `simulators` is what the server gates dispatch on -- a job is only offered
+    to a machine that has the tool it needs, so the failure is reported before a
+    campaign starts rather than after it has been queued. A machine with neither
+    tool advertises an empty map and is simply never dispatched to.
     """
     return {
-        "ltspice": exe is not None,
-        "ltspiceVersion": discovery.version(exe),
+        "simulators": discovery.discover(cfg),
         "agentVersion": RUNNER_VERSION,
         "platform": platform.platform(),
         "cpuCount": os.cpu_count(),
@@ -78,15 +78,15 @@ def pair_interactive(cfg_path: Path) -> rcfg.RunnerConfig:
     code = input("Pairing code: ").strip().upper()
 
     probe = rcfg.RunnerConfig(server_url=server, runner_id="", runner_token="")
-    try:
-        exe = discovery.resolve(probe)
-    except discovery.LTspiceMissing as exc:
-        # Pairing without LTspice is allowed so the machine is at least
+    caps = capabilities(probe)
+    if not caps["simulators"]:
+        # Pairing with no simulator at all is allowed so the machine is at least
         # registered and visible in the UI, but it will never be dispatched to.
-        print(f"warning: {exc}", file=sys.stderr)
-        exe = None
+        print("warning: no simulator was found on this machine; it will be "
+              "paired but never sent work until one is installed",
+              file=sys.stderr)
 
-    got = RunnerClient(server).pair(code, socket.gethostname(), capabilities(exe))
+    got = RunnerClient(server).pair(code, socket.gethostname(), caps)
     cfg = rcfg.RunnerConfig(
         server_url=server,
         runner_id=got["runnerId"],
@@ -136,12 +136,19 @@ def run_loop(cfg: rcfg.RunnerConfig, once: bool = False, on_state=None,
             log.info("job %s: %d deck(s)", job_id, total)
             emit("running", job_id[:8])
             try:
-                exe = discovery.resolve(cfg)
+                # The job names the simulator it needs; the server only offers a
+                # job to a machine that advertised it, so a miss here is a bug
+                # in dispatch rather than a normal condition.
+                simulator = job.get("simulator") or discovery.DEFAULT_SIMULATOR
+                exe = discovery.resolve(cfg, simulator)
                 rows = execute_job(
-                    job, exe, work_root,
+                    job, exe, work_root, simulator=simulator,
                     on_progress=lambda done, tot: client.progress(job_id, done, tot))
                 client.result(job_id, {
                     "results": rows,
+                    "simulator": simulator,
+                    "simulatorVersion": discovery.version(exe),
+                    # Deprecated, kept for a server from before the map existed.
                     "ltspiceVersion": discovery.version(exe),
                     "agentVersion": RUNNER_VERSION,
                     "hostname": socket.gethostname(),

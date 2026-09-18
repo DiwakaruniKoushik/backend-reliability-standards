@@ -30,7 +30,12 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+#: The simulator the pre-map capability fields described. Named once, here,
+#: because this module is where the legacy shape is translated -- everywhere
+#: else reads the map.
+_LEGACY_SIMULATOR = "ltspice"
 
 
 class JobState(str, Enum):
@@ -52,19 +57,58 @@ class JobState(str, Enum):
 class RunnerCapabilities(BaseModel):
     """What a machine advertises at pairing.
 
-    `ltspice_version` is the load-bearing one: it is stamped onto every run so a
-    coverage figure can be traced to the simulator that produced it. Two
-    engineers on different LTspice builds can legitimately get different
+    `simulators` is the load-bearing one: a name -> version map, stamped onto
+    every run so a coverage figure can be traced to the simulator that produced
+    it. Two engineers on different builds can legitimately get different
     numbers, and that has to be visible rather than inferred.
+
+    WHY A MAP RATHER THAN A FLAG PER TOOL
+        It started as `ltspice: bool` plus `ltspiceVersion`. A second simulator
+        would have meant a second pair, a third a third -- a schema change every
+        time, in a model that machines in the field also send. A map costs one
+        migration and never another.
+
+    THE LEGACY FIELDS ARE DERIVED, BOTH WAYS
+        Machines already paired keep sending `{"ltspice": true,
+        "ltspiceVersion": ...}` and cannot be upgraded in lockstep with this
+        service, so an old payload is folded INTO the map on receipt. Readers
+        that still expect the old fields keep working because they are filled
+        back OUT of the map. Neither side has to know about the other.
     """
 
     model_config = ConfigDict(populate_by_name=True)
 
+    #: simulator name -> version string (None when the version is unknown).
+    simulators: dict[str, Optional[str]] = Field(default_factory=dict)
+    #: Deprecated, derived from `simulators`. Kept so an agent or a reader from
+    #: before the map existed continues to work; do not read these in new code.
     ltspice: bool = False
     ltspice_version: Optional[str] = Field(None, alias="ltspiceVersion")
     agent_version: Optional[str] = Field(None, alias="agentVersion")
     platform: Optional[str] = None
     cpu_count: Optional[int] = Field(None, alias="cpuCount")
+
+    @model_validator(mode="after")
+    def _reconcile_legacy_aliases(self) -> "RunnerCapabilities":
+        """Make the map and the legacy pair agree, whichever arrived.
+
+        An old agent sends only the flags; a current one sends only the map. A
+        machine must not appear to lack a simulator merely because of which
+        shape it speaks.
+        """
+        legacy = _LEGACY_SIMULATOR
+        if self.ltspice and legacy not in self.simulators:
+            # Old shape in: fold it into the map.
+            self.simulators = {**self.simulators, legacy: self.ltspice_version}
+        elif legacy in self.simulators:
+            # New shape in: fill the aliases back out for older readers.
+            self.ltspice = True
+            self.ltspice_version = self.simulators[legacy]
+        return self
+
+    def has(self, simulator: str) -> bool:
+        """Whether this machine advertises `simulator` at all."""
+        return simulator in self.simulators
 
 
 class Runner(BaseModel):

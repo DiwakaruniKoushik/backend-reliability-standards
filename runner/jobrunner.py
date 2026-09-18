@@ -19,7 +19,7 @@ from typing import Any, Callable, Optional
 
 from app.models.fault_simulation import MeasurementSignal
 from app.services.executors import Deck, LocalExecutor
-from app.services.simulators.ltspice import LTspiceSimulator
+from app.services.simulators.registry import DEFAULT_SIMULATOR, get
 
 from runner import logsetup
 
@@ -39,6 +39,7 @@ def _signals(job: dict[str, Any]) -> list[MeasurementSignal]:
 
 
 def execute_job(job: dict[str, Any], exe: str, work_root: Path,
+                simulator: Optional[str] = None,
                 on_progress: Optional[Callable[[int, int], None]] = None,
                 ) -> list[dict[str, Any]]:
     """Run every deck and return one row per deck, ready to POST.
@@ -53,7 +54,11 @@ def execute_job(job: dict[str, Any], exe: str, work_root: Path,
     workdir = Path(work_root) / str(job.get("jobId", "job"))
     workdir.mkdir(parents=True, exist_ok=True)
     try:
-        results = LocalExecutor(LTspiceSimulator(exe)).execute(
+        # The engine comes from the registry, named by the job. Constructing one
+        # directly here would mean this file had to change for every simulator,
+        # which is exactly what the plugin system exists to avoid.
+        name = simulator or DEFAULT_SIMULATOR
+        results = LocalExecutor(get(name).engine(exe=exe)).execute(
             decks,
             tsettle=float(job.get("tsettle") or 0.0),
             signals=_signals(job), workdir=workdir, progress=on_progress,
