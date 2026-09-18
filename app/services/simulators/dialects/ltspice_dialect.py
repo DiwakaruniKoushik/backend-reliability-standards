@@ -40,6 +40,17 @@ class LTspiceDialect:
     def to_schematic(self, card_name: str) -> str:
         return normalize_designator(card_name)
 
+    def to_card(self, schematic_name: str, netlist: str) -> str:
+        """No doubled letter in this dialect -- `§`-stripping is symmetric, and
+        `Inventory.by_designator` / `rules._find_card` already normalize both
+        sides before comparing. So this is a no-op in effect: today's LTspice
+        behaviour must not move. `netlist` is unused -- kept only to satisfy
+        the shared Dialect contract, which resolves against the real cards for
+        dialects (Altium) where that verification is not optional.
+        """
+        del netlist
+        return normalize_designator(schematic_name)
+
     def request_outputs(self, netlist: str, signals) -> str:
         return prepare_deck(netlist, signals)
 

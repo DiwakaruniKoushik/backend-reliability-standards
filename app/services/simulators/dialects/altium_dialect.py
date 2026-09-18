@@ -42,7 +42,7 @@ from __future__ import annotations
 import re
 
 from app.engine.injection import strip_simulation_directives
-from app.engine.injection.netlist import normalize_designator
+from app.engine.injection.netlist import normalize_designator, parse_cards
 
 #: Device-type letters SPICE encodes in the first character of a designator
 #: (mirrors afsp/parse.py's `_KINDS` keys).
@@ -187,6 +187,32 @@ class AltiumDialect:
         if len(name) >= 2 and name[0].upper() == "X" and name[1].isalpha():
             return name[1:]
         return name
+
+    def to_card(self, schematic_name: str, netlist: str) -> str:
+        """Schematic designator (R1, IC) -> the netlist refdes (RR1, XIC).
+
+        The inverse of to_schematic, ported from afsp/fmeda_altium.py's
+        `resolve_designator`. Verified against the ACTUAL cards rather than
+        computed blindly: a schematic name that is already a card wins outright
+        (an ordinary SPICE name Altium leaves alone, e.g. a bare `X1`), then the
+        doubled-letter form is tried against what the netlist really contains.
+        If neither is present, the name is handed back unchanged rather than a
+        guessed card -- that is a genuine BOM/circuit divergence, and the
+        caller's own netlist lookup (Inventory.by_designator / apply_fault)
+        reports it honestly instead of this function inventing a target.
+        """
+        want = normalize_designator(schematic_name).strip().upper()
+        if not want:
+            return schematic_name
+        cards = parse_cards(netlist)
+        for card in cards:
+            if normalize_designator(card.designator).upper() == want:
+                return card.designator
+        for card in cards:
+            d = normalize_designator(card.designator).upper()
+            if d[:1] + want == d:
+                return card.designator
+        return schematic_name
 
     def request_outputs(self, netlist: str, signals) -> str:
         return _ensure_probed(netlist, [_signal_expr(s) for s in signals])

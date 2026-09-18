@@ -138,6 +138,14 @@ class Dialect(Protocol):
     def to_schematic(self, card_name: str) -> str:
         """Netlist card name -> the designator a user would recognise."""
 
+    def to_card(self, schematic_name: str, netlist: str) -> str:
+        """Designator as the USER knows it -> the name on the netlist card.
+
+        The inverse of to_schematic. Injection matches cards; the BOM and the UI
+        carry schematic names. Without this the two halves disagree and every
+        fault reports that the BOM and the circuit have diverged.
+        """
+
     def request_outputs(self, netlist: str, signals) -> str:
         """Return the deck with the measured signals requested."""
 

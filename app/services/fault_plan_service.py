@@ -27,6 +27,7 @@ WHAT IT READS
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import Any, Optional
 
 from app.engine.injection import (
@@ -91,7 +92,8 @@ class FaultPlanService:
         require_confirmed: bool = True,
         dialect: Optional[Dialect] = None,
     ) -> FaultPlan:
-        netlist, removed = _resolve_dialect(netlist_text, dialect).strip_analyses(netlist_text)
+        resolved_dialect = _resolve_dialect(netlist_text, dialect)
+        netlist, removed = resolved_dialect.strip_analyses(netlist_text)
         inventory = build_inventory(netlist)
 
         plan = FaultPlan(
@@ -107,7 +109,7 @@ class FaultPlanService:
 
         for comp in components:
             self._plan_component(
-                plan, comp, netlist, inventory,
+                plan, comp, netlist, inventory, resolved_dialect,
                 supply_net=supply_net, require_confirmed=require_confirmed,
             )
 
@@ -131,6 +133,7 @@ class FaultPlanService:
         comp: dict[str, Any],
         netlist: str,
         inventory: Inventory,
+        dialect: Dialect,
         *,
         supply_net: Optional[str],
         require_confirmed: bool,
@@ -155,7 +158,19 @@ class FaultPlanService:
             ))
             return
 
-        element = inventory.by_designator(designator) if designator else None
+        # `designator` is the schematic name the BOM row carries (e.g. "R1"),
+        # but for a dialect that mangles the card (Altium: "RR1") the netlist
+        # inventory is keyed by the CARD name. Try the schematic name first --
+        # correct for LTspice and for a bare card Altium leaves alone -- and
+        # only fall back to the dialect's resolved card name when that misses,
+        # so a genuinely absent designator still fails the lookup honestly.
+        element = None
+        if designator:
+            element = inventory.by_designator(designator)
+            if element is None:
+                card_name = dialect.to_card(designator, netlist)
+                if card_name != designator:
+                    element = inventory.by_designator(card_name)
         confirmed = bool(comp.get("mappingConfirmed", False))
 
         for m in modes:
@@ -276,5 +291,9 @@ class FaultPlanService:
         Being able to look at the deck before running a campaign is what makes
         an unexpected result diagnosable rather than mysterious.
         """
-        netlist, _ = _resolve_dialect(netlist_text, dialect).strip_analyses(netlist_text)
+        resolved_dialect = _resolve_dialect(netlist_text, dialect)
+        netlist, _ = resolved_dialect.strip_analyses(netlist_text)
+        card_name = resolved_dialect.to_card(spec.designator, netlist)
+        if card_name != spec.designator:
+            spec = replace(spec, designator=card_name)
         return apply_fault(netlist, spec)

@@ -180,13 +180,13 @@ class FaultSimulationService:
             tmp = tempfile.TemporaryDirectory()
             workdir = Path(tmp.name)
         try:
-            return self._run(netlist, plan, request, Path(workdir), progress)
+            return self._run(netlist, plan, request, Path(workdir), progress, dialect)
         finally:
             if tmp is not None:
                 tmp.cleanup()
 
     def _run(self, netlist: str, plan: FaultPlan, request: SimulationRequest,
-             workdir: Path, progress) -> CampaignOutcome:
+             workdir: Path, progress, dialect: Dialect) -> CampaignOutcome:
         # Inject everything FIRST, then execute. Building the decks here keeps
         # injection on this side of the wire whichever executor runs them -- a
         # remote machine is handed finished netlists, never the rules that made
@@ -194,8 +194,15 @@ class FaultSimulationService:
         # rather than half way through a campaign.
         decks = [Deck(0, "golden", netlist)]
         for i, planned in enumerate(plan.faults, start=1):
+            # `planned.designator` is the schematic name the plan was built
+            # against (fault_plan_service stores the BOM row's name, not the
+            # inventory's resolved card). Map it through the dialect the same
+            # way the plan did, so an Altium card's doubled letter (RR1) is
+            # what injection actually matches on, rather than the schematic
+            # form (R1) apply_fault would report as diverged.
+            card_name = dialect.to_card(planned.designator, netlist)
             spec = InjectionSpec(
-                designator=planned.designator, mode=planned.mode,
+                designator=card_name, mode=planned.mode,
                 mode_group=planned.mode_group, pin=planned.pin,
                 supply_net=plan.supply_net, params=dict(planned.params))
             decks.append(Deck(i, planned.label, apply_fault(netlist, spec)))
