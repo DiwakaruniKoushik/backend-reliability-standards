@@ -20,11 +20,19 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import time
-import winreg
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
+
+#: THIS MODULE MUST IMPORT ON LINUX -- see the same heading in ui.py.
+#:
+#: `winreg` is a Windows-only stdlib module: importing it on Linux raises
+#: ModuleNotFoundError, and because the registry imports every plugin at load
+#: time to list what exists, that took the deployed API down. It is needed by
+#: exactly one function, so it is imported there rather than here.
+_IS_WINDOWS = sys.platform == "win32"
 
 _CREATE_NO_WINDOW = 0x08000000
 
@@ -44,7 +52,15 @@ def find_altium() -> Optional[str]:
     install Altium itself considers current -- the same entry Altium 365 Web
     uses to decide which version opens a project. Falls back to scanning
     Program Files.
+
+    Off Windows the answer is None, not an error: Altium does not run there, so
+    "no Altium on this machine" is the truth, and discovery is built to hear it.
     """
+    if not _IS_WINDOWS:                                      # pragma: no cover
+        return None
+
+    import winreg
+
     try:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
                             r"SOFTWARE\Classes\DXP\shell\open\command") as key:
