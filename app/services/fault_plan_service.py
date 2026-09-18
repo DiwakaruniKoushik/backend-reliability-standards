@@ -64,6 +64,22 @@ def _resolve_dialect(netlist_text: str, dialect: Optional[Dialect]) -> Dialect:
     return get(detect_dialect(netlist_text, default=DEFAULT_SIMULATOR).name).dialect
 
 
+def _describe_for_user(detail: str, card_name: str, schematic_name: str) -> str:
+    """An InjectionError's message names the netlist CARD, because that is
+    what `apply_fault` matches against. A user reads an exclusion detail
+    against the schematic, so the display name is substituted back in before
+    it is stored. Done textually, on the finished string, rather than by
+    threading a dialect into app/engine/injection/rules.py: that module is
+    deliberately pure and dialect-agnostic (see its module docstring), and
+    every current and future InjectionError message is covered this way
+    without it knowing dialects exist. A no-op for LTspice and for a bare
+    Altium card, where the two names are identical.
+    """
+    if card_name and card_name != schematic_name:
+        return detail.replace(card_name, schematic_name)
+    return detail
+
+
 def _lambda_by_mode(items) -> float:
     """Sum failure rate over distinct (component, mode) pairs.
 
@@ -212,12 +228,20 @@ class FaultPlanService:
                 except InjectionError as exc:
                     plan.excluded.append(ExcludedFault(
                         **base, reason=ExclusionReason.INJECTION_FAILED,
-                        detail=str(exc)))
+                        detail=_describe_for_user(
+                            str(exc), spec.designator, designator)))
                     continue
+                # `spec.designator` is the netlist CARD (injection matched on
+                # it above); `label` is read by a user, so it is built from
+                # the SCHEMATIC name instead -- the only field that differs
+                # between the two. Injection itself is untouched: `spec`
+                # keeps the card name it needs for `apply_fault` and for the
+                # run to re-inject the same fault later.
                 plan.faults.append(PlannedFault(
                     componentId=comp_id, designator=designator, mode=mode,
-                    modeGroup=mode_group, label=spec.label(), pin=spec.pin,
-                    lambdaMode=lam, params=dict(spec.params),
+                    modeGroup=mode_group,
+                    label=replace(spec, designator=designator).label(),
+                    pin=spec.pin, lambdaMode=lam, params=dict(spec.params),
                 ))
 
     # -- expansion ------------------------------------------------------------
@@ -293,7 +317,16 @@ class FaultPlanService:
         """
         resolved_dialect = _resolve_dialect(netlist_text, dialect)
         netlist, _ = resolved_dialect.strip_analyses(netlist_text)
-        card_name = resolved_dialect.to_card(spec.designator, netlist)
-        if card_name != spec.designator:
+        schematic_name = spec.designator
+        card_name = resolved_dialect.to_card(schematic_name, netlist)
+        if card_name != schematic_name:
             spec = replace(spec, designator=card_name)
-        return apply_fault(netlist, spec)
+        try:
+            return apply_fault(netlist, spec)
+        except InjectionError as exc:
+            # Same substitution as the plan's own INJECTION_FAILED detail: the
+            # message names the card `apply_fault` matched, the caller (a
+            # preview request from the UI) knows the schematic name it asked
+            # for.
+            raise InjectionError(
+                _describe_for_user(str(exc), card_name, schematic_name)) from exc

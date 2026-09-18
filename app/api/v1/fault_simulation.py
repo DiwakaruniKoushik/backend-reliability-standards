@@ -269,6 +269,14 @@ async def measurables(
     _doc, netlist, _ = await _load_context(db, document_id)
     net, _ = strip_simulation_directives(netlist)
     inv = build_inventory(net)
+    # `inv` is keyed by netlist CARD names (Altium doubles the device letter:
+    # R1 -> RR1). `can_measure_current` stays on the card -- it reads the
+    # SPICE device-letter convention off it, which for a subcircuit instance
+    # is the card's own leading 'X', not a letter under the schematic name --
+    # but the designator OFFERED to the user must read the way the BOM and
+    # the schematic do, or a chosen current shows as i(RR2) next to an
+    # LTspice document's i(R2). A no-op for LTspice, where the two are equal.
+    dialect = _spec(detect_dialect(netlist, default=DEFAULT_SIMULATOR).name).dialect
     return {
         #: The deck's own analysis directive, shown rather than asked for: the
         #: time window is whatever the uploaded netlist says, and a user who
@@ -277,12 +285,12 @@ async def measurables(
         "tran": tran_directive(net),
         "nodes": [n for n in inv.nodes if n != "0"],
         "devices": [
-            {"designator": c.designator, "type": c.ctype,
+            {"designator": dialect.to_schematic(c.designator), "type": c.ctype,
              "value": c.value or c.model or ""}
             for c in inv.components if can_measure_current(c.designator)
         ],
         "unmeasurableDevices": [
-            {"designator": c.designator, "type": c.ctype,
+            {"designator": dialect.to_schematic(c.designator), "type": c.ctype,
              "reason": "reports per-terminal currents, not one branch current"}
             for c in inv.components if not can_measure_current(c.designator)
         ],

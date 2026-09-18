@@ -111,14 +111,19 @@ def test_fault_plan_reports_diverged_for_a_component_not_in_the_altium_netlist()
 def test_fault_plan_injects_an_altium_component_by_its_schematic_name():
     """R1 (schematic) must be planned and actually injectable against the
     RR1 card -- this is the exact bug report: every Altium fault used to be
-    excluded as 'not in the netlist'."""
+    excluded as 'not in the netlist'.
+
+    The label is schematic too (2026-09-18 fix): it is read by a user, who
+    never sees the doubled card letter, so it must read "R1:...", not the
+    "RR1:..." injection actually matches against.
+    """
     plan = FaultPlanService().build(
         document_id="doc1", components=[comp("c1", "R1")],
         netlist_text=ALTIUM, netlist_import_id=None,
     )
     assert not plan.excluded
     assert plan.faults[0].designator == "R1"
-    assert plan.faults[0].label == "RR1:open_circuit"
+    assert plan.faults[0].label == "R1:open_circuit"
 
 
 def test_fault_plan_still_injects_an_ltspice_component_unchanged():
