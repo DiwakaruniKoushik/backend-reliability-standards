@@ -56,6 +56,12 @@ a = Analysis(
         "app.services.simulators.altium.batch",
         "app.services.simulators.altium.sdf",
         "app.services.simulators.altium.ui",
+        # find_altium() imports winreg INSIDE the function, so the module can
+        # import on the Linux service. PyInstaller does read function-level
+        # imports, so this is belt-and-braces -- but the failure it guards
+        # against is "the runner cannot find Altium at all", which is worth a
+        # line of insurance rather than a bet on static analysis.
+        "winreg",
         "pystray._win32",
     ],
     hookspath=[],
