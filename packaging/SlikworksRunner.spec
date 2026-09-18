@@ -37,8 +37,25 @@ a = Analysis(
         # silently leave it out -- producing a build that points at localhost.
         *(["runner._baked"] if (ROOT / "runner" / "_baked.py").exists() else []),
         # Imported through the server package, not directly by the runner.
-        "app.services.executors", "app.services.simulators.ltspice",
-        "app.models.fault_simulation",
+        "app.services.executors", "app.models.fault_simulation",
+        # Every simulator plugin. The runner reaches these through the REGISTRY,
+        # which resolves them by name at runtime -- PyInstaller's static analysis
+        # cannot follow that, and a missing one produces a build that pairs
+        # happily, advertises the tool, and then fails the first job it is sent.
+        # Listing the registry alone is not enough: it imports its members, but
+        # the Altium engine pulls in a Win32 UI module and a binary result reader
+        # that are only reachable that way.
+        "app.services.simulators.registry",
+        "app.services.simulators.base",
+        "app.services.simulators.per_deck",
+        "app.services.simulators.ltspice",
+        "app.services.simulators.dialects.ltspice_dialect",
+        "app.services.simulators.dialects.altium_dialect",
+        "app.services.simulators.altium.engine",
+        "app.services.simulators.altium.driver",
+        "app.services.simulators.altium.batch",
+        "app.services.simulators.altium.sdf",
+        "app.services.simulators.altium.ui",
         "pystray._win32",
     ],
     hookspath=[],
