@@ -53,6 +53,7 @@ from app.services.fault_simulation_service import (
     GoldenFailed,
 )
 from app.services.simulators import SimulatorUnavailable, UnmeasurableSignal
+from app.services.simulators.base import check_signals
 from app.services.simulators.ltspice import can_measure_current, tran_directive
 from app.services.simulators.registry import (
     DEFAULT_SIMULATOR,
@@ -341,6 +342,17 @@ async def start_simulation(
         logger.warning("simulator mismatch on document %s: %s",
                        document_id, mismatch)
     resolved_spec = _spec(resolved_simulator)
+
+    # Refuse a signal the resolved engine cannot measure as early as
+    # possible -- before deciding where to run, before building the plan,
+    # before a runner is chosen -- so an unmeasurable request never reaches
+    # a campaign. Without this, a device-current request routed to Altium
+    # would run the whole campaign and fail deep inside the result reader
+    # with a message about a missing wave, which explains nothing.
+    try:
+        check_signals(resolved_spec.engine(), request.signals)
+    except UnmeasurableSignal as exc:
+        raise HTTPException(422, str(exc)) from exc
 
     # Decide WHERE this will run before doing any work, so an impossible
     # campaign is refused up front instead of becoming a run that errors a

@@ -48,7 +48,7 @@ from app.services.executors import (
     Deck,
     LocalExecutor,
 )
-from app.services.simulators.base import Dialect
+from app.services.simulators.base import Dialect, check_signals
 from app.services.simulators.ltspice import LTspiceSimulator, SimResult
 from app.services.simulators.registry import DEFAULT_SIMULATOR, detect_dialect, get
 
@@ -171,9 +171,16 @@ class FaultSimulationService:
         # `.PROBE` is right for LTspice and wrong for Altium, where it is the
         # only way to ask the simulator for output -- so which dialect strips
         # this netlist must never default to LTspice silently.
-        dialect = dialect or get(
-            detect_dialect(netlist_text, default=DEFAULT_SIMULATOR).name
-        ).dialect
+        spec_name = detect_dialect(netlist_text, default=DEFAULT_SIMULATOR).name
+        dialect = dialect or get(spec_name).dialect
+
+        # Defence in depth: the route already refuses an unmeasurable signal
+        # before a campaign is even accepted, but a campaign that reaches this
+        # service by any other path must refuse here too, before any deck is
+        # built -- rather than run a whole campaign and fail deep inside the
+        # result reader once the engine has already spent the time.
+        check_signals(get(spec_name).engine(), request.signals)
+
         netlist, _ = dialect.strip_analyses(netlist_text)
         tmp = None
         if workdir is None:
