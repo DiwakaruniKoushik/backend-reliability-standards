@@ -523,6 +523,11 @@ async def _execute(db, run_id: str, netlist: str, plan: FaultPlan,
         outcome = await asyncio.to_thread(
             FaultSimulationService(executor=executor).run_campaign,
             netlist_text=netlist, plan=plan, request=request, progress=progress,
+            # The SAME resolution that chose the engine above. Letting the
+            # service work it out again meant the two could differ on a netlist
+            # neither dialect claims, and the engine would then run decks whose
+            # output directives the other dialect had stripped.
+            dialect=_spec(simulator_name).dialect,
         )
     except GoldenFailed as exc:
         await repo.fail(run_id, str(exc))

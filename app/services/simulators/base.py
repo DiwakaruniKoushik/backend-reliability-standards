@@ -171,13 +171,18 @@ class Engine(Protocol):
 def check_signals(engine, signals) -> None:
     """Refuse a signal the engine cannot measure, BEFORE anything runs.
 
-    NOT YET WIRED INTO THE CAMPAIGN PATH
-        There is only one engine today, and its signal support is already
-        enforced elsewhere (measure_signal's own UnmeasurableSignal), so no
-        production code calls this yet. It exists as scaffolding for when a
-        second engine with a genuinely different signal_kinds set shows up: at
-        that point a campaign needs an upfront check across ALL requested
-        signals, not just the ones the first engine happens to choke on.
+    WHERE IT IS CALLED -- DO NOT REMOVE EITHER
+        `api/v1/fault_simulation.py` (start_simulation), so a request is refused
+        with a 422 before anything is dispatched, and `fault_simulation_service`
+        (run_campaign) so a campaign arriving by any other path refuses before
+        decks are built.
+
+        It was written before it was wired in, and for a while this docstring
+        still said nothing called it. A user then asked Altium for a device
+        current, waited for it to open and run a whole campaign, and got a
+        message about a missing wave from deep inside the result reader. A
+        declared-but-uncalled safety check is worse than none: it reads as
+        protection in review. Hence the loud heading.
     """
     kinds = engine.capabilities.signal_kinds
     for s in signals:

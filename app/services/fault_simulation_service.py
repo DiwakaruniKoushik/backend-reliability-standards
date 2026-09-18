@@ -171,8 +171,18 @@ class FaultSimulationService:
         # `.PROBE` is right for LTspice and wrong for Altium, where it is the
         # only way to ask the simulator for output -- so which dialect strips
         # this netlist must never default to LTspice silently.
-        spec_name = detect_dialect(netlist_text, default=DEFAULT_SIMULATOR).name
-        dialect = dialect or get(spec_name).dialect
+        # A caller that already resolved one WINS. The route resolves the
+        # simulator from the request and the netlist together and builds the
+        # engine from it; re-deriving here with a different default let the two
+        # disagree on a netlist neither dialect claims -- the engine running
+        # decks the other dialect's stripper had already emptied of output
+        # directives. One resolution, made once, carried down.
+        if dialect is not None:
+            spec_name = dialect.name
+        else:
+            spec_name = detect_dialect(
+                netlist_text, default=DEFAULT_SIMULATOR).name
+            dialect = get(spec_name).dialect
 
         # Defence in depth: the route already refuses an unmeasurable signal
         # before a campaign is even accepted, but a campaign that reaches this
@@ -239,6 +249,25 @@ class FaultSimulationService:
         for i, planned in enumerate(plan.faults, start=1):
             res = results.get(i) or SimResult(
                 status="failed", error="no result was produced for this fault")
+
+            # A deck can report "ok" and still be missing measurements: LTspice
+            # skips a vector its .raw does not contain, and a non-convergent
+            # Altium deck can write a results file whose values are not finite.
+            # classify() ignores a key the fault lacks, so an empty or partial
+            # set would fall through to "within tolerance on every measured
+            # signal" -- a sentence asserting a measurement that never happened,
+            # counted in the denominator as examined-and-undetected. A fault
+            # that could not be measured is FAILED, never undetected: absent and
+            # tested-clean must not look alike in a coverage figure.
+            if res.status == "ok":
+                missing = sorted(set(golden.measures) - set(res.measures))
+                if missing:
+                    res = SimResult(
+                        status="failed", warnings=res.warnings,
+                        seconds=res.seconds, waves=res.waves,
+                        error=("the deck ran but produced no value for "
+                               + ", ".join(missing)
+                               + " -- it cannot be judged detected or not"))
 
             if res.status != "ok":
                 runs.append(FaultRunResult(
