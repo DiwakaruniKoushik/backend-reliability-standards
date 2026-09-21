@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import argparse
 import logging
-import os
-import platform
 import socket
 import sys
 import time
@@ -20,6 +18,7 @@ from runner import (
     config as rcfg,
     discovery,
     logsetup,
+    pairing,
     paths,
     server_url,
     singleton,
@@ -37,13 +36,12 @@ def capabilities(cfg=None) -> dict:
     to a machine that has the tool it needs, so the failure is reported before a
     campaign starts rather than after it has been queued. A machine with neither
     tool advertises an empty map and is simply never dispatched to.
+
+    Delegates rather than rebuilding the payload: this module and pairing.py
+    each had their own copy, they drifted, and the installed runner (which only
+    ever uses pairing.py's) advertised the wrong thing for a whole release.
     """
-    return {
-        "simulators": discovery.discover(cfg),
-        "agentVersion": RUNNER_VERSION,
-        "platform": platform.platform(),
-        "cpuCount": os.cpu_count(),
-    }
+    return pairing.build_capabilities(cfg)
 
 
 def _can_prompt() -> bool:
@@ -87,11 +85,21 @@ def pair_interactive(cfg_path: Path) -> rcfg.RunnerConfig:
               file=sys.stderr)
 
     got = RunnerClient(server).pair(code, socket.gethostname(), caps)
+    # Pin the default simulator's executable only when it is really installed.
+    # This line previously read `ltspice_path=exe` against a name this function
+    # never defines -- a NameError that would have aborted console pairing the
+    # moment anyone used it.
+    ltspice_path = None
+    if discovery.DEFAULT_SIMULATOR in caps["simulators"]:
+        try:
+            ltspice_path = str(discovery.resolve(probe, discovery.DEFAULT_SIMULATOR))
+        except discovery.SimulatorMissing:
+            ltspice_path = None
     cfg = rcfg.RunnerConfig(
         server_url=server,
         runner_id=got["runnerId"],
         runner_token=got["runnerToken"],
-        ltspice_path=exe,
+        ltspice_path=ltspice_path,
         work_dir=str(paths.default_work_dir()),
     )
     rcfg.save(cfg_path, cfg)
