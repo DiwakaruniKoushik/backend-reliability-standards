@@ -28,6 +28,7 @@ HOW IT WORKS
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -99,9 +100,17 @@ print("OK")
 
 def test_every_simulator_plugin_imports_under_linux_semantics():
     """No plugin may import a Windows-only module at module scope."""
+    # Force UTF-8 on the CHILD's stdout. Importing the app prints a startup
+    # banner containing an emoji, and a piped stdout defaults to the locale
+    # encoding -- cp1252 on a stock Windows shell -- so that banner raised
+    # UnicodeEncodeError inside the child and was reported here as an import
+    # failure. Measured: this test passed from one shell and failed from
+    # another on the same machine, for that reason and no other.
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
     proc = subprocess.run(
         [sys.executable, "-c", _CHILD, str(REPO_ROOT)],
         capture_output=True, text=True, timeout=300,
+        encoding="utf-8", errors="replace", env=env,
     )
     assert proc.returncode == 0, (
         "A simulator plugin would crash the Linux container on import:\n"
