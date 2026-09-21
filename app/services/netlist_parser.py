@@ -108,6 +108,13 @@ from app.services.simulators.registry import DEFAULT_SIMULATOR, detect_dialect, 
 
 logger = logging.getLogger(__name__)
 
+#: A designator spicelib can tokenize: a leading letter, then only what its
+#: `\w+` allows. Deliberately expressed as what IS acceptable rather than as a
+#: blacklist of awkward characters -- the set of characters a schematic tool
+#: can put in a designator is not ours to enumerate, but the set spicelib
+#: accepts is fixed and small. See NetlistParser._alias_awkward_designators.
+_SPICELIB_SAFE_DESIGNATOR = re.compile(r"^[A-Za-z]\w*$")
+
 
 # ============================================================================
 # TAXONOMY SETS (single source of truth = the live taxonomies)
@@ -651,8 +658,10 @@ class NetlistParser:
         translated through the dialect (e.g. "R1"). They are identical for
         LTspice.
         """
+        self._check_is_a_spice_netlist(content, filename)
         content = self._ensure_title_line(content)
         self._check_unannotated_designators(content, filename)
+        content, alias_to_card = self._alias_awkward_designators(content)
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".net", delete=False, encoding="utf-8"
         ) as tf:
@@ -670,9 +679,14 @@ class NetlistParser:
                 )
 
             out: List[Tuple[str, str, Optional[str], str]] = []
-            for card_name in names:
+            for alias in names:
+                # The value must be read with the name spicelib knows (the
+                # alias); everything handed onwards must be the name really on
+                # the card, or injection would later look for a card that does
+                # not exist.
+                value_model = self._value_of(editor, alias)
+                card_name = alias_to_card.get(alias.upper(), alias)
                 first_char = card_name[0].upper() if card_name else ""
-                value_model = self._value_of(editor, card_name)
                 schematic_name = dialect.to_schematic(card_name)
                 out.append((schematic_name, first_char, value_model, card_name))
             return out
@@ -739,6 +753,137 @@ class NetlistParser:
         )
 
     @staticmethod
+    def _check_is_a_spice_netlist(content: str, filename: str) -> None:
+        """Refuse a file that is a netlist, but not a SPICE one.
+
+        A `.net` extension says nothing about the format. A schematic tool can
+        export an ExpressPCB netlist for PCB layout -- a tabular format of
+        quoted fields, whose second line names the tool that wrote it. Fed to a
+        SPICE parser, that line fails as an unrecognised command, and because
+        the line IS the tool's name the message reads as though the simulator
+        itself, or this parser, were broken. A real user hit exactly this,
+        could not act on the message, and set the file aside undiagnosed.
+
+        The two table headers are required TOGETHER with the quoted first line,
+        rather than trusting the quotes alone: a SPICE title line may legally
+        be a quoted string, and rejecting a valid deck over its title would be
+        a worse bug than the one being fixed.
+        """
+        lines = [ln.strip() for ln in content.split("\n") if ln.strip()]
+        if not lines:
+            return
+        first = lines[0]
+        if not (first.startswith('"') and first.endswith('"')):
+            return
+        head = "\n".join(lines[:40])
+        if not ("Part IDs Table" in head and "Net Connections Table" in head):
+            return
+
+        # The tool's name is read OUT OF THE FILE rather than hardcoded: this
+        # format records whichever schematic tool exported it, and naming a
+        # particular simulator here would be both wrong for the others and a
+        # simulator-specific branch in shared code.
+        tool = lines[1].strip('"') if len(lines) > 1 else ""
+        drawn_with = f" (exported by {tool})" if tool else ""
+        raise NetlistParseError(
+            f"'{filename}' is an ExpressPCB netlist{drawn_with}, not a SPICE "
+            "netlist. It lists the board's parts and connections for PCB "
+            "layout, and carries no component values or simulation "
+            "directives, so it cannot be simulated. Re-export the schematic "
+            "as a SPICE (simulation) netlist -- a different export from the "
+            "PCB layout netlist -- and upload that instead.",
+            filename,
+        )
+
+    @staticmethod
+    def _alias_awkward_designators(
+        content: str,
+    ) -> Tuple[str, Dict[str, str]]:
+        """Rename designators spicelib cannot tokenize; report the mapping.
+
+        WHY
+            spicelib builds every element pattern as `<device letter>` + `\\w+`,
+            so after its first character a designator may only contain letters,
+            digits and underscore. SPICE itself just wants a whitespace-
+            delimited token, and both tools export names outside that set: a
+            dual supply drawn as `V+`/`V-` reaches us as `VV+`/`VV-` (Altium)
+            or `V+`/`V-` (LTspice). Such a card made the WHOLE upload fail with
+            spicelib's raw regex printed at the user.
+
+            Measured on both dialects, which is why this lives in the shared
+            parser rather than in AltiumDialect.normalize(): handling it there
+            would have left LTspice broken in the same way.
+
+        WHY RENAME RATHER THAN REFUSE
+            `?` is refused on purpose -- an un-annotated part has no identity
+            (see _check_unannotated_designators, which runs BEFORE this and so
+            keeps its own message). `V+` is the opposite: legal, annotated, and
+            unambiguous. Refusing it would reject a valid board.
+
+        THE ALIAS NEVER ESCAPES
+            It exists only so spicelib can tokenize the card. The caller maps
+            every name back before anything is stored, because `card_name` is
+            what injection later matches against the netlist -- an alias
+            leaking into it would turn a parse error into "no element named
+            ..." much later and much more confusingly.
+
+            The device letter is preserved, because spicelib picks which
+            element grammar to apply from the first character, and the rest of
+            this parser reads the component's type from it too.
+        """
+        lines = content.split("\n")
+
+        def designator_of(index: int, line: str) -> str:
+            """The refdes on an element line, or '' if this is not one."""
+            if index == 0:
+                return ""                      # line 1 is the title
+            s = line.strip()
+            # '+' starts a continuation, ';' and '*' comments, '.' a directive.
+            if not s or s[0] in "*.+;":
+                return ""
+            parts = s.split()
+            return parts[0] if parts else ""
+
+        taken = {
+            designator_of(i, line).upper()
+            for i, line in enumerate(lines)
+            if designator_of(i, line)
+        }
+
+        alias_to_card: Dict[str, str] = {}
+        counter = 0
+        for i, line in enumerate(lines):
+            card = designator_of(i, line)
+            if not card or _SPICELIB_SAFE_DESIGNATOR.match(card):
+                continue
+            if not card[0].isalpha():
+                # Not an element card at all. Every SPICE element is named by
+                # its device letter, so a token starting with anything else is
+                # a line from a different file format entirely -- AD822.net in
+                # the wild is an ExpressPCB export whose rows read `"V1" "15"
+                # ""`. Aliasing it would invent a designator for a line that
+                # has none and bury the real problem: measured, it turned a
+                # readable complaint into `""SLIKALIAS1 1SLIKALIAS2 ...`.
+                # Leave it untouched so it fails as the malformed card it is.
+                continue
+            letter = card[0]
+            while True:
+                counter += 1
+                alias = f"{letter}SLIKALIAS{counter}"
+                if alias.upper() not in taken:
+                    break
+            taken.add(alias.upper())
+            alias_to_card[alias.upper()] = card
+            # Replace only the first occurrence, which is the designator
+            # itself: the same text may legitimately recur later on the line
+            # (a node named after the part, a value, a parameter).
+            lines[i] = line.replace(card, alias, 1)
+
+        if not alias_to_card:
+            return content, {}
+        return "\n".join(lines), alias_to_card
+
+    @staticmethod
     def _ensure_title_line(content: str) -> str:
         """Make line 1 satisfy spicelib's own format check.
 
@@ -788,6 +933,30 @@ class NetlistParser:
             return (
                 f"Unable to parse '{filename}'. The format may be unsupported "
                 "-- use a standard SPICE netlist (.net, .cir, .sp)."
+            )
+        if "doesn't match regular expression" in error_msg:
+            # spicelib reports a card it cannot tokenize by printing the line
+            # AND its own compiled pattern. The pattern is the library's
+            # internal business and tells a user nothing they can act on; a
+            # real instance of this ("VV+ N4 0 5 AC 0 0") went weeks without a
+            # diagnosis because the message read as though the whole parser
+            # was broken rather than one line of one file. Name the line.
+            line = ""
+            marker = 'Line: "'
+            if marker in error_msg:
+                rest = error_msg.split(marker, 1)[1]
+                line = rest.split('" doesn', 1)[0].strip()
+            if line:
+                designator = line.split()[0] if line.split() else line
+                return (
+                    f"'{filename}' has a component line this parser cannot "
+                    f"read: \"{line}\". The designator is {designator!r}. "
+                    "Check that line in the schematic -- an unusual character "
+                    "in a designator, or a malformed card, is the usual cause."
+                )
+            return (
+                f"'{filename}' contains a component line this parser cannot "
+                "read. Check the netlist for a malformed component card."
             )
         return f"Error parsing netlist '{filename}': {error_msg}"
 
