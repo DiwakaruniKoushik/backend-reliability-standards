@@ -23,7 +23,11 @@ from __future__ import annotations
 import os
 
 #: Used when nothing else is set: a developer running against their own machine.
-FALLBACK = "http://localhost:5010"
+#: 5011, not 5010 -- this service runs on 5011 locally (which is what the
+#: frontend's NEXT_PUBLIC_RELIABILITY_STANDARDS_API_URL points at), while 5010
+#: belongs to the RAG service in the workspace port map. A runner falling back
+#: to 5010 would quietly try to pair with a different service entirely.
+FALLBACK = "http://localhost:5011"
 
 
 def default_server_url() -> str:
