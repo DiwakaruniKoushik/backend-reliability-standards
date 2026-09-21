@@ -423,3 +423,60 @@ def test_waveforms_captured_on_the_runner_are_stored_and_served(server, runner_r
         headers=auth, timeout=10).json()
     assert len(wave["fault"]["t"]) > 10
     assert wave["golden"] is not None and len(wave["golden"]["t"]) > 10
+
+
+# --- the whole Altium-availability chain, as the browser sees it -------------
+
+def test_a_runner_advertising_altium_is_reported_available(server):
+    """Pair with the REAL pairing payload and read the REAL capability route.
+
+    Every other test in this file invents its own capabilities dict and posts
+    that, so the runner's own payload was asserted nowhere and the seam between
+    the two halves was never crossed. Two separate bugs lived in that seam at
+    once -- the dialog advertised only the default simulator, and the capability
+    route looked for an "altiumVersion" key that the model never produces -- and
+    a user with Altium installed, freshly re-paired, was told it was
+    unavailable. Either bug alone was enough to cause that.
+
+    So this drives the actual chain: build_capabilities() -> POST /runner/pair
+    -> stored -> GET /simulators -> the `available` flag the UI renders.
+    """
+    import httpx
+
+    from runner import pairing
+
+    original = pairing.discovery.discover
+    pairing.discovery.discover = lambda cfg=None: {
+        "ltspice": "26.0.1.1", "altium": "26.10.1.6"}
+    try:
+        caps = pairing.build_capabilities()
+    finally:
+        pairing.discovery.discover = original
+
+    assert caps["simulators"]["altium"] == "26.10.1.6", (
+        "the runner did not even advertise Altium; the rest of this test is "
+        "meaningless without that")
+
+    auth = {"Authorization": "Bearer user"}
+    code = httpx.post(f"{_api(server)}/runners/pairing-code",
+                      headers=auth, timeout=10).json()["code"]
+    paired = httpx.post(f"{_api(server)}/runner/pair", timeout=10, json={
+        "code": code, "hostname": "altium-box", "capabilities": caps,
+    })
+    paired.raise_for_status()
+
+    # Poll once. A machine only counts as online once it has checked in, which
+    # a real runner does every few seconds -- pairing alone leaves `lastSeen`
+    # unset, and a runner that paired and then died must NOT be offered work.
+    httpx.get(f"{_api(server)}/runner/jobs", params={"wait": 0},
+              headers={"Authorization": f"Bearer {paired.json()['runnerToken']}"},
+              timeout=10)
+
+    entries = httpx.get(f"{_api(server)}/simulators",
+                        headers=auth, timeout=10).json()
+    by_name = {e["name"]: e for e in entries}
+
+    assert by_name["altium"]["available"] is True, by_name["altium"]["detail"]
+    assert by_name["altium"]["runsOn"] == "runner"
+    assert by_name["altium"]["runner"]["hostname"] == "altium-box"
+    assert by_name["altium"]["runner"]["version"] == "26.10.1.6"
