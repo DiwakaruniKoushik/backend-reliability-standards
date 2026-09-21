@@ -102,14 +102,47 @@ def _discover_locally(spec) -> Optional[str]:
     return spec.engine().discover()
 
 
+def _advertised_version(runner: dict[str, Any], spec) -> Optional[str]:
+    """The version of `spec` this runner advertises, or None if it has none.
+
+    THE ONE PLACE THAT ANSWERS "can this machine run this simulator".
+    _entry_status (what the UI shows) and _choose_runner (where a job is sent)
+    both go through here. They previously each decided it themselves and
+    disagreed -- see _entry_status's docstring -- which is the kind of bug that
+    surfaces only as a machine sitting idle while the UI says the tool is
+    missing.
+
+    A version may legitimately be None-valued inside the map when the tool was
+    found but its version could not be read, so presence in the map is the
+    test, not truthiness of the value.
+    """
+    simulators = (runner.get("capabilities") or {}).get("simulators") or {}
+    if spec.name not in simulators:
+        return None
+    return simulators[spec.name] or ""
+
+
 async def _entry_status(db, user_id: str, spec) -> dict[str, Any]:
     """One registry entry's status: available here, on a paired runner, or not
     at all -- generalised so a third simulator needs no new branch here.
 
-    A runner is credited to a spec only when it advertises that spec by name
-    (`"{name}Version"` in its reported capabilities, the same shape LTspice
-    pairing already writes) -- never assumed generically, since a machine
-    paired for one tool is not thereby known to have another.
+    A runner is credited to a spec only when it advertises that spec by name in
+    its `simulators` map -- never assumed generically, since a machine paired
+    for one tool is not thereby known to have another.
+
+    READ THE MAP, THE SAME WAY _choose_runner DOES
+        This used to look for a `"{name}Version"` key. That shape only ever
+        existed for the one simulator the runner supported before the map:
+        RunnerCapabilities stores `simulators` and derives `ltspice` /
+        `ltspiceVersion` from it for backward compatibility, so an
+        `"altiumVersion"` key has never existed and never will. Altium was
+        therefore reported unavailable however the runner was configured.
+
+        Worse, _choose_runner already read the map, so the badge and the
+        dispatcher disagreed: a machine that could run the job sat idle while
+        the UI called the tool unavailable. Whatever this reports and whatever
+        that dispatches to must come from one source, or the difference only
+        ever shows up as a wrong answer nobody thinks to question.
     """
     exe = _discover_locally(spec)
 
@@ -124,7 +157,7 @@ async def _entry_status(db, user_id: str, spec) -> dict[str, Any]:
     online = await RunnerRepo(db).online_for_user(user_id) if prefer_runner else []
     runner = next(
         (r for r in online
-         if (r.get("capabilities") or {}).get(f"{spec.name}Version")),
+         if _advertised_version(r, spec) is not None),
         None,
     )
 
@@ -146,8 +179,7 @@ async def _entry_status(db, user_id: str, spec) -> dict[str, Any]:
         "available": bool(exe or runner),
         "runsOn": where,
         "runner": ({"id": runner["id"], "hostname": runner["hostname"],
-                    "version": (runner.get("capabilities") or {}).get(
-                        f"{spec.name}Version")}
+                    "version": _advertised_version(runner, spec)}
                    if runner else None),
         "detail": detail,
     }
@@ -472,9 +504,9 @@ async def _choose_runner(db, user: dict[str, Any], spec) -> str:
     # A machine is only a candidate if it advertises THIS simulator. Offering a
     # job to a machine that cannot run it would fail after dispatch, minutes
     # later, instead of here with something a user can act on.
-    capable = [r for r in runners
-               if (r.get("capabilities") or {}).get("simulators", {}).get(spec.name)
-               is not None]
+    # Same helper the capability badge uses, so what the UI promises and what
+    # this dispatches to can never drift apart again.
+    capable = [r for r in runners if _advertised_version(r, spec) is not None]
     if not capable:
         detail = (
             f"No machine is available to run this simulation. {spec.label} is "
