@@ -343,6 +343,7 @@ def get_base_taxonomy(base_norm: str) -> BaseTaxonomyResponse:
             theta_ref=row.get("theta_ref"),
             theta_basis=row.get("theta_basis"),
             u_ref_over_u_max=row.get("u_ref_over_u_max"),
+            bracketed=bool(row.get("bracketed", False)),
         )
 
     classes = [

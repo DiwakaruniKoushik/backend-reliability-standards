@@ -60,6 +60,7 @@ def lookup(component_class: str, technology: str, subtype: str) -> Optional[dict
         "theta_ref": row.theta_1,
         "theta_basis": row.theta_basis,
         "u_ref_over_u_max": row.u_ref_over_u_max,
+        "bracketed": row.bracketed,
     }
 
 

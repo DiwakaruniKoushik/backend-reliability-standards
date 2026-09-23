@@ -889,6 +889,11 @@ class BaseTaxonomySubtype(BaseModel):
     theta_ref: Optional[float] = Field(None, description="reference temperature the rate is defined at, if stated")
     theta_basis: Optional[str] = Field(None, description="which temperature theta_ref is")
     u_ref_over_u_max: Optional[float] = Field(None, description="reference voltage-stress ratio, if stated")
+    bracketed: bool = Field(
+        False,
+        description="the tabulated rate is a bracketed value per the base norm -- "
+                    "little operating experience underlies it",
+    )
 
 
 class BaseTaxonomyTechnology(BaseModel):

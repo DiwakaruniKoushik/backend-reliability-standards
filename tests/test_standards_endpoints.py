@@ -45,6 +45,7 @@ def test_sn_base_taxonomy():
     saw = leaves[("other_passive", "saw", "filter")]
     assert saw["ambiguous"] is True and saw["alternatives"][0]["subtype"] == "standard"
     assert "capacitor" in body["override_candidates"]
+    assert leaves[("diode", "microwave_power", "impatt")]["bracketed"] is True
 
 
 def test_62380_base_taxonomy_still_served_with_defaults():
