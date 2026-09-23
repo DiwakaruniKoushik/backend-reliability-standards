@@ -1,0 +1,62 @@
+# app/engine/data/sn29500/base_rates.yaml
+# SN 29500-4:2004-03 Tables 1-4: base failure rates at reference conditions.
+# Transcription confirmed against the standard 2026-09-22 (spec Appendix A).
+# lambda_ref in FIT (1 FIT = 1 failure per 1e9 component hours).
+# theta_1: reference temperature (C) of the kind named by theta_basis.
+edition: "SN 29500-4:2004-03"
+rows:
+  # --- Table 1: capacitors (theta_1 = capacitor temperature) ---
+  - {key: [capacitor, metal_foil, polystyrene], label: "Metal foil, polystyrene (KS)", codes: [KS], lambda_ref: 1, theta_1: 40, theta_basis: capacitor_temperature, u_ref_over_u_max: 0.5}
+  - {key: [capacitor, metal_foil, polypropylene], label: "Metal foil, polypropylene (KP)", codes: [KP], lambda_ref: 1, theta_1: 40, theta_basis: capacitor_temperature, u_ref_over_u_max: 0.5}
+  - {key: [capacitor, metal_foil, polycarbonate], label: "Metal foil, polycarbonate (KC)", codes: [KC], lambda_ref: 2, theta_1: 40, theta_basis: capacitor_temperature, u_ref_over_u_max: 0.5}
+  - {key: [capacitor, metal_foil, pet], label: "Metal foil, polyethylene terephthalate (KT)", codes: [KT], lambda_ref: 1, theta_1: 40, theta_basis: capacitor_temperature, u_ref_over_u_max: 0.5}
+  - {key: [capacitor, metallized_film, pet], label: "Metallized film, polyethylene terephthalate (MKT)", codes: [MKT], lambda_ref: 0.7, theta_1: 40, theta_basis: capacitor_temperature, u_ref_over_u_max: 0.5}
+  - {key: [capacitor, metallized_film, polycarbonate], label: "Metallized film, polycarbonate (MKC)", codes: [MKC], lambda_ref: 0.7, theta_1: 40, theta_basis: capacitor_temperature, u_ref_over_u_max: 0.5}
+  - {key: [capacitor, metallized_film, polypropylene], label: "Metallized film, polypropylene (MKP)", codes: [MKP], lambda_ref: 0.7, theta_1: 40, theta_basis: capacitor_temperature, u_ref_over_u_max: 0.5}
+  - {key: [capacitor, metallized_film, acetyl_cellulose], label: "Metallized film, acetyl cellulose (MKU)", codes: [MKU], lambda_ref: 0.7, theta_1: 40, theta_basis: capacitor_temperature, u_ref_over_u_max: 0.5}
+  - {key: [capacitor, metallized_paper, standard], label: "Metallized paper (film) (MP, MKV)", codes: [MP, MKV], lambda_ref: 2, theta_1: 40, theta_basis: capacitor_temperature, u_ref_over_u_max: 0.5}
+  - {key: [capacitor, mica, standard], label: "Mica", lambda_ref: 1, theta_1: 40, theta_basis: capacitor_temperature, u_ref_over_u_max: 0.5}
+  - {key: [capacitor, glass, standard], label: "Glass", lambda_ref: 2, theta_1: 40, theta_basis: capacitor_temperature, u_ref_over_u_max: 0.5}
+  - {key: [capacitor, ceramic, ldc], label: "Ceramic, low dielectric constant (NDK: C0G, NP0)", codes: [NDK, LDC, C0G, NP0], lambda_ref: 1, theta_1: 40, theta_basis: capacitor_temperature, u_ref_over_u_max: 0.5}
+  - {key: [capacitor, ceramic, mdc], label: "Ceramic, medium dielectric constant (MDK: X7R, X5R)", codes: [MDK, MDC, X7R, X5R], lambda_ref: 2, theta_1: 40, theta_basis: capacitor_temperature, u_ref_over_u_max: 0.5}
+  - {key: [capacitor, ceramic, hdc], label: "Ceramic, high dielectric constant (HDK: Z5U, Y5V, Y4T)", codes: [HDK, HDC, Z5U, Y5V, Y4T], lambda_ref: 5, theta_1: 40, theta_basis: capacitor_temperature, u_ref_over_u_max: 0.5}
+  - {key: [capacitor, aluminium_electrolytic, non_solid], label: "Aluminium electrolytic, non-solid electrolyte", lambda_ref: 5, theta_1: 40, theta_basis: capacitor_temperature, u_ref_over_u_max: 0.8}
+  - {key: [capacitor, aluminium_electrolytic, solid], label: "Aluminium electrolytic, solid electrolyte", lambda_ref: 3, theta_1: 40, theta_basis: capacitor_temperature, u_ref_over_u_max: 0.8}
+  - {key: [capacitor, tantalum_electrolytic, non_solid], label: "Tantalum electrolytic, non-solid electrolyte", lambda_ref: 10, theta_1: 40, theta_basis: capacitor_temperature, u_ref_over_u_max: 0.5}
+  - {key: [capacitor, tantalum_electrolytic, solid], label: "Tantalum electrolytic, solid electrolyte", lambda_ref: 1, theta_1: 40, theta_basis: capacitor_temperature, u_ref_over_u_max: 0.5}
+  - {key: [capacitor, variable, standard], label: "Variable capacitor", lambda_ref: 10, theta_1: 40, theta_basis: capacitor_temperature}
+  # --- Table 2: resistors (theta_1 = resistor element temperature) ---
+  - {key: [resistor, carbon_film, le_100k], label: "Carbon film, <= 100 kOhm", lambda_ref: 0.3, theta_1: 55, theta_basis: resistor_element_temperature, band: {parameter: resistance, op: le, threshold: 100000, unit: "Ω"}}
+  - {key: [resistor, carbon_film, gt_100k], label: "Carbon film, > 100 kOhm", lambda_ref: 1, theta_1: 55, theta_basis: resistor_element_temperature, band: {parameter: resistance, op: gt, threshold: 100000, unit: "Ω"}}
+  - {key: [resistor, metal_film, standard], label: "Metal film", lambda_ref: 0.2, theta_1: 55, theta_basis: resistor_element_temperature}
+  - {key: [resistor, network, standard], label: "Network (film circuit), standard, per resistor element", lambda_ref: 0.1, theta_1: 55, theta_basis: resistor_element_temperature, per_element: true}
+  - {key: [resistor, network, custom], label: "Network (film circuit), custom design, per resistor element", lambda_ref: 0.5, theta_1: 55, theta_basis: resistor_element_temperature, per_element: true}
+  - {key: [resistor, metal_oxide, standard], label: "Metal oxide", lambda_ref: 5, theta_1: 85, theta_basis: resistor_element_temperature}
+  - {key: [resistor, wire_wound, standard], label: "Wire-wound", lambda_ref: 5, theta_1: 85, theta_basis: resistor_element_temperature}
+  - {key: [resistor, variable, standard], label: "Variable resistor", lambda_ref: 30, theta_1: 55, theta_basis: resistor_element_temperature}
+  # --- Table 3: inductors and transformers (theta_1 = average winding temperature) ---
+  - {key: [inductor, emc, le_3a], label: "Inductor for EMC applications, <= 3 A", lambda_ref: 1.5, theta_1: 60, theta_basis: winding_temperature, band: {parameter: current, op: le, threshold: 3, unit: "A"}}
+  - {key: [inductor, emc, gt_3a], label: "Inductor for EMC applications, > 3 A", lambda_ref: 3, theta_1: 85, theta_basis: winding_temperature, band: {parameter: current, op: gt, threshold: 3, unit: "A"}}
+  - {key: [inductor, signal, low_frequency], label: "Low-frequency inductors and transformers, <= 25 kHz", lambda_ref: 3, theta_1: 55, theta_basis: winding_temperature, band: {parameter: frequency, op: le, threshold: 25000, unit: "Hz"}}
+  - {key: [inductor, signal, high_frequency], label: "High-frequency inductors and transformers, > 25 kHz", lambda_ref: 5, theta_1: 55, theta_basis: winding_temperature, band: {parameter: frequency, op: gt, threshold: 25000, unit: "Hz"}}
+  - {key: [inductor, power_transformer, standard], label: "Mains transformers and SMPS transformers", lambda_ref: 10, theta_1: 85, theta_basis: winding_temperature}
+  # --- Table 4: other passive components (no reference temperature) ---
+  - {key: [other_passive, varistor, standard], label: "Varistor", lambda_ref: 1}
+  - {key: [other_passive, ptc_thermistor, measuring], label: "PTC thermistor, measuring applications", lambda_ref: 5}
+  - {key: [other_passive, ptc_thermistor, heating_starting], label: "PTC thermistor, heating and starting applications", lambda_ref: 5}
+  - {key: [other_passive, ntc_thermistor, standard], label: "NTC thermistor", lambda_ref: 3}
+  - {key: [other_passive, surge_arrester, standard], label: "Surge arrester", lambda_ref: 1}
+  - {key: [other_passive, ceramic_resonator, standard], label: "Ceramic resonator", lambda_ref: 5}
+  - {key: [other_passive, filter, standard], label: "Filter", lambda_ref: 10}
+  - {key: [other_passive, saw, filter], label: "Surface wave filter (SAW)", codes: [OFW, SAW], lambda_ref: 20}
+  - {key: [other_passive, saw, oscillator], label: "Surface wave oscillator (SAW oscillator)", codes: [SAW], lambda_ref: 30}
+  - {key: [other_passive, oscillator, vco], label: "Voltage-controlled oscillator (VCO)", codes: [VCO], lambda_ref: 40}
+  - {key: [other_passive, piezoelectric, transducer_sensor], label: "Piezoelectric transducers and sensors", lambda_ref: 30}
+  - {key: [other_passive, crystal, standard], label: "Crystal", lambda_ref: 15}
+  - {key: [other_passive, crystal_oscillator, xo], label: "Crystal oscillator, clock (XO)", codes: [XO], lambda_ref: 30}
+  - {key: [other_passive, crystal_oscillator, vcxo], label: "Crystal oscillator, voltage controlled (VCXO)", codes: [VCXO], lambda_ref: 60}
+  - {key: [other_passive, crystal_oscillator, tcxo], label: "Crystal oscillator, temperature compensated (TCXO)", codes: [TCXO], lambda_ref: 100}
+  - {key: [other_passive, crystal_oscillator, ocxo], label: "Crystal oscillator, oven controlled (OCXO)", codes: [OCXO], lambda_ref: 200}
+  - {key: [other_passive, feed_through, capacitor], label: "Feed-through capacitor (DUKO)", codes: [DUKO], lambda_ref: 5}
+  - {key: [other_passive, feed_through, filter], label: "Feed-through filter (DUFI)", codes: [DUFI], lambda_ref: 5}
+  - {key: [other_passive, fuse, standard], label: "Fuse", lambda_ref: 25}
