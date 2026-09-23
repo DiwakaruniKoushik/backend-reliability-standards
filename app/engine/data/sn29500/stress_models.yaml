@@ -21,6 +21,9 @@ pi_U:
   al_solid:              {C2: 1.9,  C3: 3,    u_ref_over_u_max: 0.8, hold_below: 0.1}
   ta_non_solid:          {C2: 1,    C3: 1.05, u_ref_over_u_max: 0.5, hold_below: 0.1}
   ta_solid:              {C2: 1.04, C3: 9.80, u_ref_over_u_max: 0.5, hold_below: 0.1}
+  # Part 3 Table 4 -- eq. 4.5 (transistors, spec Appendix D.5). hold_below:
+  # Table 5 tabulates "<= 0.3".
+  transistor:            {C2: 8,    C3: 1.4,  u_ref_over_u_max: 0.5, hold_below: 0.3}
 
 # Tables 6 and 7 -- eq. 4.5. Ea2: null = single-energy; Ea2: 0 keeps the (1-A)
 # term (spec 5E). Capacitor Table 6 starts at 20 C (no "<="): compute and flag
@@ -37,10 +40,18 @@ pi_T:
   cap_variable:      {A: 1,     Ea1: 0.15, Ea2: null, min_tabulated_theta: 20, max_tabulated_theta: 125}
   resistor:          {A: 0.873, Ea1: 0.16, Ea2: 0.44, min_tabulated_theta: 25, max_tabulated_theta: 125, hold_below: 25}
   inductor:          {A: 0.996, Ea1: 0.06, Ea2: 1.13, min_tabulated_theta: 25, max_tabulated_theta: 125, hold_below: 25}
+  # Part 3 Table 6 -- eq. 4.5 (spec Appendix D.5). hold_below: Table 7/8
+  # tabulate "<= 25".
+  transistor_ref_microwave: {A: 0.9, Ea1: 0.3, Ea2: 0.7, min_tabulated_theta: 25, max_tabulated_theta: 200, hold_below: 25}
+  diode_power:              {A: 1,   Ea1: 0.4, Ea2: null, min_tabulated_theta: 25, max_tabulated_theta: 200, hold_below: 25}
 
 # Table 9 -- identical for every capacitor type.
 pi_Q:
   capacitor: {input: quality_grade, values: {LL: 1, GP: 2}}
+
+# Part 3 eq. 4.3 -- pi_D, drift sensitivity (spec D35). Never defaulted.
+pi_D:
+  drift: {input: drift_sensitive, values: {"no": 1, "yes": 2}}
 
 # Type -> factor groups (spec Appendix B.5). R is Table 10.
 types:
@@ -95,3 +106,50 @@ types:
   - {key: [other_passive, feed_through, capacitor],        R: 0.08}
   - {key: [other_passive, feed_through, filter],           R: 0.08}
   - {key: [other_passive, fuse, standard],                 R: 0.08}
+  # --- SN 29500-3: transistors (D.2). eq. 4.1: bipolar universal + arrays get
+  # pi_D; eq. 4.2: every other transistor row (no pi_D). All get pi_U/pi_T
+  # (spec Appendix D.5). ---
+  - {key: [transistor, bipolar_universal, standard], pi_U: transistor, pi_T: transistor_ref_microwave, pi_D: drift, R: 0.08}
+  - {key: [transistor, bipolar_array, standard],     pi_U: transistor, pi_T: transistor_ref_microwave, pi_D: drift, R: 0.08}
+  - {key: [transistor, bipolar_low_power, standard], pi_U: transistor, pi_T: transistor_ref_microwave, R: 0.08}
+  - {key: [transistor, bipolar_power, standard],     pi_U: transistor, pi_T: transistor_ref_microwave, R: 0.08}
+  - {key: [transistor, fet, junction],                pi_U: transistor, pi_T: transistor_ref_microwave, R: 0.08}
+  - {key: [transistor, fet, mos],                     pi_U: transistor, pi_T: transistor_ref_microwave, R: 0.08}
+  - {key: [transistor, mos_power, standard],          pi_U: transistor, pi_T: transistor_ref_microwave, R: 0.08}
+  - {key: [transistor, igbt_power, standard],         pi_U: transistor, pi_T: transistor_ref_microwave, R: 0.08}
+  - {key: [transistor, bipolar_microwave, small_signal], pi_U: transistor, pi_T: transistor_ref_microwave, R: 0.08}
+  - {key: [transistor, bipolar_microwave, power],     pi_U: transistor, pi_T: transistor_ref_microwave, R: 0.08}
+  - {key: [transistor, gaas_fet, low_noise],          pi_U: transistor, pi_T: transistor_ref_microwave, R: 0.08}
+  - {key: [transistor, gaas_fet, medium_power],       pi_U: transistor, pi_T: transistor_ref_microwave, R: 0.08}
+  - {key: [transistor, gaas_fet, high_power],         pi_U: transistor, pi_T: transistor_ref_microwave, R: 0.08}
+  - {key: [transistor, mosfet_microwave, small_signal], pi_U: transistor, pi_T: transistor_ref_microwave, R: 0.08}
+  - {key: [transistor, mosfet_microwave, power],      pi_U: transistor, pi_T: transistor_ref_microwave, R: 0.08}
+  # --- SN 29500-3: diodes (D.3). eq. 4.3: universal + Schottky get pi_D.
+  # Reference + microwave diodes use the transistor pi_T constants (Table 6);
+  # every other diode uses the diode constants (eq. 4.4). No pi_U for diodes. ---
+  - {key: [diode, universal, standard],  pi_T: diode_power, pi_D: drift, R: 0.08}
+  - {key: [diode, schottky, standard],   pi_T: diode_power, pi_D: drift, R: 0.08}
+  - {key: [diode, limiting_suppressor, standard], pi_T: diode_power, R: 0.08}
+  - {key: [diode, zener, voltage_protection],     pi_T: diode_power, R: 0.08}
+  - {key: [diode, zener, power_stabilization],    pi_T: diode_power, R: 0.08}
+  - {key: [diode, reference, standard],           pi_T: transistor_ref_microwave, R: 0.08}
+  - {key: [diode, microwave_signal, detector],    pi_T: transistor_ref_microwave, R: 0.08}
+  - {key: [diode, microwave_signal, capacitance], pi_T: transistor_ref_microwave, R: 0.08}
+  - {key: [diode, microwave_signal, mixer],       pi_T: transistor_ref_microwave, R: 0.08}
+  - {key: [diode, microwave_signal, pin],         pi_T: transistor_ref_microwave, R: 0.08}
+  - {key: [diode, microwave_power, storage_varactor], pi_T: transistor_ref_microwave, R: 0.08}
+  - {key: [diode, microwave_power, gunn],         pi_T: transistor_ref_microwave, R: 0.08}
+  - {key: [diode, microwave_power, impatt],       pi_T: transistor_ref_microwave, R: 0.08}
+  - {key: [diode, microwave_power, pin],          pi_T: transistor_ref_microwave, R: 0.08}
+  - {key: [diode, hv_rectifier, standard],        pi_T: diode_power, R: 0.08}
+  # --- SN 29500-3: power semiconductors (D.4). eq. 4.4: all use the diode
+  # pi_T constants; no pi_U, no pi_D. ---
+  - {key: [power_semiconductor, rectifier, standard],  pi_T: diode_power, R: 0.08}
+  - {key: [power_semiconductor, bridge, standard],     pi_T: diode_power, R: 0.08}
+  - {key: [power_semiconductor, schottky, standard],   pi_T: diode_power, R: 0.08}
+  - {key: [power_semiconductor, thyristor, standard],  pi_T: diode_power, R: 0.08}
+  - {key: [power_semiconductor, triac_diac, standard], pi_T: diode_power, R: 0.08}
+  - {key: [power_semiconductor, igbt_module, full_pack], pi_T: diode_power, R: 0.08}
+  - {key: [power_semiconductor, igbt_module, six_pack],  pi_T: diode_power, R: 0.08}
+  - {key: [power_semiconductor, igbt_module, two_pack],  pi_T: diode_power, R: 0.08}
+  - {key: [power_semiconductor, igbt_module, one_pack],  pi_T: diode_power, R: 0.08}

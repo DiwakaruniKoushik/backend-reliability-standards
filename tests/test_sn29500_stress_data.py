@@ -136,7 +136,10 @@ def test_ceramic_derives_class():
 
 
 def test_saw_filter_is_the_only_ambiguous_row():
-    amb = [k for k in sn.all_keys() if sn.pivot(k).ambiguous]
+    # Restricted to Part 4 rows: Part 3's IGBT pivots are ambiguous too
+    # (tests/test_sn29500_part3.py::test_igbt_types_are_the_only_part3_ambiguous_rows).
+    amb = [k for k in sn.all_keys()
+           if sn.base_row(k).edition == sn.EDITIONS["4"] and sn.pivot(k).ambiguous]
     assert amb == [("other_passive", "saw", "filter")]
     assert sn.pivot(amb[0]).alternatives == (("other_passive", "saw_vco", "standard"),)
 

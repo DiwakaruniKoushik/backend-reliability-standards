@@ -54,3 +54,58 @@ rows:
   - {key: [other_passive, feed_through, capacitor],       maps_to: [other_passive, feedthrough, capacitor]}
   - {key: [other_passive, feed_through, filter],          maps_to: [other_passive, feedthrough, filter]}
   - {key: [other_passive, fuse, standard],                maps_to: [other_passive, fuse, standard]}
+  # --- SN 29500-3: transistors (D.2). Close to 1:1 with the IEC 61709
+  # discrete_semi leaves; two rows use a different spelling for the same
+  # meaning (gaas_fet low_noise -> low_power). igbt_power has NO 61709
+  # counterpart (IGBT is not modelled there): pivoted onto mos_power/standard
+  # (same switching-device family, closest electrical analog), with
+  # power_semiconductor/specialized/standard recorded as the alternative
+  # (an IGBT is also a power semiconductor). Ambiguous. ---
+  - {key: [transistor, bipolar_universal, standard],    maps_to: [transistor, bipolar_universal, standard]}
+  - {key: [transistor, bipolar_array, standard],        maps_to: [transistor, bipolar_array, standard]}
+  - {key: [transistor, bipolar_low_power, standard],    maps_to: [transistor, bipolar_low_power, standard]}
+  - {key: [transistor, bipolar_power, standard],        maps_to: [transistor, bipolar_power, standard]}
+  - {key: [transistor, fet, junction],                  maps_to: [transistor, fet, junction]}
+  - {key: [transistor, fet, mos],                       maps_to: [transistor, fet, mos]}
+  - {key: [transistor, mos_power, standard],            maps_to: [transistor, mos_power, standard]}
+  - {key: [transistor, igbt_power, standard],           maps_to: [transistor, mos_power, standard], alternatives: [[power_semiconductor, specialized, standard]], ambiguous: true}
+  - {key: [transistor, bipolar_microwave, small_signal], maps_to: [transistor, bipolar_microwave, small_signal]}
+  - {key: [transistor, bipolar_microwave, power],       maps_to: [transistor, bipolar_microwave, power]}
+  - {key: [transistor, gaas_fet, low_noise],            maps_to: [transistor, gaas_fet, low_power]}
+  - {key: [transistor, gaas_fet, medium_power],         maps_to: [transistor, gaas_fet, medium_power]}
+  - {key: [transistor, gaas_fet, high_power],           maps_to: [transistor, gaas_fet, high_power]}
+  - {key: [transistor, mosfet_microwave, small_signal], maps_to: [transistor, mosfet_microwave, small_signal]}
+  - {key: [transistor, mosfet_microwave, power],        maps_to: [transistor, mosfet_microwave, power]}
+  # --- SN 29500-3: diodes (D.3). Close to 1:1; zener rows are spelled
+  # differently in the 61709 vocabulary (zener_signal / zener_power), and
+  # Gunn is spelled "gun" in 61709 (sic, per taxonomy). ---
+  - {key: [diode, universal, standard],            maps_to: [diode, universal, standard]}
+  - {key: [diode, schottky, standard],              maps_to: [diode, schottky, standard]}
+  - {key: [diode, limiting_suppressor, standard],   maps_to: [diode, limiting_suppressor, standard]}
+  - {key: [diode, zener, voltage_protection],       maps_to: [diode, zener_signal, voltage_protection]}
+  - {key: [diode, zener, power_stabilization],      maps_to: [diode, zener_power, stabilization]}
+  - {key: [diode, reference, standard],             maps_to: [diode, reference, standard]}
+  - {key: [diode, microwave_signal, detector],      maps_to: [diode, microwave_signal, detector]}
+  - {key: [diode, microwave_signal, capacitance],   maps_to: [diode, microwave_signal, capacitance]}
+  - {key: [diode, microwave_signal, mixer],         maps_to: [diode, microwave_signal, mixer]}
+  - {key: [diode, microwave_signal, pin],           maps_to: [diode, microwave_signal, pin]}
+  - {key: [diode, microwave_power, storage_varactor], maps_to: [diode, microwave_power, storage_varactor]}
+  - {key: [diode, microwave_power, gunn],           maps_to: [diode, microwave_power, gun]}
+  - {key: [diode, microwave_power, impatt],         maps_to: [diode, microwave_power, impatt]}
+  - {key: [diode, microwave_power, pin],            maps_to: [diode, microwave_power, pin]}
+  - {key: [diode, hv_rectifier, standard],          maps_to: [diode, hv_rectifier, standard]}
+  # --- SN 29500-3: power semiconductors (D.4). Exact 1:1 except the four
+  # IGBT module rows, which have NO 61709 counterpart: pivoted onto
+  # power_semiconductor/specialized/standard (same top-level class), with
+  # transistor/mos_power/standard recorded as the alternative (an IGBT
+  # module's dies are the same switching-device family as igbt_power above).
+  # Ambiguous. ---
+  - {key: [power_semiconductor, rectifier, standard],  maps_to: [power_semiconductor, rectifier, standard]}
+  - {key: [power_semiconductor, bridge, standard],     maps_to: [power_semiconductor, bridge, standard]}
+  - {key: [power_semiconductor, schottky, standard],   maps_to: [power_semiconductor, schottky, standard]}
+  - {key: [power_semiconductor, thyristor, standard],  maps_to: [power_semiconductor, thyristor, standard]}
+  - {key: [power_semiconductor, triac_diac, standard], maps_to: [power_semiconductor, triac_diac, standard]}
+  - {key: [power_semiconductor, igbt_module, full_pack], maps_to: [power_semiconductor, specialized, standard], alternatives: [[transistor, mos_power, standard]], ambiguous: true}
+  - {key: [power_semiconductor, igbt_module, six_pack],  maps_to: [power_semiconductor, specialized, standard], alternatives: [[transistor, mos_power, standard]], ambiguous: true}
+  - {key: [power_semiconductor, igbt_module, two_pack],  maps_to: [power_semiconductor, specialized, standard], alternatives: [[transistor, mos_power, standard]], ambiguous: true}
+  - {key: [power_semiconductor, igbt_module, one_pack],  maps_to: [power_semiconductor, specialized, standard], alternatives: [[transistor, mos_power, standard]], ambiguous: true}

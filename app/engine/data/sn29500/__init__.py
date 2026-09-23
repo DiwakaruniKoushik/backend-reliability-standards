@@ -36,9 +36,9 @@ EDITIONS = {
     "4": "SN 29500-4:2004-03",
 }
 
-# One base-rate file per SN 29500 part. Tasks 21 and 22 append Part 3 (discrete
-# semiconductors) and Part 2 (ICs) here; only Part 4 (passives) exists so far.
+# One base-rate file per SN 29500 part. Task 22 appends Part 2 (ICs) here.
 _PART_FILES: tuple[tuple[str, str], ...] = (
+    ("3", "base_rates_part3.yaml"),
     ("4", "base_rates_part4.yaml"),
 )
 

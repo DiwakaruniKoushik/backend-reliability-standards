@@ -1,0 +1,51 @@
+# app/engine/data/sn29500/base_rates_part3.yaml
+# SN 29500-3:2009-06 Tables 1-3: base failure rates at reference conditions.
+# Transcribed from the standard (spec Appendix D). lambda_ref in FIT
+# (1 FIT = 1 failure per 1e9 component hours). theta_1 = junction temperature
+# theta_j,1 (C), determined at mean ambient theta_U,ref = 40 C (spec D.1).
+# 39 types: every row of D.2/D.3/D.4 except power_semiconductor/specialized/
+# standard ("consult manufacturer" -- not a tabulated rate, spec D32).
+edition: "SN 29500-3:2009-06"
+rows:
+  # --- Table 1: transistors (D.2) ---
+  - {key: [transistor, bipolar_universal, standard], label: "Bipolar, universal (e.g. TO18, TO92, SOT(D)(3)23 or similar), low frequency", lambda_ref: 3, theta_1: 55, theta_basis: junction_temperature, u_ref_over_u_max: 0.5}
+  - {key: [transistor, bipolar_array, standard], label: "Transistor arrays, low frequency", lambda_ref: 12, theta_1: 55, theta_basis: junction_temperature, u_ref_over_u_max: 0.5}
+  - {key: [transistor, bipolar_low_power, standard], label: "Bipolar, low power (e.g. TO5, TO39, SOT223, SO8, SMA-SMC)", lambda_ref: 20, theta_1: 85, theta_basis: junction_temperature, u_ref_over_u_max: 0.5}
+  - {key: [transistor, bipolar_power, standard], label: "Bipolar, power (e.g. TO3, TO220, D(D)-Pack)", lambda_ref: 60, theta_1: 100, theta_basis: junction_temperature, u_ref_over_u_max: 0.5}
+  - {key: [transistor, fet, junction], label: "FET, junction", lambda_ref: 5, theta_1: 55, theta_basis: junction_temperature, u_ref_over_u_max: 0.5}
+  - {key: [transistor, fet, mos], label: "FET, MOS", lambda_ref: 5, theta_1: 55, theta_basis: junction_temperature, u_ref_over_u_max: 0.5}
+  - {key: [transistor, mos_power, standard], label: "MOS, power (SIPMOS) (e.g. TO3, TO220, D(D)-Pack)", lambda_ref: 60, theta_1: 100, theta_basis: junction_temperature, u_ref_over_u_max: 0.5}
+  - {key: [transistor, igbt_power, standard], label: "IGBT, power (e.g. TO3, TO220, D(D)-Pack)", lambda_ref: 60, theta_1: 100, theta_basis: junction_temperature, u_ref_over_u_max: 0.5, notes: ["Not in IEC 61709; pivoted onto transistor/mos_power/standard, ambiguous (spec Appendix D)."]}
+  - {key: [transistor, bipolar_microwave, small_signal], label: "Microwave (RF > 800 MHz), bipolar, wide band small signal", lambda_ref: 10, theta_1: 55, theta_basis: junction_temperature, u_ref_over_u_max: 0.5}
+  - {key: [transistor, bipolar_microwave, power], label: "Microwave, bipolar, power", lambda_ref: 200, theta_1: 125, theta_basis: junction_temperature, u_ref_over_u_max: 0.5}
+  - {key: [transistor, gaas_fet, low_noise], label: "Microwave, GaAs FET, small signal low noise", lambda_ref: 25, theta_1: 95, theta_basis: junction_temperature, u_ref_over_u_max: 0.5}
+  - {key: [transistor, gaas_fet, medium_power], label: "Microwave, GaAs FET, medium power", lambda_ref: 50, theta_1: 110, theta_basis: junction_temperature, u_ref_over_u_max: 0.5}
+  - {key: [transistor, gaas_fet, high_power], label: "Microwave, GaAs FET, high power", lambda_ref: 250, theta_1: 145, theta_basis: junction_temperature, u_ref_over_u_max: 0.5}
+  - {key: [transistor, mosfet_microwave, small_signal], label: "Microwave, MOSFET, wide band small signal", lambda_ref: 10, theta_1: 55, theta_basis: junction_temperature, u_ref_over_u_max: 0.5}
+  - {key: [transistor, mosfet_microwave, power], label: "Microwave, MOSFET, power", lambda_ref: 200, theta_1: 125, theta_basis: junction_temperature, u_ref_over_u_max: 0.5}
+  # --- Table 2: diodes (D.3) ---
+  - {key: [diode, universal, standard], label: "Universal diode (also with avalanche characteristics)", lambda_ref: 1, theta_1: 55, theta_basis: junction_temperature}
+  - {key: [diode, schottky, standard], label: "Schottky diode", lambda_ref: 1, theta_1: 55, theta_basis: junction_temperature}
+  - {key: [diode, limiting_suppressor, standard], label: "Limiting diode (suppressor diode)", lambda_ref: 7, theta_1: 40, theta_basis: junction_temperature}
+  - {key: [diode, zener, voltage_protection], label: "Z-diode (P_tot < 1 W), voltage protection", lambda_ref: 1, theta_1: 40, theta_basis: junction_temperature, notes: ["May be calculated without self-heating (theta_j = 40 C)."]}
+  - {key: [diode, zener, power_stabilization], label: "Z-diode, power, stabilization", lambda_ref: 25, theta_1: 100, theta_basis: junction_temperature, notes: ["Self-heating must be included (unlike the voltage-protection Z-diode row, which may omit it)."]}
+  - {key: [diode, reference, standard], label: "Reference diode", lambda_ref: 7, theta_1: 45, theta_basis: junction_temperature}
+  - {key: [diode, microwave_signal, detector], label: "Microwave diode, small signal, detector", lambda_ref: 20, theta_1: 45, theta_basis: junction_temperature}
+  - {key: [diode, microwave_signal, capacitance], label: "Microwave diode, small signal, capacitance", lambda_ref: 10, theta_1: 45, theta_basis: junction_temperature}
+  - {key: [diode, microwave_signal, mixer], label: "Microwave diode, small signal, mixer", lambda_ref: 20, theta_1: 70, theta_basis: junction_temperature}
+  - {key: [diode, microwave_signal, pin], label: "Microwave diode, small signal, PIN", lambda_ref: 5, theta_1: 55, theta_basis: junction_temperature}
+  - {key: [diode, microwave_power, storage_varactor], label: "Microwave diode, power, storage varactor", lambda_ref: 200, theta_1: 100, theta_basis: junction_temperature}
+  - {key: [diode, microwave_power, gunn], label: "Microwave diode, power, Gunn", lambda_ref: 500, theta_1: 160, theta_basis: junction_temperature}
+  - {key: [diode, microwave_power, impatt], label: "Microwave diode, power, IMPATT", lambda_ref: 500, theta_1: 180, theta_basis: junction_temperature, bracketed: true}
+  - {key: [diode, microwave_power, pin], label: "Microwave diode, power, PIN", lambda_ref: 50, theta_1: 100, theta_basis: junction_temperature}
+  - {key: [diode, hv_rectifier, standard], label: "High-voltage rectifier diode", lambda_ref: 200, theta_1: 85, theta_basis: junction_temperature, bracketed: true}
+  # --- Table 3: power semiconductors (D.4) ---
+  - {key: [power_semiconductor, rectifier, standard], label: "Rectifier diodes (also with avalanche characteristics)", lambda_ref: 2, theta_1: 70, theta_basis: junction_temperature}
+  - {key: [power_semiconductor, bridge, standard], label: "Rectifier bridges", lambda_ref: 10, theta_1: 85, theta_basis: junction_temperature}
+  - {key: [power_semiconductor, schottky, standard], label: "Schottky diodes (power)", lambda_ref: 10, theta_1: 85, theta_basis: junction_temperature}
+  - {key: [power_semiconductor, thyristor, standard], label: "Thyristors", lambda_ref: 50, theta_1: 85, theta_basis: junction_temperature}
+  - {key: [power_semiconductor, triac_diac, standard], label: "Triacs, Diacs", lambda_ref: 75, theta_1: 85, theta_basis: junction_temperature}
+  - {key: [power_semiconductor, igbt_module, full_pack], label: "IGBT module, full-pack (6-pulse line rectifier + 6-pulse motor inverter)", lambda_ref: 70, theta_1: 100, theta_basis: junction_temperature, notes: ["Not in IEC 61709; pivoted onto power_semiconductor/specialized/standard, ambiguous (spec Appendix D)."]}
+  - {key: [power_semiconductor, igbt_module, six_pack], label: "IGBT module, six-pack", lambda_ref: 70, theta_1: 100, theta_basis: junction_temperature, notes: ["Not in IEC 61709; pivoted onto power_semiconductor/specialized/standard, ambiguous (spec Appendix D)."]}
+  - {key: [power_semiconductor, igbt_module, two_pack], label: "IGBT module, two-pack", lambda_ref: 70, theta_1: 100, theta_basis: junction_temperature, notes: ["Not in IEC 61709; pivoted onto power_semiconductor/specialized/standard, ambiguous (spec Appendix D)."]}
+  - {key: [power_semiconductor, igbt_module, one_pack], label: "IGBT module, one-pack", lambda_ref: 70, theta_1: 100, theta_basis: junction_temperature, notes: ["Not in IEC 61709; pivoted onto power_semiconductor/specialized/standard, ambiguous (spec Appendix D)."]}

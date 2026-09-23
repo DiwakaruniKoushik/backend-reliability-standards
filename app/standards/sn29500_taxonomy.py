@@ -13,6 +13,7 @@ _BASIS_LABEL = {
     "capacitor_temperature": "Capacitor temperature",
     "resistor_element_temperature": "Resistor element temperature",
     "winding_temperature": "Average winding temperature",
+    "junction_temperature": "Junction temperature",
 }
 
 
