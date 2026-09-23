@@ -25,6 +25,7 @@ _Last updated: 2026-08-31_
 | 3 | Excel Export | ✅ Implemented (backend + frontend) | [feature-03-excel-export.md](feature-03-excel-export.md) |
 | 4 | ReqIF Import/Export | ✅ Implemented (backend + frontend) | [feature-04-reqif-import-export.md](feature-04-reqif-import-export.md) |
 | 5 | Reuse Analysis + No-Sim FMEDA | ✅ Implemented (5A reuse + 5B standards path, backend + frontend) | [feature-05-reuse-and-standards-path.md](feature-05-reuse-and-standards-path.md) |
+| 6 | SN 29500 + pluggable standards architecture | 🟢 Spec approved; plan drafted | [feature-06-sn29500-and-pluggable-standards.md](feature-06-sn29500-and-pluggable-standards.md) |
 
 ### Implementation notes (what landed where)
 - **Feature 3 (Excel):** `app/services/fmeda_export.py` + `GET .../fmeda/export`; frontend `exportSheet` in `lib/api/fmedaSheet.ts`, Export menu on `FmedaSheetPhase.tsx`, Export button on `FmedaMetricsPhase.tsx`. Tests: `tests/test_fmeda_export.py`.
