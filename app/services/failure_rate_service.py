@@ -47,23 +47,23 @@ def _supported(axis: str) -> list[str]:
     return [s.id for s in catalogue.providers_for(axis)]
 
 
-def _unused_input_flags(req: FailureRateRequest, base: str, operating: str) -> list[str]:
-    """Review Focus #4: an input the chosen standards do not use is flagged,
-    never silently dropped."""
+def _unused_input_warnings(req: FailureRateRequest, base: str, operating: str) -> list[str]:
+    """Review Focus #4: an input the chosen standards do not use is warned
+    about, never silently dropped."""
     op_info = catalogue.get(operating)
     base_info = catalogue.get(base)
     op_caps = op_info.capabilities if op_info else frozenset()
     base_caps = base_info.capabilities if base_info else frozenset()
-    flags: list[str] = []
+    warnings: list[str] = []
     if req.duty_cycle is not None and "duty_cycle" not in op_caps:
-        flags.append(f"duty_cycle ignored: operating norm {operating!r} does not model intermittent operation.")
+        warnings.append(f"duty_cycle ignored: operating norm {operating!r} does not model intermittent operation.")
     if req.quality_grade is not None and "quality_grade" not in op_caps:
-        flags.append(f"quality_grade ignored: operating norm {operating!r} has no quality factor.")
+        warnings.append(f"quality_grade ignored: operating norm {operating!r} has no quality factor.")
     if req.element_count is not None and "element_count" not in base_caps:
-        flags.append(f"element_count ignored: base norm {base!r} does not rate parts per element.")
+        warnings.append(f"element_count ignored: base norm {base!r} does not rate parts per element.")
     if req.drift_sensitive is not None and "drift_sensitive" not in op_caps:
-        flags.append(f"drift_sensitive ignored: operating norm {operating!r} has no drift factor.")
-    return flags
+        warnings.append(f"drift_sensitive ignored: operating norm {operating!r} has no drift factor.")
+    return warnings
 
 
 class FailureRateService:
@@ -131,8 +131,8 @@ class FailureRateService:
                 flags=[
                     "Operating failure rate supplied directly (custom); no derating applied.",
                     *base_rate.flags,
-                    *_unused_input_flags(req, base, operating),
                 ],
+                warnings=[*base_rate.warnings, *_unused_input_warnings(req, base, operating)],
             )
             if base_rate.detail:
                 breakdown.detail["base"] = base_rate.detail
@@ -152,7 +152,8 @@ class FailureRateService:
             modes_norm=modes,
         )
         breakdown.flags.extend(base_rate.flags)
-        breakdown.flags.extend(_unused_input_flags(req, base, operating))
+        breakdown.warnings.extend(base_rate.warnings)
+        breakdown.warnings.extend(_unused_input_warnings(req, base, operating))
         if base_rate.detail:
             breakdown.detail["base"] = base_rate.detail
 
@@ -176,6 +177,7 @@ def _to_response(b: Breakdown) -> FailureRateBreakdown:
         modes_norm=b.modes_norm,
         detail=b.detail,
         flags=b.flags,
+        warnings=b.warnings,
         modes=[
             FailureModeOut(mode=m.mode, label=m.label, percent=m.percent, lambda_mode=m.lambda_mode)
             for m in b.modes

@@ -141,9 +141,9 @@ def test_i3_audit_text_cites_the_rows_own_part_not_sn29500_4():
 
     assert any(
         "the component is operated above its maximum permissible voltage" in f
-        for f in b["flags"]
+        for f in b["warnings"]
     )
-    assert not any("capacitor" in f.lower() for f in b["flags"])
+    assert not any("capacitor" in f.lower() for f in b["flags"] + b["warnings"])
 
 
 def test_i3_catalogue_summary_covers_ics_and_discretes():

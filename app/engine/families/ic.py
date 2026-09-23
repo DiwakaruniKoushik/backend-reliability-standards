@@ -99,8 +99,8 @@ def _resolve_pi_u(c: ICConditions) -> tuple[PiUForm, Optional[float], list[str]]
     """
     Map the row's voltage_spec to a pi_U form and compute the value.
 
-    Returns (form, value, flags). value is None only when form == "none" (pi_U
-    not applied). flags carries a note when the voltage input is below the
+    Returns (form, value, warnings). value is None only when form == "none" (pi_U
+    not applied). warnings carries a note when the voltage input is below the
     standard's tabulated range (compute-and-flag policy). Raises
     MissingRequiredInput if the form needs a voltage input that was not
     supplied.
@@ -109,7 +109,7 @@ def _resolve_pi_u(c: ICConditions) -> tuple[PiUForm, Optional[float], list[str]]
     if spec is None:
         return "none", None, []
 
-    flags: list[str] = []
+    warnings: list[str] = []
     kind = spec.get("kind")
     if kind == "absolute":
         if c.u_op is None:
@@ -119,12 +119,12 @@ def _resolve_pi_u(c: ICConditions) -> tuple[PiUForm, Optional[float], list[str]]
                 "U_op (V) to compute pi_U.",
             )
         if c.u_op < _CMOS_U_OP_FLOOR:
-            flags.append(
+            warnings.append(
                 f"U_op ({c.u_op} V) is below the pi_U table floor "
                 f"({_CMOS_U_OP_FLOOR} V, Table 11); pi_U computed by "
                 f"extrapolation below the standard's tabulated range."
             )
-        return "cmos_absolute", pi_u_cmos(c.u_op), flags
+        return "cmos_absolute", pi_u_cmos(c.u_op), warnings
 
     if kind == "ratio":
         if c.u_op_over_u_rat is None:
@@ -134,12 +134,12 @@ def _resolve_pi_u(c: ICConditions) -> tuple[PiUForm, Optional[float], list[str]]
                 "pi_U.",
             )
         if c.u_op_over_u_rat < _ANALOG_RATIO_FLOOR:
-            flags.append(
+            warnings.append(
                 f"U_op/U_rat ({c.u_op_over_u_rat}) is below the pi_U table "
                 f"floor ({_ANALOG_RATIO_FLOOR}, Table 12); pi_U computed by "
                 f"extrapolation below the standard's tabulated range."
             )
-        return "analog_ratio", pi_u_analog(c.u_op_over_u_rat), flags
+        return "analog_ratio", pi_u_analog(c.u_op_over_u_rat), warnings
 
     # A voltage_spec with an unrecognised kind is a taxonomy/data defect, not a
     # user error -- fail loudly rather than silently dropping pi_U.
@@ -191,10 +191,10 @@ def evaluate(conditions: ICConditions) -> FamilyResult:
     Compute the IC operating stress factors and package them family-blind.
 
     factors always contains pi_T; pi_U is added only when the row applies it.
-    detail carries the IC-specific audit fields. flags carries the rated-temp
+    detail carries the IC-specific audit fields. warnings carries the rated-temp
     extrapolation note when applicable.
     """
-    flags: list[str] = []
+    warnings: list[str] = []
 
     # pi_T -- always applies to ICs. Select the constant set first.
     try:
@@ -210,8 +210,8 @@ def evaluate(conditions: ICConditions) -> FamilyResult:
     pi_t_value = pi_t_detail["pi_T"]
 
     # pi_U -- conditional on the row's voltage spec.
-    form, pi_u_value, pi_u_flags = _resolve_pi_u(conditions)
-    flags.extend(pi_u_flags)
+    form, pi_u_value, pi_u_warnings = _resolve_pi_u(conditions)
+    warnings.extend(pi_u_warnings)
 
     # Assemble the factor dict. Absent pi_U == implicit x1 (core multiplies only
     # what is present).
@@ -225,7 +225,7 @@ def evaluate(conditions: ICConditions) -> FamilyResult:
     # flag loudly -- never clamp, never error.
     if conditions.rated_junction_temp is not None:
         if conditions.theta_op > conditions.rated_junction_temp:
-            flags.append(
+            warnings.append(
                 f"theta_op ({conditions.theta_op} C) exceeds the rated junction "
                 f"temperature ({conditions.rated_junction_temp} C); pi_T is "
                 f"extrapolated beyond its validity range and may be optimistic."
@@ -309,4 +309,4 @@ def evaluate(conditions: ICConditions) -> FamilyResult:
         "pi_U_steps": pi_u_step_list,
     }
 
-    return FamilyResult(factors=factors, detail=detail, flags=flags)
+    return FamilyResult(factors=factors, detail=detail, warnings=warnings)

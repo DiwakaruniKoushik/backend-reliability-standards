@@ -9,7 +9,8 @@ around the shared forms:
   eq. 4.3  other passives         lambda = lambda_ref
   eq. 4.6  intermittent operation lambda_W = lambda * pi_W   (optional, D17)
 Out-of-range policy (spec 5C.4, D16): hold at SN's "<=" floors and flag;
-otherwise compute and flag. Reference reconciliation against a DIFFERENT base
+otherwise compute and flag. Those findings, and inputs supplied but not used,
+go in `warnings` (shown to the user, Q27); method notes go in `flags`. Reference reconciliation against a DIFFERENT base
 standard (D19): lambda_ref' = lambda_ref / pi_T(theta_ref,base ; theta_1).
 
 pi_W is placed IN `factors`, so core.assemble's invariant
@@ -60,32 +61,32 @@ def _cite(edition: str, eq: Optional[str] = None) -> str:
 def _theta_policy(
     theta: float, g: ArrheniusGroup, rated_temp: Optional[float], label: str, edition: str,
 ) -> tuple[float, list[str]]:
-    flags: list[str] = []
+    warnings: list[str] = []
     used = theta
     if g.hold_below is not None and theta < g.hold_below:
         used = g.hold_below
-        flags.append(
+        warnings.append(
             f"{label} = {theta} C is below the lowest tabulated temperature; pi_T "
             f"held at {g.hold_below} C, as {edition} tabulates '<= {g.hold_below}'."
         )
     elif theta < g.min_tabulated_theta:
-        flags.append(
+        warnings.append(
             f"{label} = {theta} C is below the tabulated range (from "
             f"{g.min_tabulated_theta} C); pi_T computed from {_cite(edition, '4.5')}."
         )
     if theta > g.max_tabulated_theta:
-        flags.append(
+        warnings.append(
             f"{label} = {theta} C is above the highest tabulated temperature for this "
             f"type ({g.max_tabulated_theta} C); pi_T computed from {_cite(edition, '4.5')}, "
             f"which is valid only up to the rated component temperature."
         )
     if rated_temp is not None and theta > rated_temp:
-        flags.append(
+        warnings.append(
             f"{label} = {theta} C exceeds the rated component temperature "
             f"({rated_temp} C): beyond the validity of {_cite(edition, '4.5')}; pi_T may "
             f"be optimistic."
         )
-    return used, flags
+    return used, warnings
 
 
 class SN29500OperatingNorm:
@@ -131,6 +132,7 @@ class SN29500OperatingNorm:
         s = sn.STRESS
         factors: dict[str, float] = {}
         flags: list[str] = []
+        warnings: list[str] = []
         detail: dict = {
             "standard": "SN29500",
             "edition": row.edition,
@@ -147,8 +149,8 @@ class SN29500OperatingNorm:
                     "theta_op",
                     f"{_cite(row.edition, '4.5')} needs the actual {basis} (theta_2).",
                 )
-            used, t_flags = _theta_policy(theta_op, g_t, rated_temp, "theta_2", row.edition)
-            flags.extend(t_flags)
+            used, t_warnings = _theta_policy(theta_op, g_t, rated_temp, "theta_2", row.edition)
+            warnings.extend(t_warnings)
             steps = self._pi_t(g_t, used, row.theta_1)
             factors["pi_T"] = steps["pi_T"]
             ea2_txt = "single energy" if g_t.ea2 is None else f"Ea2={g_t.ea2} eV"
@@ -168,7 +170,7 @@ class SN29500OperatingNorm:
                 ],
             )
         elif theta_op is not None:
-            flags.append(
+            warnings.append(
                 f"theta_op was supplied but is not used: {_cite(row.edition, '4.3')} gives "
                 f"this type no temperature dependence."
             )
@@ -185,7 +187,7 @@ class SN29500OperatingNorm:
                     )
                 u_used = u_op
                 if g_u.hold_below is not None and u_used < g_u.hold_below:
-                    flags.append(
+                    warnings.append(
                         f"U = {u_used} V is below the lowest tabulated voltage; pi_U "
                         f"held at U = {g_u.hold_below} V, as SN 29500-2 tabulates "
                         f"'<= {g_u.hold_below}' V."
@@ -216,14 +218,14 @@ class SN29500OperatingNorm:
                     )
                 ratio = u_op_over_u_max
                 if g_u.hold_below is not None and ratio < g_u.hold_below:
-                    flags.append(
+                    warnings.append(
                         f"U/U_max = {ratio} is below the lowest tabulated ratio; pi_U held "
                         f"at U/U_max = {g_u.hold_below}, as {row.edition} tabulates "
                         f"'<= {g_u.hold_below}'."
                     )
                     ratio = g_u.hold_below
                 if ratio > 1.0:
-                    flags.append(
+                    warnings.append(
                         f"U/U_max = {ratio} exceeds 1: the component is operated above its "
                         f"maximum permissible voltage; pi_U is extrapolated beyond the "
                         f"tabulated range."
@@ -255,7 +257,7 @@ class SN29500OperatingNorm:
                                           label="SN 29500-4 Table 9 (pi_Q)")
             detail["quality_grade"] = quality_grade
         elif quality_grade is not None:
-            flags.append("quality_grade ignored: SN 29500-4 applies pi_Q to capacitors only.")
+            warnings.append("quality_grade ignored: SN 29500-4 applies pi_Q to capacitors only.")
 
         # --- pi_D (SN 29500-3 eq. 4.3 / SN 29500-2, drift sensitivity, D35) -
         if model.pi_D is not None:
@@ -268,7 +270,7 @@ class SN29500OperatingNorm:
             factors["pi_D"] = 2.0 if drift_sensitive else 1.0
             detail["drift_sensitive"] = drift_sensitive
         elif drift_sensitive is not None:
-            flags.append("drift_sensitive ignored: this type's model has no pi_D factor.")
+            warnings.append("drift_sensitive ignored: this type's model has no pi_D factor.")
 
         applied = [f for f in _FACTOR_ORDER if f in factors]
         detail["model"] = "*".join(applied)
@@ -313,8 +315,8 @@ class SN29500OperatingNorm:
                         f"intermittent operation ({_cite(row.edition, '4.6')}) needs the "
                         f"wait-state component temperature theta_0.",
                     )
-                used0, t0_flags = _theta_policy(theta_0, g_t, None, "theta_0", row.edition)
-                flags.extend(t0_flags)
+                used0, t0_warnings = _theta_policy(theta_0, g_t, None, "theta_0", row.edition)
+                warnings.extend(t0_warnings)
                 pi_t_0 = self._pi_t(g_t, used0, row.theta_1)["pi_T"]
             else:
                 pi_t_0 = 1.0
@@ -335,7 +337,8 @@ class SN29500OperatingNorm:
 
         return assemble(
             lambda_ref=lam_ref,
-            family_result=FamilyResult(factors=factors, detail=detail, flags=flags),
+            family_result=FamilyResult(factors=factors, detail=detail, flags=flags,
+                                       warnings=warnings),
             theta_op=theta_op if theta_op is not None else 0.0,
             theta_op_method=theta_op_method,
             theta_ref=row.theta_1 if row.theta_1 is not None else 0.0,

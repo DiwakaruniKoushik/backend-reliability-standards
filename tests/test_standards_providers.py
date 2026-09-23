@@ -81,7 +81,7 @@ def test_unused_inputs_under_iec61709_are_flagged(extra, needle):
     }
     r = client.post("/api/v1/failure-rate", json=body)
     assert r.status_code == 200, r.text
-    assert any(needle in f for f in r.json()["breakdown"]["flags"])
+    assert any(needle in f for f in r.json()["breakdown"]["warnings"])
 
 
 def test_unwired_norm_names_supported_ones():

@@ -45,6 +45,7 @@ def assemble(
     operating_norm: str,
     modes_norm: str,
     extra_flags: Optional[list[str]] = None,
+    extra_warnings: Optional[list[str]] = None,
 ) -> Breakdown:
     """
     Form lambda_op and pack the Breakdown.
@@ -53,10 +54,12 @@ def assemble(
     be error-prone, and every caller is the operating stage which knows the
     names.
 
-    extra_flags: notes the STAGE contributes (e.g. "custom theta_ref used",
-    "lambda_ref assumed at table theta_ref"), merged after the family's own
-    flags. The family's flags come first because they are closer to the
-    physics (e.g. the rated-temp extrapolation warning).
+    extra_flags: notes the STAGE contributes (e.g. "theta_ref computed per
+    Eq 31"), merged after the family's own flags. The family's flags come first because they are closer to the
+    physics.
+
+    extra_warnings: per-component findings the STAGE contributes (e.g. "custom
+    theta_ref used"), merged after the family's own warnings in the same way.
 
     An empty factors dict yields product == 1 (lambda_op == lambda_ref): no
     factors means no derating, which is the correct degenerate case rather than
@@ -68,6 +71,9 @@ def assemble(
     flags = list(family_result.flags)
     if extra_flags:
         flags.extend(extra_flags)
+    warnings = list(family_result.warnings)
+    if extra_warnings:
+        warnings.extend(extra_warnings)
 
     return Breakdown(
         lambda_op=lambda_op,
@@ -82,4 +88,5 @@ def assemble(
         modes_norm=modes_norm,
         detail=dict(family_result.detail),
         flags=flags,
+        warnings=warnings,
     )

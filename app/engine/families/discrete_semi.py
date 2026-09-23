@@ -112,14 +112,14 @@ def _resolve_pi_u(
                 "u_op_over_u_rat",
                 "transistor rows require the ratio U_op/U_rat to compute pi_U.",
             )
-        flags: list[str] = []
+        warnings: list[str] = []
         if c.u_op_over_u_rat < _TRANSISTOR_RATIO_FLOOR:
-            flags.append(
+            warnings.append(
                 f"U_op/U_rat ({c.u_op_over_u_rat}) is below the pi_U table floor "
                 f"({_TRANSISTOR_RATIO_FLOOR}, Table 21); pi_U computed by "
                 f"extrapolation below the standard's tabulated range."
             )
-        return "transistor_ratio", pi_u_transistor(c.u_op_over_u_rat), flags
+        return "transistor_ratio", pi_u_transistor(c.u_op_over_u_rat), warnings
 
     # A diode/power row must never carry a voltage_spec; a transistor row must
     # carry exactly the transistor-ratio kind. Anything else is a data defect.
@@ -154,7 +154,7 @@ def build_conditions(row: dict, ctx: "OperatingInputs") -> DiscreteSemiCondition
 def evaluate(conditions: DiscreteSemiConditions) -> FamilyResult:
     """Compute discrete-semiconductor stress factors, family-blind. factors
     always contains pi_T; pi_U only when a transistor row applies it."""
-    flags: list[str] = []
+    warnings: list[str] = []
 
     # pi_T -- always applies. Select the constant group first.
     try:
@@ -169,8 +169,8 @@ def evaluate(conditions: DiscreteSemiConditions) -> FamilyResult:
     pi_t_value = pi_t_detail["pi_T"]
 
     # pi_U -- conditional on the row's voltage spec (transistors only).
-    form, pi_u_value, pi_u_flags = _resolve_pi_u(conditions)
-    flags.extend(pi_u_flags)
+    form, pi_u_value, pi_u_warnings = _resolve_pi_u(conditions)
+    warnings.extend(pi_u_warnings)
 
     factors: dict[str, float] = {"pi_T": pi_t_value}
     if form != "none":
@@ -180,7 +180,7 @@ def evaluate(conditions: DiscreteSemiConditions) -> FamilyResult:
     # Rated-junction-temp validity (compute-and-flag, never clamp) -- as ic.py.
     if conditions.rated_junction_temp is not None:
         if conditions.theta_op > conditions.rated_junction_temp:
-            flags.append(
+            warnings.append(
                 f"theta_op ({conditions.theta_op} C) exceeds the rated junction "
                 f"temperature ({conditions.rated_junction_temp} C); pi_T is "
                 f"extrapolated beyond its validity range and may be optimistic."
@@ -257,4 +257,4 @@ def evaluate(conditions: DiscreteSemiConditions) -> FamilyResult:
         "pi_U_steps": pi_u_step_list,
     }
 
-    return FamilyResult(factors=factors, detail=detail, flags=flags)
+    return FamilyResult(factors=factors, detail=detail, warnings=warnings)

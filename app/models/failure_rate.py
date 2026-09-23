@@ -725,10 +725,20 @@ class FailureRateBreakdown(BaseModel):
                     "constant_set, A, ea1, ea2",
     )
 
-    # flags -- non-fatal notes the caller must surface
+    # flags -- audit / method notes: how the value was obtained, typically the
+    # same for every component of a type. Kept for the record, not shown.
     flags: list[str] = Field(
         default_factory=list,
-        description="e.g. rated-temp exceeded, custom theta_ref used",
+        description="method notes, e.g. 'theta_ref computed per Eq 31'",
+    )
+
+    # warnings -- findings about THIS component's inputs; the caller MUST show
+    # them. A message lives in exactly one of flags / warnings. Defaults to []
+    # so breakdowns stored before the field existed still load.
+    warnings: list[str] = Field(
+        default_factory=list,
+        description="per-component findings, e.g. rated temp exceeded, an input "
+                    "held at a tabulated floor, an input supplied but not used",
     )
 
     # MODES axis output. EMPTY when no modes norm ran, AND empty when Annex A

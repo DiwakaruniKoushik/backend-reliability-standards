@@ -111,14 +111,14 @@ def _resolve_pi_u(c: OptoConditions) -> tuple[PiUForm, Optional[float], list[str
                 "u_op_over_u_rat",
                 "phototransistor rows require U_op/U_rat to compute pi_U.",
             )
-        flags: list[str] = []
+        warnings: list[str] = []
         if c.u_op_over_u_rat < _RATIO_FLOOR:
-            flags.append(
+            warnings.append(
                 f"U_op/U_rat ({c.u_op_over_u_rat}) is below the pi_U table floor "
                 f"({_RATIO_FLOOR}, Table 31); pi_U computed by extrapolation "
                 f"below the standard's tabulated range."
             )
-        return "transistor_ratio", pi_u_transistor(c.u_op_over_u_rat), flags
+        return "transistor_ratio", pi_u_transistor(c.u_op_over_u_rat), warnings
     raise MissingRequiredInput(
         "voltage_spec",
         f"unrecognised opto voltage_spec kind {spec.get('kind')!r}; expected "
@@ -137,14 +137,14 @@ def _resolve_pi_i(c: OptoConditions) -> tuple[PiIForm, Optional[float], list[str
                 "i_op_over_i_rat",
                 "LED/IRED rows require I_op/I_rat to compute pi_I.",
             )
-        flags: list[str] = []
+        warnings: list[str] = []
         if c.i_op_over_i_rat < _RATIO_FLOOR:
-            flags.append(
+            warnings.append(
                 f"I_op/I_rat ({c.i_op_over_i_rat}) is below the pi_I table floor "
                 f"({_RATIO_FLOOR}, Table 33); pi_I computed by extrapolation "
                 f"below the standard's tabulated range."
             )
-        return "led_ratio", pi_i(c.i_op_over_i_rat), flags
+        return "led_ratio", pi_i(c.i_op_over_i_rat), warnings
     raise MissingRequiredInput(
         "current_spec",
         f"unrecognised opto current_spec kind {spec.get('kind')!r}; expected "
@@ -172,6 +172,7 @@ def build_conditions(row: dict, ctx: "OperatingInputs") -> OptoConditions:
 def evaluate(conditions: OptoConditions) -> FamilyResult:
     """Compute optoelectronic stress factors, family-blind."""
     flags: list[str] = []
+    warnings: list[str] = []
     factors: dict[str, float] = {}
     detail: dict = {}
 
@@ -214,14 +215,14 @@ def evaluate(conditions: OptoConditions) -> FamilyResult:
     factors["pi_T"] = pi_t_value
 
     # --- pi_U (phototransistors) and pi_I (LEDs/IREDs) ----------------------
-    u_form, pi_u_value, u_flags = _resolve_pi_u(conditions)
-    flags.extend(u_flags)
+    u_form, pi_u_value, u_warnings = _resolve_pi_u(conditions)
+    warnings.extend(u_warnings)
     if u_form != "none":
         assert pi_u_value is not None
         factors["pi_U"] = pi_u_value
 
-    i_form, pi_i_value, i_flags = _resolve_pi_i(conditions)
-    flags.extend(i_flags)
+    i_form, pi_i_value, i_warnings = _resolve_pi_i(conditions)
+    warnings.extend(i_warnings)
     if i_form != "none":
         assert pi_i_value is not None
         factors["pi_I"] = pi_i_value
@@ -237,7 +238,7 @@ def evaluate(conditions: OptoConditions) -> FamilyResult:
     # Rated-junction-temp validity (compute-and-flag).
     if conditions.rated_junction_temp is not None:
         if conditions.theta_op > conditions.rated_junction_temp:
-            flags.append(
+            warnings.append(
                 f"theta_op ({conditions.theta_op} C) exceeds the rated junction "
                 f"temperature ({conditions.rated_junction_temp} C); pi_T is "
                 f"extrapolated beyond its validity range and may be optimistic."
@@ -312,4 +313,4 @@ def evaluate(conditions: OptoConditions) -> FamilyResult:
         "pi_I_steps": pi_i_step_list,
     }
 
-    return FamilyResult(factors=factors, detail=detail, flags=flags)
+    return FamilyResult(factors=factors, detail=detail, flags=flags, warnings=warnings)

@@ -56,7 +56,7 @@ def test_cmos_b_voltage_held_below_3v():
     assert b.factors["pi_U"] == pytest.approx(0.8187307530779818, rel=1e-12)
     assert b.lambda_op == pytest.approx(2.4561922592339456, rel=1e-12)
     assert b.detail["u_used"] == 3
-    assert any("is below the lowest tabulated voltage" in f for f in b.flags)
+    assert any("is below the lowest tabulated voltage" in f for f in b.warnings)
 
 
 # --- 3/4: pi_D drift sensitivity on ICs and discretes (eq. 4.3, D35) --------
@@ -179,4 +179,4 @@ def test_drift_sensitive_ignored_under_iec61709():
         "lambda_ref": 1.0, "component": _t(("resistor", "metal_film", "standard")),
         "theta_op": {"method": "direct", "theta_op": 80}, "drift_sensitive": True,
     })
-    assert any("drift_sensitive ignored" in f for f in b["flags"])
+    assert any("drift_sensitive ignored" in f for f in b["warnings"])

@@ -64,6 +64,10 @@ def _compute_all():
 
 def test_legacy_paths_unchanged():
     got = _compute_all()
+    # Q27 added `warnings` (per-component findings) after the snapshot was taken.
+    # None of these cases has one, and every field the snapshot pins is unchanged.
+    for name, b in got.items():
+        assert b.pop("warnings") == [], name
     if os.environ.get("SNAPSHOT_WRITE") == "1":
         SNAPSHOT.parent.mkdir(exist_ok=True)
         SNAPSHOT.write_text(json.dumps(got, indent=2, sort_keys=True), encoding="utf-8")

@@ -36,6 +36,7 @@ class SN29500BaseNorm:
             )
 
         flags: list[str] = []
+        warnings: list[str] = []
         detail: dict = {
             "standard": "SN29500",
             "edition": row.edition,
@@ -59,7 +60,7 @@ class SN29500BaseNorm:
             )
         else:
             if element_count is not None:
-                flags.append(
+                warnings.append(
                     f"element_count ({element_count}) ignored: {row.label} is not "
                     f"rated per element."
                 )
@@ -88,4 +89,5 @@ class SN29500BaseNorm:
             ),
             flags=flags,
             detail=detail,
+            warnings=warnings,
         )

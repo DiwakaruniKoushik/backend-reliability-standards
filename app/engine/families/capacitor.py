@@ -131,15 +131,15 @@ def _resolve_pi_u(
                 f"no capacitor pi_U constants for {c.constant_set!r}; expected "
                 f"one of {sorted(CAP_PI_U)}.",
             )
-        flags: list[str] = []
+        warnings: list[str] = []
         if c.u_op_over_u_rat < _PI_U_FLOOR:
-            flags.append(
+            warnings.append(
                 f"U_op/U_rat ({c.u_op_over_u_rat}) is below the pi_U table floor "
                 f"({_PI_U_FLOOR}, Table 38); pi_U extrapolated below the "
                 f"standard's tabulated range."
             )
         value = pi_u_ratio(c.u_op_over_u_rat, c2, c3, u_ref_ratio)
-        return "ratio_cap", value, flags
+        return "ratio_cap", value, warnings
 
     raise MissingRequiredInput(
         "voltage_spec",
@@ -165,7 +165,7 @@ def build_conditions(row: dict, ctx: "OperatingInputs") -> CapacitorConditions:
 def evaluate(conditions: CapacitorConditions) -> FamilyResult:
     """Compute capacitor stress factors, family-blind. factors always contains
     pi_T; pi_U only for fixed capacitors (variable -> pi_U = 1, omitted)."""
-    flags: list[str] = []
+    warnings: list[str] = []
 
     # pi_T -- always applies. Select the (A, Ea1, Ea2) set.
     try:
@@ -180,8 +180,8 @@ def evaluate(conditions: CapacitorConditions) -> FamilyResult:
     pi_t_value = pi_t_detail["pi_T"]
 
     # pi_U -- fixed caps only.
-    u_form, pi_u_value, u_flags = _resolve_pi_u(conditions)
-    flags.extend(u_flags)
+    u_form, pi_u_value, u_warnings = _resolve_pi_u(conditions)
+    warnings.extend(u_warnings)
 
     factors: dict[str, float] = {"pi_T": pi_t_value}
     if u_form != "none":
@@ -190,7 +190,7 @@ def evaluate(conditions: CapacitorConditions) -> FamilyResult:
 
     # Rated-temp validity (compute-and-flag, never clamp).
     if conditions.rated_temp is not None and conditions.theta_op > conditions.rated_temp:
-        flags.append(
+        warnings.append(
             f"theta_op ({conditions.theta_op} C) exceeds the rated capacitor "
             f"temperature ({conditions.rated_temp} C); pi_T extrapolated beyond "
             f"its validity range and may be optimistic."
@@ -244,4 +244,4 @@ def evaluate(conditions: CapacitorConditions) -> FamilyResult:
         "pi_U_steps": pi_u_step_list,
     }
 
-    return FamilyResult(factors=factors, detail=detail, flags=flags)
+    return FamilyResult(factors=factors, detail=detail, warnings=warnings)

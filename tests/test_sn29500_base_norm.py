@@ -37,7 +37,7 @@ def test_per_element_requires_count():
 def test_element_count_on_non_network_is_flagged_not_used():
     r = _rate(("resistor", "metal_film", "standard"), element_count=4)
     assert r.lambda_ref == pytest.approx(0.2)
-    assert any("element_count (4) ignored" in f for f in r.flags)
+    assert any("element_count (4) ignored" in f for f in r.warnings)
 
 
 def test_table4_has_no_reference_temperature():

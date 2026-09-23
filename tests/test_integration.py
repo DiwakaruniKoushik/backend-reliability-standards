@@ -90,7 +90,7 @@ def test_custom_theta_ref_flags():
     assert r.status_code == 200, r.text
     b = r.json()["breakdown"]
     assert b["theta_ref_method"] == "custom"
-    assert any("custom reference" in f for f in b["flags"])
+    assert any("custom reference" in f for f in b["warnings"])
 
 
 def test_taxonomy_miss_422():
@@ -124,7 +124,7 @@ def test_rated_temp_exceeded_flags_but_computes():
     ))
     assert r.status_code == 200, r.text
     b = r.json()["breakdown"]
-    assert any("exceeds the rated junction temperature" in f for f in b["flags"])
+    assert any("exceeds the rated junction temperature" in f for f in b["warnings"])
 
 
 # --- Custom operating norm (direct lambda_op pass-through) -------------------

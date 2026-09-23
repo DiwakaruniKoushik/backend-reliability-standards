@@ -87,6 +87,7 @@ class IEC61709OperatingNorm:
         modes_norm: str = "None",
     ) -> Breakdown:
         stage_flags: list[str] = []
+        stage_warnings: list[str] = []
 
         # 1. Taxonomy lookup. A miss is a hard error -- triples are never guessed.
         row = self._taxonomy.lookup(component_class, technology, subtype)
@@ -138,7 +139,7 @@ class IEC61709OperatingNorm:
                     "power dissipation, and thermal resistance.",
                 )
             theta_ref = ref_ambient + p_ref * r_th_amb_ref
-            stage_flags.append(
+            stage_warnings.append(
                 f"theta_ref supplied as custom reference conditions "
                 f"({ref_ambient} + {p_ref}*{r_th_amb_ref} = {theta_ref} C); "
                 f"departs from the tabulated 40 C ambient basis "
@@ -190,4 +191,5 @@ class IEC61709OperatingNorm:
             operating_norm=operating_norm,
             modes_norm=modes_norm,
             extra_flags=stage_flags,
+            extra_warnings=stage_warnings,
         )

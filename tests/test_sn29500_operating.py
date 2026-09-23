@@ -40,7 +40,7 @@ def test_resistor_below_25_is_held_and_flagged():
     b = _compute(MF, lambda_ref=0.2, theta_op=10)
     assert b.lambda_op == pytest.approx(0.09958499072600652, rel=1e-12)
     assert b.detail["theta_2_used"] == 25
-    assert any("held at 25" in f for f in b.flags)
+    assert any("held at 25" in f for f in b.warnings)
 
 
 def test_network_rate_from_base_times_pi_t():
@@ -60,7 +60,7 @@ def test_table4_eq_4_3_no_factors():
 
 def test_theta_on_table4_is_flagged_unused():
     b = _compute(FUSE, lambda_ref=25, theta_op=70)
-    assert any("not used" in f for f in b.flags)
+    assert any("not used" in f for f in b.warnings)
 
 
 def test_ratio_floor_held_at_0_1():
@@ -68,29 +68,29 @@ def test_ratio_floor_held_at_0_1():
                  u_op_over_u_max=0.05, quality_grade="GP")
     assert b.lambda_op == pytest.approx(0.8075860719786215, rel=1e-12)
     assert b.detail["ratio_used"] == 0.1
-    assert any("held at U/U_max = 0.1" in f for f in b.flags)
+    assert any("held at U/U_max = 0.1" in f for f in b.warnings)
 
 
 def test_ratio_above_one_flagged():
     b = _compute(MKT, lambda_ref=0.7, theta_op=40, u_op_over_u_max=1.2, quality_grade="LL")
-    assert any("exceeds 1" in f for f in b.flags)
+    assert any("exceeds 1" in f for f in b.warnings)
 
 
 def test_capacitor_below_20_computes_and_flags():
     b = _compute(MKT, lambda_ref=0.7, theta_op=10, u_op_over_u_max=0.5, quality_grade="LL")
     assert b.detail["theta_2_used"] == 10
-    assert any("below the tabulated range" in f for f in b.flags)
+    assert any("below the tabulated range" in f for f in b.warnings)
 
 
 def test_glass_above_85_flagged():
     b = _compute(("capacitor", "glass", "standard"), lambda_ref=2, theta_op=90,
                  u_op_over_u_max=0.5, quality_grade="LL")
-    assert any("above the highest tabulated temperature" in f for f in b.flags)
+    assert any("above the highest tabulated temperature" in f for f in b.warnings)
 
 
 def test_rated_temperature_exceeded_flagged():
     b = _compute(MF, lambda_ref=0.2, theta_op=130, rated_temp=125)
-    assert any("exceeds the rated component temperature" in f for f in b.flags)
+    assert any("exceeds the rated component temperature" in f for f in b.warnings)
 
 
 def test_variable_capacitor_needs_no_voltage():
@@ -112,7 +112,7 @@ def test_missing_inputs(key, kw, field):
 
 def test_quality_grade_on_resistor_is_flagged():
     b = _compute(MF, lambda_ref=0.2, theta_op=55, quality_grade="GP")
-    assert any("quality_grade ignored" in f for f in b.flags)
+    assert any("quality_grade ignored" in f for f in b.warnings)
 
 
 def test_intermittent_operation_capacitor():

@@ -41,12 +41,17 @@ class FamilyResult:
     detail  : family-specific breakdown fields, opaque to core. For an IC this
               carries {pi_u_form, constant_set, A, ea1, ea2}. A capacitor would
               carry its own. core copies this through untouched.
-    flags   : non-fatal notes the caller must surface (rated-temp exceeded,
-              custom theta_ref used, ...).
+    flags   : audit / method notes -- how the value was obtained, the same for
+              every component of a type (e.g. "no temperature dependence per
+              Eq (20)"). Kept for the record; the UI does not render them.
+    warnings: findings about THIS component's inputs that the user must see
+              (rated temp exceeded, an input below the pi table floor, ...).
+              A message goes in exactly one of flags / warnings.
     """
     factors: dict[str, float]
     detail: dict
     flags: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
 
 # --- The plugin contract -----------------------------------------------------
@@ -106,11 +111,13 @@ class ReferenceConditions:
 @dataclass
 class BaseRate:
     """The BASE axis output, standard-agnostic: the rate, where it is defined,
-    audit flags, and a base-specific detail copied into Breakdown.detail['base']."""
+    audit flags, per-component warnings (as FamilyResult), and a base-specific
+    detail copied into Breakdown.detail['base']."""
     lambda_ref: float
     reference: ReferenceConditions = field(default_factory=ReferenceConditions)
     flags: list[str] = field(default_factory=list)
     detail: dict = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
 
 
 ThetaRefMethod = Literal["table", "custom", "inductor_ref"]
@@ -182,7 +189,8 @@ class Breakdown:
     modes_norm: str
 
     detail: dict = field(default_factory=dict)      # family-specific
-    flags: list[str] = field(default_factory=list)
+    flags: list[str] = field(default_factory=list)     # method notes (see FamilyResult)
+    warnings: list[str] = field(default_factory=list)  # per-component findings
 
     # MODES axis (empty unless a modes norm actually ran)
     modes: list[FailureMode] = field(default_factory=list)

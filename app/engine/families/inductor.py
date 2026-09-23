@@ -88,9 +88,9 @@ def evaluate(conditions: InductorConditions) -> FamilyResult:
     )
     pi_t_value = pi_t_detail["pi_T"]
 
-    flags: list[str] = []
+    warnings: list[str] = []
     if conditions.rated_temp is not None and conditions.theta_op > conditions.rated_temp:
-        flags.append(
+        warnings.append(
             f"theta_op ({conditions.theta_op} C) exceeds the rated winding "
             f"temperature ({conditions.rated_temp} C); pi_T extrapolated beyond "
             f"its validity range and may be optimistic."
@@ -121,4 +121,4 @@ def evaluate(conditions: InductorConditions) -> FamilyResult:
         "pi_U_steps": [],
     }
 
-    return FamilyResult(factors={"pi_T": pi_t_value}, detail=detail, flags=flags)
+    return FamilyResult(factors={"pi_T": pi_t_value}, detail=detail, warnings=warnings)
