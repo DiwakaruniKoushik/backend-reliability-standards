@@ -461,10 +461,10 @@ def test_operating_taxonomy_serves_part2_types():
     assert PART2 <= set(leaves)
     cb = leaves[("logic", "cmos_b_logic", "ssi_msi")]
     assert [i["key"] for i in cb["inputs"]] == ["theta_op", "u_op"]
-    assert cb["inputs"][0]["label"] == "Virtual junction temperature θ₂ (°C)"
+    assert cb["inputs"][0]["label"] == "Virtual junction temperature θ_vj,2 (°C)"
     assert cb["inputs"][1]["label"] == "Operating supply voltage U (V)"
     op = leaves[("analog", "opamp_bipolar_bifet", "t1_le_30")]
-    assert [i["key"] for i in op["inputs"]] == ["theta_op", "u_op_over_u_max"]
+    assert [i["key"] for i in op["inputs"]] == ["theta_op", "u_op_over_u_max", "drift_sensitive"]
     assert op["u_ref_over_u_max"] == 0.7 and op["duty_cycle_r"] == 0.08
     hc = leaves[("logic", "hcmos_acmos_logic", "ssi_msi")]
     assert [i["key"] for i in hc["inputs"]] == ["theta_op"]

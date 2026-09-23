@@ -9,6 +9,7 @@ printed value (spec Q20a)."""
 import pytest
 
 from app.engine.data import sn29500 as sn
+from app.engine.exceptions import MissingRequiredInput
 from app.engine.forms import arrhenius_2ea_steps, voltage_ratio
 from app.engine.stages.operating.sn29500 import SN29500OperatingNorm
 from app.engine.taxonomy import _TAXONOMY
@@ -255,14 +256,19 @@ def test_golden_fixture_size():
     assert len(_cells(TABLE8)) == 5 * 27
 
 
-def test_operating_norm_does_not_crash_on_pi_d_types_without_drift():
-    """Task 21 is data-only: pi_D is not wired into the operating stage yet
-    (Task 23 adds it). This confirms giving a type a pi_D stress-model
-    reference today does not break computing it (the operating stage simply
-    does not read model.pi_D yet)."""
+def test_operating_norm_requires_drift_sensitive_on_pi_d_types():
+    """Task 23 wires pi_D into the operating stage (D35, never defaulted): a
+    type carrying a pi_D stress-model reference now REQUIRES drift_sensitive,
+    and computes cleanly once it is supplied."""
     norm = SN29500OperatingNorm()
+    with pytest.raises(MissingRequiredInput) as e:
+        norm.compute(
+            component_class="transistor", technology="bipolar_universal", subtype="standard",
+            lambda_ref=3, theta_op=55, u_op_over_u_max=0.5,
+        )
+    assert e.value.field_name == "drift_sensitive"
     result = norm.compute(
         component_class="transistor", technology="bipolar_universal", subtype="standard",
-        lambda_ref=3, theta_op=55, u_op_over_u_max=0.5,
+        lambda_ref=3, theta_op=55, u_op_over_u_max=0.5, drift_sensitive=False,
     )
     assert result.lambda_op > 0

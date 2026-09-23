@@ -24,9 +24,14 @@ from typing import Optional
 from app.engine.core import assemble
 from app.engine.data import sn29500 as sn
 from app.engine.exceptions import MissingRequiredInput
-from app.engine.forms import arrhenius_2ea_steps, categorical, voltage_ratio
-from app.engine.standard_data import ArrheniusGroup
+from app.engine.forms import arrhenius_2ea_steps, categorical, voltage_absolute, voltage_ratio
+from app.engine.standard_data import ArrheniusGroup, VoltageAbsoluteGroup
 from app.engine.types import Breakdown, FamilyResult, ReferenceConditions, ThetaOpMethod
+
+#: Canonical factor order for the `detail["model"]` audit string -- NOT
+#: computation order (pi_T is computed before pi_U below, spec order Table 5
+#: before Table 6/8, but the model string reads U*T*Q*D per the brief).
+_FACTOR_ORDER = ("pi_U", "pi_T", "pi_Q", "pi_D")
 
 _BASIS_TEXT = {
     "capacitor_temperature": "capacitor temperature",
@@ -84,7 +89,9 @@ class SN29500OperatingNorm:
         theta_op: Optional[float],
         theta_op_method: ThetaOpMethod = "direct",
         u_op_over_u_max: Optional[float] = None,
+        u_op: Optional[float] = None,
         quality_grade: Optional[str] = None,
+        drift_sensitive: Optional[bool] = None,
         duty_cycle_w: Optional[float] = None,
         theta_0: Optional[float] = None,
         rated_temp: Optional[float] = None,
@@ -148,44 +155,76 @@ class SN29500OperatingNorm:
                 "type no temperature dependence."
             )
 
-        # --- pi_U (eq. 4.4) -------------------------------------------------
+        # --- pi_U (eq. 4.4, or eq. 4.5/4.6 absolute-voltage groups) ---------
         if model.pi_U is not None:
             g_u = s.pi_U[model.pi_U]
-            if u_op_over_u_max is None:
-                raise MissingRequiredInput(
-                    "voltage.u_op_over_u_rat",
-                    "SN 29500-4 eq. 4.4 needs the voltage ratio U/U_max (operating "
-                    "voltage over maximum permissible operating voltage).",
+            if isinstance(g_u, VoltageAbsoluteGroup):
+                if u_op is None:
+                    raise MissingRequiredInput(
+                        "voltage.u_op",
+                        "SN 29500-2 needs the operating supply voltage U (volts), "
+                        "not a ratio, for this type's pi_U model.",
+                    )
+                u_used = u_op
+                if g_u.hold_below is not None and u_used < g_u.hold_below:
+                    flags.append(
+                        f"U = {u_used} V is below the lowest tabulated voltage; pi_U "
+                        f"held at U = {g_u.hold_below} V, as SN 29500-2 tabulates "
+                        f"'<= {g_u.hold_below}' V."
+                    )
+                    u_used = g_u.hold_below
+                pi_u = voltage_absolute(u_used, c1=g_u.c1, c2=g_u.c2, u_ref=g_u.u_ref,
+                                        label="SN 29500-2")
+                factors["pi_U"] = pi_u
+                detail.update(
+                    pi_U_group=model.pi_U, pi_u_form="voltage_absolute",
+                    C1=g_u.c1, C2=g_u.c2, U_ref=g_u.u_ref, u_used=u_used,
+                    pi_U_formula=(
+                        f"pi_U = exp[{g_u.c1} * (U^{g_u.c2} - {g_u.u_ref}^{g_u.c2})]  "
+                        f"(SN 29500-2, group '{model.pi_U}')"
+                    ),
+                    pi_U_steps=[{
+                        "label": "pi_U",
+                        "expr": f"exp[{g_u.c1} * ({u_used}^{g_u.c2} - {g_u.u_ref}^{g_u.c2})]",
+                        "value": pi_u,
+                    }],
                 )
-            ratio = u_op_over_u_max
-            if g_u.hold_below is not None and ratio < g_u.hold_below:
-                flags.append(
-                    f"U/U_max = {ratio} is below the lowest tabulated ratio; pi_U held "
-                    f"at U/U_max = {g_u.hold_below}, as SN 29500-4 Table 5 tabulates "
-                    f"'<= {g_u.hold_below}'."
+            else:
+                if u_op_over_u_max is None:
+                    raise MissingRequiredInput(
+                        "voltage.u_op_over_u_rat",
+                        "SN 29500-4 eq. 4.4 needs the voltage ratio U/U_max (operating "
+                        "voltage over maximum permissible operating voltage).",
+                    )
+                ratio = u_op_over_u_max
+                if g_u.hold_below is not None and ratio < g_u.hold_below:
+                    flags.append(
+                        f"U/U_max = {ratio} is below the lowest tabulated ratio; pi_U held "
+                        f"at U/U_max = {g_u.hold_below}, as SN 29500-4 Table 5 tabulates "
+                        f"'<= {g_u.hold_below}'."
+                    )
+                    ratio = g_u.hold_below
+                if ratio > 1.0:
+                    flags.append(
+                        f"U/U_max = {ratio} exceeds 1: the capacitor is operated above its "
+                        f"maximum permissible voltage; pi_U is extrapolated beyond Table 5."
+                    )
+                pi_u = voltage_ratio(ratio, c2=g_u.c2, c3=g_u.c3,
+                                     u_ref_ratio=g_u.u_ref_over_u_max, label="SN 29500-4 eq. 4.4")
+                factors["pi_U"] = pi_u
+                detail.update(
+                    pi_U_group=model.pi_U, pi_u_form="voltage_ratio", C2=g_u.c2, C3=g_u.c3,
+                    u_ref_over_u_max=g_u.u_ref_over_u_max, ratio_used=ratio,
+                    pi_U_formula=(
+                        f"pi_U = exp[{g_u.c3} * ((U/U_max)^{g_u.c2} - {g_u.u_ref_over_u_max}^{g_u.c2})]  "
+                        f"(SN 29500-4 eq. 4.4, group '{model.pi_U}')"
+                    ),
+                    pi_U_steps=[{
+                        "label": "pi_U",
+                        "expr": f"exp[{g_u.c3} * ({ratio}^{g_u.c2} - {g_u.u_ref_over_u_max}^{g_u.c2})]",
+                        "value": pi_u,
+                    }],
                 )
-                ratio = g_u.hold_below
-            if ratio > 1.0:
-                flags.append(
-                    f"U/U_max = {ratio} exceeds 1: the capacitor is operated above its "
-                    f"maximum permissible voltage; pi_U is extrapolated beyond Table 5."
-                )
-            pi_u = voltage_ratio(ratio, c2=g_u.c2, c3=g_u.c3,
-                                 u_ref_ratio=g_u.u_ref_over_u_max, label="SN 29500-4 eq. 4.4")
-            factors["pi_U"] = pi_u
-            detail.update(
-                pi_U_group=model.pi_U, pi_u_form="voltage_ratio", C2=g_u.c2, C3=g_u.c3,
-                u_ref_over_u_max=g_u.u_ref_over_u_max, ratio_used=ratio,
-                pi_U_formula=(
-                    f"pi_U = exp[{g_u.c3} * ((U/U_max)^{g_u.c2} - {g_u.u_ref_over_u_max}^{g_u.c2})]  "
-                    f"(SN 29500-4 eq. 4.4, group '{model.pi_U}')"
-                ),
-                pi_U_steps=[{
-                    "label": "pi_U",
-                    "expr": f"exp[{g_u.c3} * ({ratio}^{g_u.c2} - {g_u.u_ref_over_u_max}^{g_u.c2})]",
-                    "value": pi_u,
-                }],
-            )
         else:
             detail.setdefault("pi_u_form", "none")
 
@@ -199,9 +238,23 @@ class SN29500OperatingNorm:
         elif quality_grade is not None:
             flags.append("quality_grade ignored: SN 29500-4 applies pi_Q to capacitors only.")
 
-        detail["model"] = "4.1" if model.pi_Q else ("4.2" if model.pi_T else "4.3")
-        if detail["model"] == "4.3":
-            flags.append("SN 29500-4 eq. 4.3: lambda = lambda_ref (no stress factors).")
+        # --- pi_D (SN 29500-3 eq. 4.3 / SN 29500-2, drift sensitivity, D35) -
+        if model.pi_D is not None:
+            if drift_sensitive is None:
+                raise MissingRequiredInput(
+                    "drift_sensitive",
+                    f"this type's model applies pi_D ({model.pi_D!r}); drift "
+                    f"sensitivity (yes/no) is required and is never defaulted.",
+                )
+            factors["pi_D"] = 2.0 if drift_sensitive else 1.0
+            detail["drift_sensitive"] = drift_sensitive
+        elif drift_sensitive is not None:
+            flags.append("drift_sensitive ignored: this type's model has no pi_D factor.")
+
+        applied = [f for f in _FACTOR_ORDER if f in factors]
+        detail["model"] = "*".join(applied)
+        if not applied:
+            flags.append("SN 29500: lambda = lambda_ref (no stress factors).")
 
         # --- reference reconciliation (D19) ---------------------------------
         lam_ref = lambda_ref

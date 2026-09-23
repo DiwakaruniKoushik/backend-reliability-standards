@@ -18,6 +18,18 @@ _BASIS_LABEL = {
     "virtual_junction_temperature": "Virtual junction temperature",
 }
 
+# theta_2 subscript per basis: capacitors/resistors/inductors keep the plain
+# "theta_2" the model already used; discrete/IC junction bases get the
+# standard's own subscripted symbol (SN 29500-3 theta_j,2 / SN 29500-2
+# theta_vj,2).
+_THETA2_SYMBOL = {
+    "capacitor_temperature": "θ₂",
+    "resistor_element_temperature": "θ₂",
+    "winding_temperature": "θ₂",
+    "junction_temperature": "θ_j,2",
+    "virtual_junction_temperature": "θ_vj,2",
+}
+
 
 def all_keys() -> list[tuple[str, str, str]]:
     return sn.all_keys()
@@ -71,7 +83,8 @@ def operating_subtype(key: tuple[str, str, str]) -> dict:
     if model.pi_T:
         factors.append("pi_T")
         inputs.append({"key": "theta_op",
-                       "label": f"{_BASIS_LABEL[row.theta_basis]} θ₂ (°C)", "required": True})
+                       "label": f"{_BASIS_LABEL[row.theta_basis]} {_THETA2_SYMBOL[row.theta_basis]} (°C)",
+                       "required": True})
     if model.pi_U:
         factors.append("pi_U")
         if isinstance(sn.STRESS.pi_U[model.pi_U], VoltageAbsoluteGroup):
@@ -84,6 +97,10 @@ def operating_subtype(key: tuple[str, str, str]) -> dict:
         factors.append("pi_Q")
         inputs.append({"key": "quality_grade", "label": "Quality grade", "required": True,
                        "options": list(sn.STRESS.pi_Q[model.pi_Q].values)})
+    if model.pi_D:
+        factors.append("pi_D")
+        inputs.append({"key": "drift_sensitive", "label": "Drift-sensitive circuit",
+                       "required": True, "options": ["no", "yes"]})
     return {
         "subtype": key[2],
         "label": row.label,

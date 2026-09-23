@@ -25,7 +25,7 @@ def test_capacitor_eq_4_1():
     assert b.factors["pi_Q"] == 2.0
     assert b.lambda_op == pytest.approx(10.429445711334568, rel=1e-12)
     assert b.theta_ref == 40.0 and b.theta_ref_method == "table"
-    assert b.detail["model"] == "4.1" and b.detail["edition"] == "SN 29500-4:2004-03"
+    assert b.detail["model"] == "pi_U*pi_T*pi_Q" and b.detail["edition"] == "SN 29500-4:2004-03"
     assert b.detail["pi_T_steps"] and b.detail["pi_U_steps"]
 
 
@@ -33,7 +33,7 @@ def test_resistor_eq_4_2():
     b = _compute(MF, lambda_ref=0.2, theta_op=80)
     assert set(b.factors) == {"pi_T"}
     assert b.lambda_op == pytest.approx(0.35620598392531255, rel=1e-12)
-    assert b.detail["model"] == "4.2" and b.theta_ref == 55.0
+    assert b.detail["model"] == "pi_T" and b.theta_ref == 55.0
 
 
 def test_resistor_below_25_is_held_and_flagged():
@@ -55,7 +55,7 @@ def test_emc_inductor():
 
 def test_table4_eq_4_3_no_factors():
     b = _compute(FUSE, lambda_ref=25, theta_op=None)
-    assert b.factors == {} and b.lambda_op == 25.0 and b.detail["model"] == "4.3"
+    assert b.factors == {} and b.lambda_op == 25.0 and b.detail["model"] == ""
 
 
 def test_theta_on_table4_is_flagged_unused():

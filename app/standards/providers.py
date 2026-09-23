@@ -192,12 +192,13 @@ class SN29500Operating:
             )
         oc = req.operating_component
         theta_op, method = collapse_theta_op(req)
-        _, ratio = resolve_voltage(req)
+        u_op, ratio = resolve_voltage(req)
         dc = req.duty_cycle
         return SN29500OperatingNorm().compute(
             component_class=oc.component_class, technology=oc.technology, subtype=oc.subtype,
             lambda_ref=lambda_ref, theta_op=theta_op, theta_op_method=method,
-            u_op_over_u_max=ratio, quality_grade=req.quality_grade,
+            u_op_over_u_max=ratio, u_op=u_op, quality_grade=req.quality_grade,
+            drift_sensitive=req.drift_sensitive,
             duty_cycle_w=dc.w if dc else None, theta_0=dc.theta_0 if dc else None,
             rated_temp=req.rated_junction_temp, base_reference=base_reference,
             base_is_same_standard=(base_norm == operating_norm),

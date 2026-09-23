@@ -61,6 +61,8 @@ def _unused_input_flags(req: FailureRateRequest, base: str, operating: str) -> l
         flags.append(f"quality_grade ignored: operating norm {operating!r} has no quality factor.")
     if req.element_count is not None and "element_count" not in base_caps:
         flags.append(f"element_count ignored: base norm {base!r} does not rate parts per element.")
+    if req.drift_sensitive is not None and "drift_sensitive" not in op_caps:
+        flags.append(f"drift_sensitive ignored: operating norm {operating!r} has no drift factor.")
     return flags
 
 

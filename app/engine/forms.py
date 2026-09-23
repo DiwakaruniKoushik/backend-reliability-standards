@@ -73,6 +73,19 @@ def voltage_ratio(ratio: float, *, c2: float, c3: float, u_ref_ratio: float, lab
     )
 
 
+def voltage_absolute(u: float, *, c1: float, c2: float, u_ref: float, label: str) -> float:
+    """pi_U = exp(C1 * (U^C2 - U_ref^C2)), U in volts (SN 29500-2 eqs. 4.5/4.6,
+    Table 6/7 CMOS B). No clamp here: floors are the caller's per-standard
+    policy."""
+    if u < 0:
+        raise StressFactorDomainError("pi_U", f"negative voltage {u}")
+    return _exp_or_raise(
+        c1 * (u ** c2 - u_ref ** c2),
+        factor=f"pi_U ({label})",
+        inputs=f"U={u}, C1={c1}, C2={c2}, U_ref={u_ref}",
+    )
+
+
 def categorical(
     value: Optional[str], *, values: Mapping[str, float], input_name: str, label: str
 ) -> float:

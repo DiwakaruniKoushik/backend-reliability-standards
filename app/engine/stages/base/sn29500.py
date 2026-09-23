@@ -71,6 +71,14 @@ class SN29500BaseNorm:
                 "its failure rate has no temperature dependence."
             )
 
+        if row.bracketed:
+            flags.append(
+                "SN 29500 marks this rate as based on little operating experience "
+                "(bracketed value)."
+            )
+        if row.notes:
+            flags.extend(row.notes)
+
         return BaseRate(
             lambda_ref=lam,
             reference=ReferenceConditions(

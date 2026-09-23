@@ -454,6 +454,10 @@ class FailureRateRequest(BaseModel):
     quality_grade: Optional[Literal["LL", "GP"]] = Field(
         None, description="capacitor quality grade (SN 29500-4 Table 9): LL = long life / "
                           "encapsulated, GP = general purpose / non-encapsulated. Never defaulted.")
+    drift_sensitive: Optional[bool] = Field(
+        None, description="SN 29500-2/-3 drift-sensitivity (pi_D, eq. 4.3): whether the "
+                          "circuit is sensitive to parameter drift. Required whenever the "
+                          "resolved type's model applies pi_D; never defaulted.")
     duty_cycle: Optional[DutyCycleInput] = None
 
     # INTEGRATED CIRCUITS under a data-book base norm. IEC 62380 does not tabulate
@@ -919,7 +923,7 @@ class BaseTaxonomyResponse(BaseModel):
 # --- Operating taxonomy (spec-driven operating norms, e.g. SN 29500) ---------
 
 class OperatingInputSpec(BaseModel):
-    key: Literal["theta_op", "u_op_over_u_max", "u_op", "quality_grade"]
+    key: Literal["theta_op", "u_op_over_u_max", "u_op", "quality_grade", "drift_sensitive"]
     label: str
     required: bool = True
     options: list[str] = Field(default_factory=list)
