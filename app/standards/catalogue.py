@@ -75,8 +75,8 @@ _CATALOGUE: dict[str, StandardInfo] = {
             "element_count", "quality_grade", "duty_cycle", "drift_sensitive",
         }),
         axis_summaries={
-            "base": "tabulated base rates (passive components)",
-            "operating": "compute π factors (passive components)",
+            "base": "tabulated base rates (ICs, discretes, passives)",
+            "operating": "compute π factors (ICs, discretes, passives)",
         },
     ),
 }

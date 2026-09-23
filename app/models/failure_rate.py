@@ -626,15 +626,21 @@ class FailureRateRequest(BaseModel):
         if info.vocabulary == catalogue.PIVOT_VOCABULARY:
             if self.component is None:
                 raise ValueError(f"operating_norm {op!r} requires a 'component'")
-        elif self.operating_component is None:
+        else:
             base_info = catalogue.get(base)
             if (
                 base_info is not None
                 and base_info.vocabulary == info.vocabulary
                 and self.base_component is not None
             ):
+                # base and operating share a vocabulary: base_component is the
+                # single source of truth, so it always wins over -- and
+                # overwrites -- any operating_component sent along with it.
+                # Otherwise a base-type change after a compute leaves a stale
+                # operating_component that silently mixes one type's lambda_ref
+                # with another type's stress factors (no flag; see C1).
                 self.operating_component = ComponentType(**self.base_component.model_dump())
-            else:
+            elif self.operating_component is None:
                 raise ValueError(
                     f"operating_norm {op!r} requires an 'operating_component' (the "
                     f"{info.label} triple that selects its stress model)."

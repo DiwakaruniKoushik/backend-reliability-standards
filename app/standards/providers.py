@@ -186,7 +186,7 @@ class SN29500Operating:
         if req.theta_ref.method != "table":
             raise MissingRequiredInput(
                 "theta_ref",
-                "SN 29500-4 defines the reference temperature theta_1 per type; custom "
+                "SN 29500 defines the reference temperature theta_1 per type; custom "
                 "reference conditions are not supported under this operating norm. "
                 "Use theta_ref method 'table'.",
             )

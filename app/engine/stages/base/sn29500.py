@@ -30,7 +30,7 @@ class SN29500BaseNorm:
         if row is None:
             raise MissingRequiredInput(
                 "base_component",
-                f"no SN 29500-4 base failure rate for (class={component_class!r}, "
+                f"no SN 29500 base failure rate for (class={component_class!r}, "
                 f"technology={technology!r}, subtype={subtype!r}). Base rates are "
                 f"never inferred.",
             )
@@ -67,8 +67,8 @@ class SN29500BaseNorm:
 
         if row.theta_1 is None:
             flags.append(
-                "SN 29500-4 states no reference temperature for this type (Table 4); "
-                "its failure rate has no temperature dependence."
+                f"{row.edition} states no reference temperature for this type; "
+                f"its failure rate has no temperature dependence."
             )
 
         if row.bracketed:

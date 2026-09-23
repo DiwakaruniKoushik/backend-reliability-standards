@@ -37,11 +37,28 @@ _BASIS_TEXT = {
     "capacitor_temperature": "capacitor temperature",
     "resistor_element_temperature": "average resistor element (surface) temperature",
     "winding_temperature": "average winding temperature",
+    "junction_temperature": "junction temperature",
+    "virtual_junction_temperature": "virtual junction temperature",
 }
 
 
+def _cite(edition: str, eq: Optional[str] = None) -> str:
+    """Cite a row's own SN 29500 part and edition, e.g. "SN 29500-4:2004-03".
+
+    The Arrhenius (pi_T) and voltage-ratio (pi_U) forms are shared across
+    Parts 2, 3 and 4, but the eq./Table numbers stamped on them (eq. 4.4,
+    eq. 4.5, Table 5, Table 8, ...) are Part 4's own numbering. An equation
+    number is only appended when `edition` IS Part 4 -- citing "eq. 4.5"
+    against a Part 2 (IC) or Part 3 (discrete) row would be its own wrong
+    citation, which is the bug this helper exists to prevent (spec D10/D36).
+    """
+    if eq and edition.startswith("SN 29500-4"):
+        return f"{edition} eq. {eq}"
+    return edition
+
+
 def _theta_policy(
-    theta: float, g: ArrheniusGroup, rated_temp: Optional[float], label: str
+    theta: float, g: ArrheniusGroup, rated_temp: Optional[float], label: str, edition: str,
 ) -> tuple[float, list[str]]:
     flags: list[str] = []
     used = theta
@@ -49,23 +66,23 @@ def _theta_policy(
         used = g.hold_below
         flags.append(
             f"{label} = {theta} C is below the lowest tabulated temperature; pi_T "
-            f"held at {g.hold_below} C, as SN 29500-4 Table 8 tabulates '<= {g.hold_below}'."
+            f"held at {g.hold_below} C, as {edition} tabulates '<= {g.hold_below}'."
         )
     elif theta < g.min_tabulated_theta:
         flags.append(
             f"{label} = {theta} C is below the tabulated range (from "
-            f"{g.min_tabulated_theta} C); pi_T computed from eq. 4.5."
+            f"{g.min_tabulated_theta} C); pi_T computed from {_cite(edition, '4.5')}."
         )
     if theta > g.max_tabulated_theta:
         flags.append(
             f"{label} = {theta} C is above the highest tabulated temperature for this "
-            f"type ({g.max_tabulated_theta} C); pi_T computed from eq. 4.5, which is "
-            f"valid only up to the rated component temperature."
+            f"type ({g.max_tabulated_theta} C); pi_T computed from {_cite(edition, '4.5')}, "
+            f"which is valid only up to the rated component temperature."
         )
     if rated_temp is not None and theta > rated_temp:
         flags.append(
             f"{label} = {theta} C exceeds the rated component temperature "
-            f"({rated_temp} C): beyond the validity of SN 29500-4 eq. 4.5; pi_T may "
+            f"({rated_temp} C): beyond the validity of {_cite(edition, '4.5')}; pi_T may "
             f"be optimistic."
         )
     return used, flags
@@ -107,7 +124,7 @@ class SN29500OperatingNorm:
         if model is None or row is None:
             raise MissingRequiredInput(
                 "operating_component",
-                f"no SN 29500-4 stress model for (class={component_class!r}, "
+                f"no SN 29500 stress model for (class={component_class!r}, "
                 f"technology={technology!r}, subtype={subtype!r}). Stress models are "
                 f"never inferred.",
             )
@@ -128,9 +145,9 @@ class SN29500OperatingNorm:
             if theta_op is None:
                 raise MissingRequiredInput(
                     "theta_op",
-                    f"SN 29500-4 eq. 4.5 needs the actual {basis} (theta_2).",
+                    f"{_cite(row.edition, '4.5')} needs the actual {basis} (theta_2).",
                 )
-            used, t_flags = _theta_policy(theta_op, g_t, rated_temp, "theta_2")
+            used, t_flags = _theta_policy(theta_op, g_t, rated_temp, "theta_2", row.edition)
             flags.extend(t_flags)
             steps = self._pi_t(g_t, used, row.theta_1)
             factors["pi_T"] = steps["pi_T"]
@@ -140,19 +157,20 @@ class SN29500OperatingNorm:
                 theta_2_used=used,
                 pi_T_formula=(
                     f"pi_T = [A*exp(Ea1*z)+(1-A)*exp(Ea2*z)] / [A*exp(Ea1*z_ref)+"
-                    f"(1-A)*exp(Ea2*z_ref)]  (SN 29500-4 eq. 4.5; A={g_t.A}, "
-                    f"Ea1={g_t.ea1} eV, {ea2_txt}; T_U,ref=313 K, 11605 1/eV)"
+                    f"(1-A)*exp(Ea2*z_ref)]  ({_cite(row.edition, '4.5')}; A={g_t.A}, "
+                    f"Ea1={g_t.ea1} eV, {ea2_txt}; T_U,ref={s.theta_u_ref + s.kelvin_offset:.0f} K, "
+                    f"{s.inv_k:.0f} 1/eV)"
                 ),
                 pi_T_steps=[
-                    {"label": "z", "expr": f"11605*(1/313 - 1/{steps['t_2_K']:.2f})", "value": steps["z"]},
-                    {"label": "z_ref", "expr": f"11605*(1/313 - 1/{steps['t_1_K']:.2f})", "value": steps["z_ref"]},
+                    {"label": "z", "expr": f"{s.inv_k:.0f}*(1/{s.theta_u_ref + s.kelvin_offset:.0f} - 1/{steps['t_2_K']:.2f})", "value": steps["z"]},
+                    {"label": "z_ref", "expr": f"{s.inv_k:.0f}*(1/{s.theta_u_ref + s.kelvin_offset:.0f} - 1/{steps['t_1_K']:.2f})", "value": steps["z_ref"]},
                     {"label": "pi_T", "expr": "numerator / denominator", "value": steps["pi_T"]},
                 ],
             )
         elif theta_op is not None:
             flags.append(
-                "theta_op was supplied but is not used: SN 29500-4 eq. 4.3 gives this "
-                "type no temperature dependence."
+                f"theta_op was supplied but is not used: {_cite(row.edition, '4.3')} gives "
+                f"this type no temperature dependence."
             )
 
         # --- pi_U (eq. 4.4, or eq. 4.5/4.6 absolute-voltage groups) ---------
@@ -193,31 +211,32 @@ class SN29500OperatingNorm:
                 if u_op_over_u_max is None:
                     raise MissingRequiredInput(
                         "voltage.u_op_over_u_rat",
-                        "SN 29500-4 eq. 4.4 needs the voltage ratio U/U_max (operating "
-                        "voltage over maximum permissible operating voltage).",
+                        f"{_cite(row.edition, '4.4')} needs the voltage ratio U/U_max "
+                        f"(operating voltage over maximum permissible operating voltage).",
                     )
                 ratio = u_op_over_u_max
                 if g_u.hold_below is not None and ratio < g_u.hold_below:
                     flags.append(
                         f"U/U_max = {ratio} is below the lowest tabulated ratio; pi_U held "
-                        f"at U/U_max = {g_u.hold_below}, as SN 29500-4 Table 5 tabulates "
+                        f"at U/U_max = {g_u.hold_below}, as {row.edition} tabulates "
                         f"'<= {g_u.hold_below}'."
                     )
                     ratio = g_u.hold_below
                 if ratio > 1.0:
                     flags.append(
-                        f"U/U_max = {ratio} exceeds 1: the capacitor is operated above its "
-                        f"maximum permissible voltage; pi_U is extrapolated beyond Table 5."
+                        f"U/U_max = {ratio} exceeds 1: the component is operated above its "
+                        f"maximum permissible voltage; pi_U is extrapolated beyond the "
+                        f"tabulated range."
                     )
                 pi_u = voltage_ratio(ratio, c2=g_u.c2, c3=g_u.c3,
-                                     u_ref_ratio=g_u.u_ref_over_u_max, label="SN 29500-4 eq. 4.4")
+                                     u_ref_ratio=g_u.u_ref_over_u_max, label=_cite(row.edition, "4.4"))
                 factors["pi_U"] = pi_u
                 detail.update(
                     pi_U_group=model.pi_U, pi_u_form="voltage_ratio", C2=g_u.c2, C3=g_u.c3,
                     u_ref_over_u_max=g_u.u_ref_over_u_max, ratio_used=ratio,
                     pi_U_formula=(
                         f"pi_U = exp[{g_u.c3} * ((U/U_max)^{g_u.c2} - {g_u.u_ref_over_u_max}^{g_u.c2})]  "
-                        f"(SN 29500-4 eq. 4.4, group '{model.pi_U}')"
+                        f"({_cite(row.edition, '4.4')}, group '{model.pi_U}')"
                     ),
                     pi_U_steps=[{
                         "label": "pi_U",
@@ -261,8 +280,8 @@ class SN29500OperatingNorm:
         if not base_is_same_standard and base_reference.theta_ref is not None:
             if g_t is None:
                 flags.append(
-                    "The base standard states a reference temperature, but SN 29500-4 "
-                    "gives this type no temperature dependence; no conversion needed."
+                    f"The base standard states a reference temperature, but {row.edition} "
+                    f"gives this type no temperature dependence; no conversion needed."
                 )
             elif base_reference.theta_ref == row.theta_1:
                 flags.append(
@@ -291,10 +310,10 @@ class SN29500OperatingNorm:
                 if theta_0 is None:
                     raise MissingRequiredInput(
                         "duty_cycle.theta_0",
-                        "intermittent operation (SN 29500-4 eq. 4.6) needs the "
-                        "wait-state component temperature theta_0.",
+                        f"intermittent operation ({_cite(row.edition, '4.6')}) needs the "
+                        f"wait-state component temperature theta_0.",
                     )
-                used0, t0_flags = _theta_policy(theta_0, g_t, None, "theta_0")
+                used0, t0_flags = _theta_policy(theta_0, g_t, None, "theta_0", row.edition)
                 flags.extend(t0_flags)
                 pi_t_0 = self._pi_t(g_t, used0, row.theta_1)["pi_T"]
             else:
@@ -309,8 +328,9 @@ class SN29500OperatingNorm:
                 "lambda_0_over_lambda": ratio_0, "pi_W": pi_w,
             }
             flags.append(
-                f"Intermittent operation (SN 29500-4 eq. 4.6): pi_W = {duty_cycle_w} + "
-                f"{model.r} * {ratio_0:.6g} * (1 - {duty_cycle_w}) = {pi_w:.6g}."
+                f"Intermittent operation ({_cite(row.edition, '4.6')}): pi_W = "
+                f"{duty_cycle_w} + {model.r} * {ratio_0:.6g} * (1 - {duty_cycle_w}) = "
+                f"{pi_w:.6g}."
             )
 
         return assemble(

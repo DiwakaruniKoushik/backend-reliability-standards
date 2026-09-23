@@ -21,6 +21,18 @@ def test_operating_component_autofilled_from_same_vocabulary_base():
     assert r.operating_component.model_dump() == MKT
 
 
+def test_c1_stale_operating_component_is_overridden_by_base_component():
+    """C1: when base and operating share a vocabulary, base_component is the
+    single source of truth -- a stale operating_component (e.g. left over
+    after a base-type change) must never survive validation, even though it
+    was explicitly sent."""
+    stale = {"component_class": "resistor", "technology": "metal_film", "subtype": "standard"}
+    r = _req(operating_component=stale)
+    assert r.operating_component is not None
+    assert r.operating_component.model_dump() == MKT
+    assert r.operating_component.model_dump() != stale
+
+
 def test_sn_operating_under_other_base_requires_operating_component():
     with pytest.raises(ValidationError, match="operating_component"):
         FailureRateRequest.model_validate({
