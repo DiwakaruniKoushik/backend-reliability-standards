@@ -12,6 +12,8 @@ router, not here, so these stay framework-free.
 
 from __future__ import annotations
 
+from typing import Optional
+
 
 class FailureRateError(Exception):
     """Base for all failure-rate domain errors."""
@@ -62,13 +64,12 @@ class UnsupportedNorm(FailureRateError):
     error): this says "yes, that's a real norm, we just haven't wired it yet."
     """
 
-    def __init__(self, axis: str, norm: str):
+    def __init__(self, axis: str, norm: str, supported: Optional[list[str]] = None):
         self.axis = axis
         self.norm = norm
+        tail = f" Supported on this axis: {', '.join(supported)}." if supported else ""
         super().__init__(
-            f"Norm {norm!r} on the {axis!r} axis is not supported in this "
-            f"build. Supported now: base=Custom, operating=IEC61709, "
-            f"modes=(none)."
+            f"Norm {norm!r} on the {axis!r} axis is not supported in this build.{tail}"
         )
 
 

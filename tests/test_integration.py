@@ -111,7 +111,9 @@ def test_missing_voltage_on_cmos_422():
 
 
 def test_unsupported_operating_norm_501():
-    r = client.post(URL, json=_base(operating_norm="SN29500"))
+    # MILHDBK is a real future norm this build does not wire; SN29500 no longer
+    # qualifies as an example -- Task 9 wires it as a real operating provider.
+    r = client.post(URL, json=_base(operating_norm="MILHDBK"))
     assert r.status_code == 501, r.text
 
 
