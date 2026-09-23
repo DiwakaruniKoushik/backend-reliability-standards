@@ -21,7 +21,7 @@ def test_standards_catalogue():
     by_id = {s["id"]: s for s in body["standards"]}
     assert by_id["SN29500"]["axes"] == ["base", "operating"]
     assert by_id["SN29500"]["operating_inputs"] == "spec"
-    assert by_id["SN29500"]["edition"] == "SN 29500-4:2004-03"
+    assert by_id["SN29500"]["edition"] == "SN 29500-2:2010-09 / -3:2009-06 / -4:2004-03"
     assert by_id["IEC61709"]["modes_requires_environment"] is True
     assert by_id["Custom"]["axes"] == ["base", "operating", "modes"]
 

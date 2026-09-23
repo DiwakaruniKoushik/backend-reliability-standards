@@ -92,6 +92,8 @@ THETA_BASES = frozenset({
     "capacitor_temperature",
     "resistor_element_temperature",
     "winding_temperature",
+    "junction_temperature",
+    "virtual_junction_temperature",
 })
 BAND_PARAMETERS = frozenset({"resistance", "current", "frequency"})
 
@@ -119,6 +121,9 @@ class BaseRateRow:
     per_element: bool = False
     band: Optional[Band] = None
     codes: tuple[str, ...] = ()
+    edition: str = ""
+    bracketed: bool = False
+    notes: tuple[str, ...] = ()
 
 
 def _band(raw: Any, where: str) -> Band:
@@ -172,6 +177,14 @@ def parse_base_rates(doc: Mapping) -> tuple[str, dict[Triple, BaseRateRow]]:
         if not isinstance(codes, list) or not all(isinstance(c, str) and c for c in codes):
             raise StandardDataError(f"{where}.codes: expected a list of strings")
 
+        bracketed = r.get("bracketed", False)
+        if not isinstance(bracketed, bool):
+            raise StandardDataError(f"{where}.bracketed: expected true/false, got {bracketed!r}")
+
+        notes = r.get("notes", [])
+        if not isinstance(notes, list) or not all(isinstance(n, str) and n for n in notes):
+            raise StandardDataError(f"{where}.notes: expected a list of strings")
+
         out[key] = BaseRateRow(
             key=key,
             label=_string(r.get("label"), f"{where}.label"),
@@ -182,9 +195,30 @@ def parse_base_rates(doc: Mapping) -> tuple[str, dict[Triple, BaseRateRow]]:
             per_element=per_element,
             band=_band(r["band"], f"{where}.band") if "band" in r else None,
             codes=tuple(codes),
+            edition=edition,
+            bracketed=bracketed,
+            notes=tuple(notes),
         )
     _check_band_families(out)
     return edition, out
+
+
+def merge_base_rates(
+    parts: list[tuple[str, dict[Triple, BaseRateRow]]]
+) -> dict[Triple, BaseRateRow]:
+    """Merge the per-part outputs of parse_base_rates into one table. A key
+    duplicated across parts is a transcription/config error, not a silent
+    override, so it raises."""
+    out: dict[Triple, BaseRateRow] = {}
+    for _edition, rows in parts:
+        for key, row in rows.items():
+            if key in out:
+                raise StandardDataError(
+                    f"base rates: key {key} is defined in more than one part "
+                    f"({out[key].edition!r} and {row.edition!r})"
+                )
+            out[key] = row
+    return out
 
 
 def _check_band_families(rows: dict[Triple, BaseRateRow]) -> None:
@@ -231,6 +265,15 @@ class VoltageRatioGroup:
 
 
 @dataclass(frozen=True)
+class VoltageAbsoluteGroup:
+    name: str
+    c1: float
+    c2: float
+    u_ref: float
+    hold_below: Optional[float] = None
+
+
+@dataclass(frozen=True)
 class CategoricalGroup:
     name: str
     input: str
@@ -244,6 +287,7 @@ class TypeModel:
     pi_U: Optional[str]
     pi_Q: Optional[str]
     r: float                       # intermittent-operation constant (Table 10)
+    pi_D: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -252,9 +296,10 @@ class StressModels:
     kelvin_offset: float
     theta_u_ref: float
     pi_T: dict[str, ArrheniusGroup]
-    pi_U: dict[str, VoltageRatioGroup]
+    pi_U: dict[str, "VoltageRatioGroup | VoltageAbsoluteGroup"]
     pi_Q: dict[str, CategoricalGroup]
     types: dict[Triple, TypeModel]
+    pi_D: dict[str, CategoricalGroup] = field(default_factory=dict)
 
 
 def _arrhenius(name: str, raw: Any) -> ArrheniusGroup:
@@ -297,8 +342,33 @@ def _voltage_ratio(name: str, raw: Any) -> VoltageRatioGroup:
     )
 
 
-def _categorical(name: str, raw: Any) -> CategoricalGroup:
-    where = f"stress_models.pi_Q.{name}"
+def _voltage_absolute(name: str, raw: Any) -> VoltageAbsoluteGroup:
+    where = f"stress_models.pi_U.{name}"
+    g = _mapping(raw, where)
+    hold = g.get("hold_below")
+    return VoltageAbsoluteGroup(
+        name=name, c1=_positive(g.get("C1"), f"{where}.C1"),
+        c2=_positive(g.get("C2"), f"{where}.C2"),
+        u_ref=_positive(g.get("U_ref"), f"{where}.U_ref"),
+        hold_below=None if hold is None else _positive(hold, f"{where}.hold_below"),
+    )
+
+
+def _pi_u_group(name: str, raw: Any) -> "VoltageRatioGroup | VoltageAbsoluteGroup":
+    where = f"stress_models.pi_U.{name}"
+    g = _mapping(raw, where)
+    form = g.get("form", "voltage_ratio")
+    if form == "voltage_absolute":
+        return _voltage_absolute(name, g)
+    if form == "voltage_ratio":
+        return _voltage_ratio(name, g)
+    raise StandardDataError(
+        f"{where}.form: expected 'voltage_ratio' or 'voltage_absolute', got {form!r}"
+    )
+
+
+def _categorical(table: str, name: str, raw: Any) -> CategoricalGroup:
+    where = f"stress_models.{table}.{name}"
     g = _mapping(raw, where)
     values = _mapping(g.get("values"), f"{where}.values")
     if not values:
@@ -312,9 +382,10 @@ def _categorical(name: str, raw: Any) -> CategoricalGroup:
 def parse_stress_models(doc: Mapping) -> StressModels:
     c = _mapping(doc.get("constants"), "stress_models.constants")
     pi_T = {n: _arrhenius(n, g) for n, g in _mapping(doc.get("pi_T", {}), "stress_models.pi_T").items()}
-    pi_U = {n: _voltage_ratio(n, g) for n, g in _mapping(doc.get("pi_U", {}), "stress_models.pi_U").items()}
-    pi_Q = {n: _categorical(n, g) for n, g in _mapping(doc.get("pi_Q", {}), "stress_models.pi_Q").items()}
-    groups = {"pi_T": pi_T, "pi_U": pi_U, "pi_Q": pi_Q}
+    pi_U = {n: _pi_u_group(n, g) for n, g in _mapping(doc.get("pi_U", {}), "stress_models.pi_U").items()}
+    pi_Q = {n: _categorical("pi_Q", n, g) for n, g in _mapping(doc.get("pi_Q", {}), "stress_models.pi_Q").items()}
+    pi_D = {n: _categorical("pi_D", n, g) for n, g in _mapping(doc.get("pi_D", {}), "stress_models.pi_D").items()}
+    groups = {"pi_T": pi_T, "pi_U": pi_U, "pi_Q": pi_Q, "pi_D": pi_D}
 
     raw_types = doc.get("types")
     if not isinstance(raw_types, list) or not raw_types:
@@ -337,13 +408,14 @@ def parse_stress_models(doc: Mapping) -> StressModels:
         types[key] = TypeModel(
             key=key, pi_T=refs["pi_T"], pi_U=refs["pi_U"], pi_Q=refs["pi_Q"],
             r=_positive(t["R"], f"{where}.R", allow_zero=True),
+            pi_D=refs["pi_D"],
         )
 
     return StressModels(
         inv_k=_positive(c.get("boltzmann_inv_ev"), "stress_models.constants.boltzmann_inv_ev"),
         kelvin_offset=_positive(c.get("kelvin_offset"), "stress_models.constants.kelvin_offset"),
         theta_u_ref=_number(c.get("theta_u_ref"), "stress_models.constants.theta_u_ref"),
-        pi_T=pi_T, pi_U=pi_U, pi_Q=pi_Q, types=types,
+        pi_T=pi_T, pi_U=pi_U, pi_Q=pi_Q, types=types, pi_D=pi_D,
     )
 
 

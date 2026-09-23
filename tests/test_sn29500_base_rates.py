@@ -63,16 +63,22 @@ BASIS = {"capacitor": "capacitor_temperature", "resistor": "resistor_element_tem
          "inductor": "winding_temperature"}
 
 
+def _part4_keys():
+    return {k for k in sn.all_keys() if sn.base_row(k).edition == sn.EDITIONS["4"]}
+
+
 def test_edition():
-    assert sn.EDITION == "SN 29500-4:2004-03"
+    assert sn.EDITIONS["4"] == "SN 29500-4:2004-03"
+    for key in _part4_keys():
+        assert sn.base_row(key).edition == "SN 29500-4:2004-03"
 
 
 def test_exactly_the_51_appendix_rows():
     assert len(EXPECTED) == 51
-    assert set(sn.all_keys()) == set(EXPECTED)
+    assert _part4_keys() == set(EXPECTED)
 
 
-@pytest.mark.parametrize("key", sorted(EXPECTED))
+@pytest.mark.parametrize("key", sorted(k for k in EXPECTED if sn.base_row(k).edition == sn.EDITIONS["4"]))
 def test_row_values(key):
     lam, theta_1, u_ref = EXPECTED[key]
     row = sn.base_row(key)

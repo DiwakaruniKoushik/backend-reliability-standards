@@ -31,7 +31,7 @@ def lookup(component_class: str, technology: str, subtype: str) -> Optional[dict
     if row is None or m is None:
         return None
     return {
-        "section": sn.EDITION,
+        "section": row.edition,
         "label": row.label,
         "lambda_base": row.lambda_ref,
         "maps_to": m.maps_to,

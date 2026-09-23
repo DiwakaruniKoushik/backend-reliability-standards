@@ -67,10 +67,13 @@ _CATALOGUE: dict[str, StandardInfo] = {
         },
     ),
     "SN29500": StandardInfo(
-        id="SN29500", label="SN 29500", edition="SN 29500-4:2004-03",
+        id="SN29500", label="SN 29500",
+        edition="SN 29500-2:2010-09 / -3:2009-06 / -4:2004-03",
         axes=frozenset({"base", "operating"}), vocabulary="SN29500",
         operating_inputs="spec",
-        capabilities=frozenset({"element_count", "quality_grade", "duty_cycle"}),
+        capabilities=frozenset({
+            "element_count", "quality_grade", "duty_cycle", "drift_sensitive",
+        }),
         axis_summaries={
             "base": "tabulated base rates (passive components)",
             "operating": "compute π factors (passive components)",

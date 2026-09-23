@@ -43,9 +43,11 @@ def test_environment_requirement():
 
 def test_sn_metadata():
     sn = catalogue.get("SN29500")
-    assert sn.edition == "SN 29500-4:2004-03"
+    assert sn.edition == "SN 29500-2:2010-09 / -3:2009-06 / -4:2004-03"
     assert sn.operating_inputs == "spec"
-    assert sn.capabilities == frozenset({"element_count", "quality_grade", "duty_cycle"})
+    assert sn.capabilities == frozenset(
+        {"element_count", "quality_grade", "duty_cycle", "drift_sensitive"}
+    )
     assert catalogue.get("IEC61709").operating_inputs == "iec61709"
     assert catalogue.get("IEC61709").theta_op_always_required is True
     assert catalogue.get("SN29500").theta_op_always_required is False

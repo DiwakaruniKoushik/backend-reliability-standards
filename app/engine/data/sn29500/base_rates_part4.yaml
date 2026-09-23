@@ -1,4 +1,4 @@
-# app/engine/data/sn29500/base_rates.yaml
+# app/engine/data/sn29500/base_rates_part4.yaml
 # SN 29500-4:2004-03 Tables 1-4: base failure rates at reference conditions.
 # Transcription confirmed against the standard 2026-09-22 (spec Appendix A).
 # lambda_ref in FIT (1 FIT = 1 failure per 1e9 component hours).

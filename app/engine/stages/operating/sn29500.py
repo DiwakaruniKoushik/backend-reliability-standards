@@ -109,7 +109,7 @@ class SN29500OperatingNorm:
         flags: list[str] = []
         detail: dict = {
             "standard": "SN29500",
-            "edition": sn.EDITION,
+            "edition": row.edition,
             "type": list(key),
             "theta_basis": row.theta_basis,
         }

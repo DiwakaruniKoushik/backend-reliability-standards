@@ -19,7 +19,10 @@ from app.engine.standard_data import (
     StressModels,
     Triple,
     TypeModel,
+    VoltageAbsoluteGroup,
+    VoltageRatioGroup,
     load_yaml,
+    merge_base_rates,
     parse_base_rates,
     parse_pivot_mapping,
     parse_stress_models,
@@ -27,7 +30,21 @@ from app.engine.standard_data import (
 
 _DIR = Path(__file__).parent
 
-EDITION, BASE_RATES = parse_base_rates(load_yaml(_DIR / "base_rates.yaml"))
+EDITIONS = {
+    "2": "SN 29500-2:2010-09",
+    "3": "SN 29500-3:2009-06",
+    "4": "SN 29500-4:2004-03",
+}
+
+# One base-rate file per SN 29500 part. Tasks 21 and 22 append Part 3 (discrete
+# semiconductors) and Part 2 (ICs) here; only Part 4 (passives) exists so far.
+_PART_FILES: tuple[tuple[str, str], ...] = (
+    ("4", "base_rates_part4.yaml"),
+)
+
+BASE_RATES: dict[Triple, BaseRateRow] = merge_base_rates(
+    [parse_base_rates(load_yaml(_DIR / filename)) for _part, filename in _PART_FILES]
+)
 STRESS: StressModels = parse_stress_models(load_yaml(_DIR / "stress_models.yaml"))
 PIVOT: dict[Triple, PivotMapping] = parse_pivot_mapping(load_yaml(_DIR / "pivot_mapping.yaml"))
 
@@ -71,12 +88,22 @@ def cross_validate(
                 f"(pi_T={model.pi_T!r}, theta_1={row.theta_1!r})"
             )
         if model.pi_U is not None:
-            group_u = stress.pi_U[model.pi_U].u_ref_over_u_max
-            if row.u_ref_over_u_max != group_u:
-                raise StandardDataError(
-                    f"{key}: U_ref/U_max in Table 1 ({row.u_ref_over_u_max}) differs "
-                    f"from its Table 5 group {model.pi_U!r} ({group_u})"
-                )
+            group = stress.pi_U[model.pi_U]
+            if isinstance(group, VoltageRatioGroup):
+                if row.u_ref_over_u_max != group.u_ref_over_u_max:
+                    raise StandardDataError(
+                        f"{key}: U_ref/U_max in Table 1 ({row.u_ref_over_u_max}) differs "
+                        f"from its Table 5 group {model.pi_U!r} ({group.u_ref_over_u_max})"
+                    )
+            elif isinstance(group, VoltageAbsoluteGroup):
+                if row.u_ref_over_u_max is not None:
+                    raise StandardDataError(
+                        f"{key}: has U_ref/U_max in Table 1 but its pi_U group "
+                        f"{model.pi_U!r} is voltage_absolute (U_ref is a volts value, "
+                        f"not a ratio)"
+                    )
+            else:
+                raise StandardDataError(f"{key}: unknown pi_U group type {group!r}")
         elif row.u_ref_over_u_max is not None:
             raise StandardDataError(f"{key}: has U_ref/U_max in Table 1 but no pi_U model")
     for key, m in pivot_map.items():

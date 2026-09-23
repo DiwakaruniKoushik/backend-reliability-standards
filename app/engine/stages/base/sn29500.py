@@ -38,7 +38,7 @@ class SN29500BaseNorm:
         flags: list[str] = []
         detail: dict = {
             "standard": "SN29500",
-            "edition": sn.EDITION,
+            "edition": row.edition,
             "type": list(key),
             "label": row.label,
             "lambda_tabulated": row.lambda_ref,
@@ -55,7 +55,7 @@ class SN29500BaseNorm:
             detail["element_count"] = element_count
             flags.append(
                 f"Base failure rate {row.lambda_ref} FIT per element x {element_count} "
-                f"elements = {lam} FIT ({row.label}, {sn.EDITION})."
+                f"elements = {lam} FIT ({row.label}, {row.edition})."
             )
         else:
             if element_count is not None:
@@ -63,7 +63,7 @@ class SN29500BaseNorm:
                     f"element_count ({element_count}) ignored: {row.label} is not "
                     f"rated per element."
                 )
-            flags.append(f"Base failure rate {lam} FIT from {sn.EDITION} ({row.label}).")
+            flags.append(f"Base failure rate {lam} FIT from {row.edition} ({row.label}).")
 
         if row.theta_1 is None:
             flags.append(
