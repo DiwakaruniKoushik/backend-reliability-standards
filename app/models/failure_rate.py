@@ -49,11 +49,18 @@ from typing import Annotated, Literal, Optional, Union
 
 from pydantic import BaseModel, Field, model_validator
 
+from app.standards import catalogue
+
 
 # --- Norm selectors ----------------------------------------------------------
 # Enums list the full FUTURE option set so the API contract is stable as norms
 # are wired. The service rejects the not-yet-implemented ones with
 # UnsupportedNorm; only the values marked (Phase 1) actually compute.
+
+def _norm_value(norm) -> str:
+    """Norm selectors arrive as str-Enums; accept plain strings too."""
+    return norm.value if isinstance(norm, Enum) else str(norm)
+
 
 class BaseNorm(str, Enum):
     CUSTOM = "Custom"          # active: user supplies lambda_ref directly
@@ -215,7 +222,8 @@ class VoltageInput(BaseModel):
     )
     u_op_over_u_rat: Optional[float] = Field(
         None, ge=0.0,
-        description="U_op/U_rat ratio -- required for analog/ratio rows",
+        description="U_op/U_rat ratio -- required for analog/ratio rows. Under "
+                    "SN 29500 this is U/U_max (operating over maximum permissible voltage).",
     )
     u_rat: Optional[float] = Field(
         None, gt=0.0,
@@ -385,6 +393,18 @@ class FailureModeInput(BaseModel):
     )
 
 
+class DutyCycleInput(BaseModel):
+    """Intermittent operation (SN 29500-4 eq. 4.6). W = duration of component
+    stress / operating time of the equipment. W = 1 (continuous) is a no-op, so
+    omitting this block changes nothing (spec D17)."""
+    w: float = Field(..., ge=0.0, le=1.0, description="stress duration / equipment operating time")
+    theta_0: Optional[float] = Field(
+        None,
+        description="wait-state component temperature (deg C); required when the "
+                    "component's model has pi_T and W < 1",
+    )
+
+
 # --- Request -----------------------------------------------------------------
 
 class FailureRateRequest(BaseModel):
@@ -418,6 +438,23 @@ class FailureRateRequest(BaseModel):
     # is a data-book norm; absent for Custom. Independent of `component`, which
     # remains the 61709 triple the operating stage and modes axis consume.
     base_component: Optional[BaseComponentType] = None
+
+    # The OPERATING norm's own triple, when that norm has its own vocabulary that
+    # is not the pivot (IEC 61709). SN 29500 operating reads its stress model from
+    # it. Auto-filled from base_component when base and operating share a
+    # vocabulary (SN base + SN operating), so older clients need not send it.
+    # `component` stays the pivot (IEC 61709) triple for 61709 operating and for
+    # the Annex A modes axis (spec D22).
+    operating_component: Optional[ComponentType] = None
+
+    # SN 29500-4 inputs (spec 5B-5D). Optional here; the standard's norm raises
+    # MissingRequiredInput where the resolved type needs one.
+    element_count: Optional[int] = Field(
+        None, ge=1, description="resistor networks: number of resistor elements (SN 29500-4 Table 2)")
+    quality_grade: Optional[Literal["LL", "GP"]] = Field(
+        None, description="capacitor quality grade (SN 29500-4 Table 9): LL = long life / "
+                          "encapsulated, GP = general purpose / non-encapsulated. Never defaulted.")
+    duty_cycle: Optional[DutyCycleInput] = None
 
     # INTEGRATED CIRCUITS under a data-book base norm. IEC 62380 does not tabulate
     # a base rate for an IC: its die term needs a transistor count and a year of
@@ -456,7 +493,7 @@ class FailureRateRequest(BaseModel):
     )
 
     rated_junction_temp: Optional[float] = Field(
-        None, description="rated junction temp (deg C); enables the pi_T validity flag",
+        None, description="rated junction / component temperature (deg C); enables the pi_T validity flag",
     )
 
     # Present iff operating_norm == "Custom". User-supplied lambda_op (+ audit).
@@ -517,17 +554,26 @@ class FailureRateRequest(BaseModel):
         data book -- IEC 62380 section 10 has no source row -- so it keeps the
         hand-entered lambda_ref x k path even inside a 62380 document, and must
         not be required to name a 62380 type it cannot have.
+
+        Which norms need which inputs is read from app.standards.catalogue, never
+        from norm names.
         """
-        base = self.base_norm.value if isinstance(self.base_norm, Enum) else str(self.base_norm)
+        base = _norm_value(self.base_norm)
 
         if self.manual_source is not None:
             return self
 
-        if base == "IEC62380" and self.base_component is None:
+        info = catalogue.get(base)
+        if (
+            info is not None
+            and "base" in info.axes
+            and info.vocabulary is not None
+            and self.base_component is None
+        ):
             raise ValueError(
-                "base_norm 'IEC62380' requires a 'base_component' (the IEC 62380 "
-                "triple that selects the tabulated base failure rate). Base rates "
-                "are never inferred."
+                f"base_norm {base!r} requires a 'base_component' (the {info.label} "
+                f"triple that selects the tabulated base failure rate). Base rates "
+                f"are never inferred."
             )
         return self
 
@@ -548,12 +594,15 @@ class FailureRateRequest(BaseModel):
         recomputing does not erase it. Tightening this branch to reject
         `component` would break that, and would gain nothing -- the operating
         stage simply does not read it.
+
+        Which norms need which inputs is read from app.standards.catalogue, never
+        from norm names.
         """
-        op = self.operating_norm.value if isinstance(self.operating_norm, Enum) else str(self.operating_norm)
+        op = _norm_value(self.operating_norm)
+        base = _norm_value(self.base_norm)
 
         # Per-component manual source path takes precedence over the norm-based
-        # shape: lambda_op = lambda_ref * k, no taxonomy/engine, any norm. The
-        # component/theta_op/custom_operating requirements below do NOT apply.
+        # shape: lambda_op = lambda_ref * k, no taxonomy/engine, any norm.
         if self.manual_source is not None:
             if self.custom_operating is not None:
                 raise ValueError(
@@ -561,16 +610,44 @@ class FailureRateRequest(BaseModel):
                 )
             return self
 
-        if op == "IEC61709":
-            if self.component is None:
-                raise ValueError("operating_norm 'IEC61709' requires a 'component'")
-            if self.theta_op is None:
-                raise ValueError("operating_norm 'IEC61709' requires 'theta_op'")
-            if self.custom_operating is not None:
-                raise ValueError("operating_norm 'IEC61709' must not include 'custom_operating'")
-        elif op == "Custom":
+        if op == "Custom":
             if self.custom_operating is None:
                 raise ValueError("operating_norm 'Custom' requires 'custom_operating' (a direct lambda_op)")
+            return self
+
+        info = catalogue.get(op)
+        if info is None or "operating" not in info.axes:
+            return self  # a valid enum value this build does not wire: 501 in the service
+
+        if info.vocabulary == catalogue.PIVOT_VOCABULARY:
+            if self.component is None:
+                raise ValueError(f"operating_norm {op!r} requires a 'component'")
+        elif self.operating_component is None:
+            base_info = catalogue.get(base)
+            if (
+                base_info is not None
+                and base_info.vocabulary == info.vocabulary
+                and self.base_component is not None
+            ):
+                self.operating_component = ComponentType(**self.base_component.model_dump())
+            else:
+                raise ValueError(
+                    f"operating_norm {op!r} requires an 'operating_component' (the "
+                    f"{info.label} triple that selects its stress model)."
+                )
+        if info.theta_op_always_required and self.theta_op is None:
+            raise ValueError(f"operating_norm {op!r} requires 'theta_op'")
+        if self.custom_operating is not None:
+            raise ValueError(f"operating_norm {op!r} must not include 'custom_operating'")
+        return self
+
+    @model_validator(mode="after")
+    def _check_combination(self) -> "FailureRateRequest":
+        """Fused standards must fill all their fused axes (spec D23)."""
+        catalogue.validate_combination(
+            _norm_value(self.base_norm), _norm_value(self.operating_norm),
+            _norm_value(self.modes_norm),
+        )
         return self
 
 

@@ -71,6 +71,7 @@ from app.models.failure_rate import (
     ModesNorm,
     OperatingNorm,
 )
+from app.standards import catalogue
 
 
 class DocumentStatus(str, Enum):
@@ -132,13 +133,23 @@ class DocumentCreate(BaseModel):
         would create a document, add a BOM, and only then hit a 422 on each
         compute.
         """
-        if _modes_value(self.modes_norm) == "IEC61709" and self.environment is None:
+        modes = _modes_value(self.modes_norm)
+        if catalogue.modes_requires_environment(modes) and self.environment is None:
             raise ValueError(
-                "modes_norm 'IEC61709' requires an 'environment' (IEC 61709 "
+                f"modes_norm {modes!r} requires an 'environment' (IEC 61709 "
                 "Table 1: E1, E2 or E3). It selects the Annex A failure-mode "
                 "column -- Table A.1 gives 50/50 stuck-at in E1 but 5/5/90 in "
                 "E2/E3 -- so it is not defaulted."
             )
+        return self
+
+    @model_validator(mode="after")
+    def _check_combination(self) -> "DocumentCreate":
+        """Fused standards must fill all their fused axes (spec D23)."""
+        catalogue.validate_combination(
+            _modes_value(self.base_norm), _modes_value(self.operating_norm),
+            _modes_value(self.modes_norm),
+        )
         return self
 
 
