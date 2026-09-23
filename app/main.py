@@ -12,6 +12,7 @@ from app.api.v1 import (
     reliability_documents,
     reliability_components,
     runners,
+    standards,
 )
 from app.config import settings
 # Mongo is now LIVE: the project-scoped "Reliability Standards" document app
@@ -44,6 +45,7 @@ app.add_middleware(
 )
 
 app.include_router(failure_rate.router, prefix="/api/v1", tags=["failure-rate"])
+app.include_router(standards.router, prefix="/api/v1", tags=["standards"])
 app.include_router(reliability_documents.router, prefix="/api/v1", tags=["reliability-standards"])
 app.include_router(reliability_components.router, prefix="/api/v1", tags=["reliability-standards"])
 # Stage 4: inject a computed failure mode into the stored netlist and simulate

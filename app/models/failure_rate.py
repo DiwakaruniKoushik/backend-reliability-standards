@@ -815,6 +815,15 @@ class MappedComponentOut(BaseModel):
     label: str = Field(..., description="human-readable, e.g. 'Capacitor / Aluminium Electrolytic / Polymer'")
 
 
+class BandOut(BaseModel):
+    """A value band a subtype covers (e.g. carbon film <= 100 kOhm). A value
+    exactly on the threshold belongs to the 'le' band."""
+    parameter: Literal["resistance", "current", "frequency"]
+    op: Literal["le", "gt"]
+    threshold: float
+    unit: str
+
+
 class BaseTaxonomySubtype(BaseModel):
     """One selectable base-norm type: its rate, and how it maps to IEC 61709.
 
@@ -870,6 +879,12 @@ class BaseTaxonomySubtype(BaseModel):
         default_factory=list,
         description="advisory notes for this type (e.g. life-expectancy limits)",
     )
+    per_element: bool = Field(False, description="rate is per element; the user supplies element_count")
+    band: Optional[BandOut] = Field(None, description="value band this subtype covers, if any")
+    codes: list[str] = Field(default_factory=list, description="standard codes (MKT, X7R, ...) for BOM matching")
+    theta_ref: Optional[float] = Field(None, description="reference temperature the rate is defined at, if stated")
+    theta_basis: Optional[str] = Field(None, description="which temperature theta_ref is")
+    u_ref_over_u_max: Optional[float] = Field(None, description="reference voltage-stress ratio, if stated")
 
 
 class BaseTaxonomyTechnology(BaseModel):
@@ -899,3 +914,45 @@ class BaseTaxonomyResponse(BaseModel):
         default_factory=dict,
         description="61709 family -> the leaves a mapping may be overridden to",
     )
+
+
+# --- Operating taxonomy (spec-driven operating norms, e.g. SN 29500) ---------
+
+class OperatingInputSpec(BaseModel):
+    key: Literal["theta_op", "u_op_over_u_max", "quality_grade"]
+    label: str
+    required: bool = True
+    options: list[str] = Field(default_factory=list)
+
+
+class OperatingTaxonomySubtype(BaseModel):
+    subtype: str
+    label: str
+    codes: list[str] = Field(default_factory=list)
+    factors: list[str] = Field(..., description="factors this type's model applies, in eq. order")
+    theta_ref: Optional[float] = None
+    theta_basis: Optional[str] = None
+    u_ref_over_u_max: Optional[float] = None
+    inputs: list[OperatingInputSpec] = Field(default_factory=list)
+    duty_cycle_r: float = Field(..., description="intermittent-operation constant R")
+    band: Optional[BandOut] = None
+    per_element: bool = False
+    pivot: MappedComponentOut
+
+
+class OperatingTaxonomyTechnology(BaseModel):
+    technology: str
+    label: str
+    subtypes: list[OperatingTaxonomySubtype]
+
+
+class OperatingTaxonomyClass(BaseModel):
+    component_class: str
+    label: str
+    technologies: list[OperatingTaxonomyTechnology]
+
+
+class OperatingTaxonomyResponse(BaseModel):
+    operating_norm: str
+    edition: Optional[str] = None
+    classes: list[OperatingTaxonomyClass]

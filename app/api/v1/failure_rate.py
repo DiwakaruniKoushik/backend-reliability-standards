@@ -42,6 +42,7 @@ from app.engine.stages.modes.iec61709_failuremode import (
 )
 from app.engine.taxonomy import all_keys, lookup
 from app.models.failure_rate import (
+    BandOut,
     BaseTaxonomyClass,
     BaseTaxonomyResponse,
     BaseTaxonomySubtype,
@@ -49,12 +50,18 @@ from app.models.failure_rate import (
     FailureRateRequest,
     FailureRateResponse,
     MappedComponentOut,
+    OperatingInputSpec,
+    OperatingTaxonomyClass,
+    OperatingTaxonomyResponse,
+    OperatingTaxonomySubtype,
+    OperatingTaxonomyTechnology,
     TaxonomyClass,
     TaxonomyResponse,
     TaxonomySubtype,
     TaxonomyTechnology,
 )
 from app.services.failure_rate_service import FailureRateService
+from app.standards import catalogue, sn29500_taxonomy
 
 router = APIRouter(tags=["failure-rate"])
 
@@ -90,6 +97,7 @@ def _label(key: str) -> str:
         "ttl", "ecl", "npn", "pnp",
         # failure-mode split subtypes (other_passive)
         "ntc", "ptc",
+        "emc",
     }
     parts = key.split("_")
     out = []
@@ -239,6 +247,7 @@ def get_taxonomy() -> TaxonomyResponse:
 # is one entry here plus its stage module.
 _BASE_TAXONOMIES = {
     "IEC62380": iec62380,
+    "SN29500": sn29500_taxonomy,
 }
 
 
@@ -328,6 +337,12 @@ def get_base_taxonomy(base_norm: str) -> BaseTaxonomyResponse:
             alternatives=[_mapped_out(t) for t in row.get("alternatives", [])],
             derives=dict(row.get("derives", {})),
             notes=list(row.get("notes", [])),
+            per_element=bool(row.get("per_element", False)),
+            band=BandOut(**row["band"]) if row.get("band") else None,
+            codes=list(row.get("codes", [])),
+            theta_ref=row.get("theta_ref"),
+            theta_basis=row.get("theta_basis"),
+            u_ref_over_u_max=row.get("u_ref_over_u_max"),
         )
 
     classes = [
@@ -350,4 +365,51 @@ def get_base_taxonomy(base_norm: str) -> BaseTaxonomyResponse:
         base_norm=base_norm,
         classes=classes,
         override_candidates=candidates,
+    )
+
+
+# ============================================================================
+# OPERATING TAXONOMY (spec-driven operating norms: which inputs each type needs)
+# ============================================================================
+
+_OPERATING_TAXONOMIES = {"SN29500": sn29500_taxonomy}
+
+
+@router.get("/failure-rate/operating-taxonomy/{operating_norm}",
+            response_model=OperatingTaxonomyResponse)
+def get_operating_taxonomy(operating_norm: str) -> OperatingTaxonomyResponse:
+    """The part cascade for a SPEC-DRIVEN operating norm, with the inputs each
+    type's model needs (derived from its factor specs, never hard-coded per
+    family). Norms using the legacy IEC 61709 form (or Custom) have none -> 404."""
+    info = catalogue.get(operating_norm)
+    module = _OPERATING_TAXONOMIES.get(operating_norm)
+    if info is None or info.operating_inputs != "spec" or module is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No spec-driven operating taxonomy for {operating_norm!r}.",
+        )
+    grouped: dict[str, dict[str, list[OperatingTaxonomySubtype]]] = {}
+    for key in module.all_keys():
+        leaf = module.operating_subtype(key)
+        pivot = _mapped_out(leaf.pop("pivot_triple"))
+        grouped.setdefault(key[0], {}).setdefault(key[1], []).append(
+            OperatingTaxonomySubtype(
+                **{**leaf, "band": BandOut(**leaf["band"]) if leaf["band"] else None,
+                   "inputs": [OperatingInputSpec(**i) for i in leaf["inputs"]]},
+                pivot=pivot,
+            )
+        )
+    return OperatingTaxonomyResponse(
+        operating_norm=operating_norm,
+        edition=info.edition,
+        classes=[
+            OperatingTaxonomyClass(
+                component_class=cc, label=_label(cc),
+                technologies=[
+                    OperatingTaxonomyTechnology(technology=t, label=_label(t), subtypes=subs)
+                    for t, subs in techs.items()
+                ],
+            )
+            for cc, techs in grouped.items()
+        ],
     )
