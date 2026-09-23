@@ -1,0 +1,273 @@
+"""
+SN 29500-4:2004-03 operating norm (Stage 2), spec sections 5C and 5D.
+
+Spec-driven: which factors a type gets, and their constants, come from
+engine/data/sn29500 (stress_models.yaml). This module applies the SN policies
+around the shared forms:
+  eq. 4.1  capacitors             lambda = lambda_ref * pi_U * pi_T * pi_Q
+  eq. 4.2  resistors / inductors  lambda = lambda_ref * pi_T
+  eq. 4.3  other passives         lambda = lambda_ref
+  eq. 4.6  intermittent operation lambda_W = lambda * pi_W   (optional, D17)
+Out-of-range policy (spec 5C.4, D16): hold at SN's "<=" floors and flag;
+otherwise compute and flag. Reference reconciliation against a DIFFERENT base
+standard (D19): lambda_ref' = lambda_ref / pi_T(theta_ref,base ; theta_1).
+
+pi_W is placed IN `factors`, so core.assemble's invariant
+lambda_op == lambda_ref * prod(factors) still holds.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Optional
+
+from app.engine.core import assemble
+from app.engine.data import sn29500 as sn
+from app.engine.exceptions import MissingRequiredInput
+from app.engine.forms import arrhenius_2ea_steps, categorical, voltage_ratio
+from app.engine.standard_data import ArrheniusGroup
+from app.engine.types import Breakdown, FamilyResult, ReferenceConditions, ThetaOpMethod
+
+_BASIS_TEXT = {
+    "capacitor_temperature": "capacitor temperature",
+    "resistor_element_temperature": "average resistor element (surface) temperature",
+    "winding_temperature": "average winding temperature",
+}
+
+
+def _theta_policy(
+    theta: float, g: ArrheniusGroup, rated_temp: Optional[float], label: str
+) -> tuple[float, list[str]]:
+    flags: list[str] = []
+    used = theta
+    if g.hold_below is not None and theta < g.hold_below:
+        used = g.hold_below
+        flags.append(
+            f"{label} = {theta} C is below the lowest tabulated temperature; pi_T "
+            f"held at {g.hold_below} C, as SN 29500-4 Table 8 tabulates '<= {g.hold_below}'."
+        )
+    elif theta < g.min_tabulated_theta:
+        flags.append(
+            f"{label} = {theta} C is below the tabulated range (from "
+            f"{g.min_tabulated_theta} C); pi_T computed from eq. 4.5."
+        )
+    if theta > g.max_tabulated_theta:
+        flags.append(
+            f"{label} = {theta} C is above the highest tabulated temperature for this "
+            f"type ({g.max_tabulated_theta} C); pi_T computed from eq. 4.5, which is "
+            f"valid only up to the rated component temperature."
+        )
+    if rated_temp is not None and theta > rated_temp:
+        flags.append(
+            f"{label} = {theta} C exceeds the rated component temperature "
+            f"({rated_temp} C): beyond the validity of SN 29500-4 eq. 4.5; pi_T may "
+            f"be optimistic."
+        )
+    return used, flags
+
+
+class SN29500OperatingNorm:
+    def _pi_t(self, g: ArrheniusGroup, theta_2: float, theta_1: float) -> dict:
+        s = sn.STRESS
+        return arrhenius_2ea_steps(
+            theta_2, theta_1, A=g.A, ea1=g.ea1, ea2=g.ea2,
+            inv_k=s.inv_k, theta_u_ref=s.theta_u_ref, kelvin_offset=s.kelvin_offset,
+        )
+
+    def compute(
+        self,
+        *,
+        component_class: str,
+        technology: str,
+        subtype: str,
+        lambda_ref: float,
+        theta_op: Optional[float],
+        theta_op_method: ThetaOpMethod = "direct",
+        u_op_over_u_max: Optional[float] = None,
+        quality_grade: Optional[str] = None,
+        duty_cycle_w: Optional[float] = None,
+        theta_0: Optional[float] = None,
+        rated_temp: Optional[float] = None,
+        base_reference: ReferenceConditions = ReferenceConditions(),
+        base_is_same_standard: bool = True,
+        base_norm: str = "SN29500",
+        operating_norm: str = "SN29500",
+        modes_norm: str = "Custom",
+    ) -> Breakdown:
+        key = (component_class, technology, subtype)
+        model = sn.type_model(key)
+        row = sn.base_row(key)
+        if model is None or row is None:
+            raise MissingRequiredInput(
+                "operating_component",
+                f"no SN 29500-4 stress model for (class={component_class!r}, "
+                f"technology={technology!r}, subtype={subtype!r}). Stress models are "
+                f"never inferred.",
+            )
+        s = sn.STRESS
+        factors: dict[str, float] = {}
+        flags: list[str] = []
+        detail: dict = {
+            "standard": "SN29500",
+            "edition": sn.EDITION,
+            "type": list(key),
+            "theta_basis": row.theta_basis,
+        }
+
+        # --- pi_T (eq. 4.5) -------------------------------------------------
+        g_t: Optional[ArrheniusGroup] = s.pi_T[model.pi_T] if model.pi_T else None
+        if g_t is not None:
+            basis = _BASIS_TEXT.get(row.theta_basis, "component temperature")
+            if theta_op is None:
+                raise MissingRequiredInput(
+                    "theta_op",
+                    f"SN 29500-4 eq. 4.5 needs the actual {basis} (theta_2).",
+                )
+            used, t_flags = _theta_policy(theta_op, g_t, rated_temp, "theta_2")
+            flags.extend(t_flags)
+            steps = self._pi_t(g_t, used, row.theta_1)
+            factors["pi_T"] = steps["pi_T"]
+            ea2_txt = "single energy" if g_t.ea2 is None else f"Ea2={g_t.ea2} eV"
+            detail.update(
+                pi_T_group=model.pi_T, A=g_t.A, ea1=g_t.ea1, ea2=g_t.ea2,
+                theta_2_used=used,
+                pi_T_formula=(
+                    f"pi_T = [A*exp(Ea1*z)+(1-A)*exp(Ea2*z)] / [A*exp(Ea1*z_ref)+"
+                    f"(1-A)*exp(Ea2*z_ref)]  (SN 29500-4 eq. 4.5; A={g_t.A}, "
+                    f"Ea1={g_t.ea1} eV, {ea2_txt}; T_U,ref=313 K, 11605 1/eV)"
+                ),
+                pi_T_steps=[
+                    {"label": "z", "expr": f"11605*(1/313 - 1/{steps['t_2_K']:.2f})", "value": steps["z"]},
+                    {"label": "z_ref", "expr": f"11605*(1/313 - 1/{steps['t_1_K']:.2f})", "value": steps["z_ref"]},
+                    {"label": "pi_T", "expr": "numerator / denominator", "value": steps["pi_T"]},
+                ],
+            )
+        elif theta_op is not None:
+            flags.append(
+                "theta_op was supplied but is not used: SN 29500-4 eq. 4.3 gives this "
+                "type no temperature dependence."
+            )
+
+        # --- pi_U (eq. 4.4) -------------------------------------------------
+        if model.pi_U is not None:
+            g_u = s.pi_U[model.pi_U]
+            if u_op_over_u_max is None:
+                raise MissingRequiredInput(
+                    "voltage.u_op_over_u_rat",
+                    "SN 29500-4 eq. 4.4 needs the voltage ratio U/U_max (operating "
+                    "voltage over maximum permissible operating voltage).",
+                )
+            ratio = u_op_over_u_max
+            if g_u.hold_below is not None and ratio < g_u.hold_below:
+                flags.append(
+                    f"U/U_max = {ratio} is below the lowest tabulated ratio; pi_U held "
+                    f"at U/U_max = {g_u.hold_below}, as SN 29500-4 Table 5 tabulates "
+                    f"'<= {g_u.hold_below}'."
+                )
+                ratio = g_u.hold_below
+            if ratio > 1.0:
+                flags.append(
+                    f"U/U_max = {ratio} exceeds 1: the capacitor is operated above its "
+                    f"maximum permissible voltage; pi_U is extrapolated beyond Table 5."
+                )
+            pi_u = voltage_ratio(ratio, c2=g_u.c2, c3=g_u.c3,
+                                 u_ref_ratio=g_u.u_ref_over_u_max, label="SN 29500-4 eq. 4.4")
+            factors["pi_U"] = pi_u
+            detail.update(
+                pi_U_group=model.pi_U, pi_u_form="voltage_ratio", C2=g_u.c2, C3=g_u.c3,
+                u_ref_over_u_max=g_u.u_ref_over_u_max, ratio_used=ratio,
+                pi_U_formula=(
+                    f"pi_U = exp[{g_u.c3} * ((U/U_max)^{g_u.c2} - {g_u.u_ref_over_u_max}^{g_u.c2})]  "
+                    f"(SN 29500-4 eq. 4.4, group '{model.pi_U}')"
+                ),
+                pi_U_steps=[{
+                    "label": "pi_U",
+                    "expr": f"exp[{g_u.c3} * ({ratio}^{g_u.c2} - {g_u.u_ref_over_u_max}^{g_u.c2})]",
+                    "value": pi_u,
+                }],
+            )
+        else:
+            detail.setdefault("pi_u_form", "none")
+
+        # --- pi_Q (Table 9) -------------------------------------------------
+        if model.pi_Q is not None:
+            g_q = s.pi_Q[model.pi_Q]
+            factors["pi_Q"] = categorical(quality_grade, values=g_q.values,
+                                          input_name="quality_grade",
+                                          label="SN 29500-4 Table 9 (pi_Q)")
+            detail["quality_grade"] = quality_grade
+        elif quality_grade is not None:
+            flags.append("quality_grade ignored: SN 29500-4 applies pi_Q to capacitors only.")
+
+        detail["model"] = "4.1" if model.pi_Q else ("4.2" if model.pi_T else "4.3")
+        if detail["model"] == "4.3":
+            flags.append("SN 29500-4 eq. 4.3: lambda = lambda_ref (no stress factors).")
+
+        # --- reference reconciliation (D19) ---------------------------------
+        lam_ref = lambda_ref
+        if not base_is_same_standard and base_reference.theta_ref is not None:
+            if g_t is None:
+                flags.append(
+                    "The base standard states a reference temperature, but SN 29500-4 "
+                    "gives this type no temperature dependence; no conversion needed."
+                )
+            elif base_reference.theta_ref == row.theta_1:
+                flags.append(
+                    f"Reference temperatures agree (base theta_ref = SN theta_1 = "
+                    f"{row.theta_1} C); lambda_ref used as given."
+                )
+            else:
+                conv = self._pi_t(g_t, base_reference.theta_ref, row.theta_1)["pi_T"]
+                lam_ref = lambda_ref / conv
+                detail["reference_conversion"] = {
+                    "from_theta_ref": base_reference.theta_ref,
+                    "to_theta_ref": row.theta_1,
+                    "pi_T": conv,
+                    "lambda_ref_in": lambda_ref,
+                    "lambda_ref_out": lam_ref,
+                }
+                flags.append(
+                    f"lambda_ref re-expressed from the base standard's theta_ref "
+                    f"{base_reference.theta_ref} C to SN theta_1 {row.theta_1} C: "
+                    f"{lambda_ref} / pi_T({base_reference.theta_ref}) = {lam_ref} FIT."
+                )
+
+        # --- pi_W intermittent operation (eq. 4.6, D17) ---------------------
+        if duty_cycle_w is not None and duty_cycle_w < 1.0:
+            if g_t is not None:
+                if theta_0 is None:
+                    raise MissingRequiredInput(
+                        "duty_cycle.theta_0",
+                        "intermittent operation (SN 29500-4 eq. 4.6) needs the "
+                        "wait-state component temperature theta_0.",
+                    )
+                used0, t0_flags = _theta_policy(theta_0, g_t, None, "theta_0")
+                flags.extend(t0_flags)
+                pi_t_0 = self._pi_t(g_t, used0, row.theta_1)["pi_T"]
+            else:
+                pi_t_0 = 1.0
+            # lambda_0 / lambda == pi_T(theta_0) / prod(factors): lambda_ref cancels,
+            # so a zero lambda_ref cannot divide by zero.
+            ratio_0 = pi_t_0 / math.prod(factors.values())
+            pi_w = duty_cycle_w + model.r * ratio_0 * (1.0 - duty_cycle_w)
+            factors["pi_W"] = pi_w
+            detail["duty_cycle"] = {
+                "W": duty_cycle_w, "theta_0": theta_0, "R": model.r,
+                "lambda_0_over_lambda": ratio_0, "pi_W": pi_w,
+            }
+            flags.append(
+                f"Intermittent operation (SN 29500-4 eq. 4.6): pi_W = {duty_cycle_w} + "
+                f"{model.r} * {ratio_0:.6g} * (1 - {duty_cycle_w}) = {pi_w:.6g}."
+            )
+
+        return assemble(
+            lambda_ref=lam_ref,
+            family_result=FamilyResult(factors=factors, detail=detail, flags=flags),
+            theta_op=theta_op if theta_op is not None else 0.0,
+            theta_op_method=theta_op_method,
+            theta_ref=row.theta_1 if row.theta_1 is not None else 0.0,
+            theta_ref_method="table",
+            base_norm=base_norm,
+            operating_norm=operating_norm,
+            modes_norm=modes_norm,
+        )
