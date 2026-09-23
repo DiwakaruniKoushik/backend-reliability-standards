@@ -21,6 +21,8 @@ python-multipart>=0.0.20
 # BOM parsing: openpyxl reads .xlsx workbooks in app/services/bom_parser.py.
 # CSV needs no extra dependency (stdlib csv).
 openpyxl>=3.1
+# Standard data files (SN 29500 tables) are YAML: app/engine/standard_data.py.
+PyYAML>=6.0
 # ReqIF import/export (Feature 4). The `reqif` library (strictdoc, Apache-2.0)
 # is a tolerant reader used by app/services/reqif_import.py; it pulls in lxml,
 # which app/services/reqif_export.py uses directly to BUILD the FM->SM ReqIF.
