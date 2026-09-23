@@ -1,5 +1,6 @@
 """
-SN 29500-4:2004-03 (passive components) as loaded, validated data.
+SN 29500-2:2010-09 (ICs), -3:2009-06 (discretes) and -4:2004-03 (passives)
+as loaded, validated data.
 
 The tables live in the YAML files beside this module, transcribed from the
 standard (spec Appendices A-C). This module loads them, runs the CROSS-FILE
@@ -36,8 +37,9 @@ EDITIONS = {
     "4": "SN 29500-4:2004-03",
 }
 
-# One base-rate file per SN 29500 part. Task 22 appends Part 2 (ICs) here.
+# One base-rate file per SN 29500 part.
 _PART_FILES: tuple[tuple[str, str], ...] = (
+    ("2", "base_rates_part2.yaml"),
     ("3", "base_rates_part3.yaml"),
     ("4", "base_rates_part4.yaml"),
 )

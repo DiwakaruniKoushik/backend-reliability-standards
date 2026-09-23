@@ -8,12 +8,14 @@ from __future__ import annotations
 from typing import Optional
 
 from app.engine.data import sn29500 as sn
+from app.engine.standard_data import VoltageAbsoluteGroup
 
 _BASIS_LABEL = {
     "capacitor_temperature": "Capacitor temperature",
     "resistor_element_temperature": "Resistor element temperature",
     "winding_temperature": "Average winding temperature",
     "junction_temperature": "Junction temperature",
+    "virtual_junction_temperature": "Virtual junction temperature",
 }
 
 
@@ -72,7 +74,12 @@ def operating_subtype(key: tuple[str, str, str]) -> dict:
                        "label": f"{_BASIS_LABEL[row.theta_basis]} θ₂ (°C)", "required": True})
     if model.pi_U:
         factors.append("pi_U")
-        inputs.append({"key": "u_op_over_u_max", "label": "U / U_max", "required": True})
+        if isinstance(sn.STRESS.pi_U[model.pi_U], VoltageAbsoluteGroup):
+            # SN 29500-2 CMOS B: pi_U depends on the supply voltage in volts,
+            # not on a ratio (the operating stage computes it from Task 23 on).
+            inputs.append({"key": "u_op", "label": "Operating supply voltage U (V)", "required": True})
+        else:
+            inputs.append({"key": "u_op_over_u_max", "label": "U / U_max", "required": True})
     if model.pi_Q:
         factors.append("pi_Q")
         inputs.append({"key": "quality_grade", "label": "Quality grade", "required": True,

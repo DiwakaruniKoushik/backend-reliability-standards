@@ -24,6 +24,11 @@ pi_U:
   # Part 3 Table 4 -- eq. 4.5 (transistors, spec Appendix D.5). hold_below:
   # Table 5 tabulates "<= 0.3".
   transistor:            {C2: 8,    C3: 1.4,  u_ref_over_u_max: 0.5, hold_below: 0.3}
+  # Part 2 Table 6 (spec Appendix E.7). cmos_b: eq. 4.5, pi_U = exp{C1 * (U^C2 -
+  # U_ref^C2)} with U in volts; Table 7 tabulates "<= 3" V. analog: eq. 4.6;
+  # Table 8 tabulates "<= 0.3".
+  cmos_b:                {form: voltage_absolute, C1: 0.1, C2: 1, U_ref: 5, hold_below: 3}
+  analog:                {C2: 4.4,  C3: 1.4,  u_ref_over_u_max: 0.7, hold_below: 0.3}
 
 # Tables 6 and 7 -- eq. 4.5. Ea2: null = single-energy; Ea2: 0 keeps the (1-A)
 # term (spec 5E). Capacitor Table 6 starts at 20 C (no "<="): compute and flag
@@ -44,6 +49,12 @@ pi_T:
   # tabulate "<= 25".
   transistor_ref_microwave: {A: 0.9, Ea1: 0.3, Ea2: 0.7, min_tabulated_theta: 25, max_tabulated_theta: 200, hold_below: 25}
   diode_power:              {A: 1,   Ea1: 0.4, Ea2: null, min_tabulated_theta: 25, max_tabulated_theta: 200, hold_below: 25}
+  # Part 2 Table 9 -- eq. 4.7 with theta_vj (spec Appendix E.7). ic_special:
+  # EPROM, OTPROM, FLASH, EEPROM, EAROM memories and the EPROM / EEPROM-FLASH
+  # basis PLDs (spec D31); ic_general: every other IC. Tables 10/11 tabulate
+  # "<= 25" to 175 C.
+  ic_general:               {A: 0.9, Ea1: 0.3, Ea2: 0.7, min_tabulated_theta: 25, max_tabulated_theta: 175, hold_below: 25}
+  ic_special:               {A: 0.3, Ea1: 0.3, Ea2: 0.6, min_tabulated_theta: 25, max_tabulated_theta: 175, hold_below: 25}
 
 # Table 9 -- identical for every capacitor type.
 pi_Q:
@@ -153,3 +164,175 @@ types:
   - {key: [power_semiconductor, igbt_module, six_pack],  pi_T: diode_power, R: 0.08}
   - {key: [power_semiconductor, igbt_module, two_pack],  pi_T: diode_power, R: 0.08}
   - {key: [power_semiconductor, igbt_module, one_pack],  pi_T: diode_power, R: 0.08}
+# --- SN 29500-2: integrated circuits (spec Appendix E.7), one type per
+# (type x complexity column) cell (spec D33). Models:
+#   eq. 4.1  op-amps, comparators, voltage monitors  pi_U(analog) * pi_T * pi_D  (D29)
+#   eq. 4.2  every other Table 4 analog IC            pi_T * pi_D                 (D29)
+#   eq. 4.3  CMOS B logic families                    pi_U(cmos_b) * pi_T         (D34)
+#   eq. 4.4  all other ICs                            pi_T
+# pi_D also for CMOS analog switches (Table 3 footnote 2, D34) and the Table 5
+# rows with footnote 3 (bipolar HV, CMOS/BiCMOS digital/analog/mixed, CMOS/
+# BiCMOS HV). R = 0.08 for all (eq. 4.8). ---
+  # --- SN 29500-2 Table 1: memories (E.2) ---
+  - {key: [memory, bipolar_ram_static, c1_512_16k], pi_T: ic_general, R: 0.08}
+  - {key: [memory, bipolar_ram_static, c2_32k_64k], pi_T: ic_general, R: 0.08}
+  - {key: [memory, bipolar_prom, c1_512_16k], pi_T: ic_general, R: 0.08}
+  - {key: [memory, bipolar_prom, c2_32k_64k], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_dram, c1_512_16k], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_dram, c2_32k_64k], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_dram, c3_128k_256k], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_dram, c4_512k_1m], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_dram, c5_2m_4m], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_dram, c6_8m_16m], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_dram, c7_32m_64m], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_dram, c8_128m_256m], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_dram, c9_512m_1g], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_dram, c10_2g_4g], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_sram_slow, c1_512_16k], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_sram_slow, c2_32k_64k], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_sram_slow, c3_128k_256k], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_sram_slow, c4_512k_1m], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_sram_slow, c5_2m_4m], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_sram_slow, c6_8m_16m], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_sram_slow, c7_32m_64m], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_sram_fast, c1_512_16k], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_sram_fast, c2_32k_64k], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_sram_fast, c3_128k_256k], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_sram_fast, c4_512k_1m], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_sram_fast, c5_2m_4m], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_sram_fast, c6_8m_16m], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_sram_fast, c7_32m_64m], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_rom_mask, c1_512_16k], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_rom_mask, c2_32k_64k], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_rom_mask, c3_128k_256k], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_rom_mask, c4_512k_1m], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_rom_mask, c5_2m_4m], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_rom_mask, c6_8m_16m], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_rom_mask, c7_32m_64m], pi_T: ic_general, R: 0.08}
+  - {key: [memory, mos_eprom_otprom, c1_512_16k], pi_T: ic_special, R: 0.08}
+  - {key: [memory, mos_eprom_otprom, c2_32k_64k], pi_T: ic_special, R: 0.08}
+  - {key: [memory, mos_eprom_otprom, c3_128k_256k], pi_T: ic_special, R: 0.08}
+  - {key: [memory, mos_eprom_otprom, c4_512k_1m], pi_T: ic_special, R: 0.08}
+  - {key: [memory, mos_eprom_otprom, c5_2m_4m], pi_T: ic_special, R: 0.08}
+  - {key: [memory, mos_eprom_otprom, c6_8m_16m], pi_T: ic_special, R: 0.08}
+  - {key: [memory, mos_eprom_otprom, c7_32m_64m], pi_T: ic_special, R: 0.08}
+  - {key: [memory, mos_flash, c3_128k_256k], pi_T: ic_special, R: 0.08}
+  - {key: [memory, mos_flash, c4_512k_1m], pi_T: ic_special, R: 0.08}
+  - {key: [memory, mos_flash, c5_2m_4m], pi_T: ic_special, R: 0.08}
+  - {key: [memory, mos_flash, c6_8m_16m], pi_T: ic_special, R: 0.08}
+  - {key: [memory, mos_flash, c7_32m_64m], pi_T: ic_special, R: 0.08}
+  - {key: [memory, mos_flash, c8_128m_256m], pi_T: ic_special, R: 0.08}
+  - {key: [memory, mos_flash, c9_512m_1g], pi_T: ic_special, R: 0.08}
+  - {key: [memory, mos_eeprom_earom, c1_512_16k], pi_T: ic_special, R: 0.08}
+  - {key: [memory, mos_eeprom_earom, c2_32k_64k], pi_T: ic_special, R: 0.08}
+  - {key: [memory, mos_eeprom_earom, c3_128k_256k], pi_T: ic_special, R: 0.08}
+  - {key: [memory, mos_eeprom_earom, c4_512k_1m], pi_T: ic_special, R: 0.08}
+  # --- SN 29500-2 Table 2: microprocessors (E.3) ---
+  - {key: [microprocessor, bipolar, g1_le_1k], pi_T: ic_general, R: 0.08}
+  - {key: [microprocessor, nmos, g1_le_1k], pi_T: ic_general, R: 0.08}
+  - {key: [microprocessor, nmos, g2_1k_10k], pi_T: ic_general, R: 0.08}
+  - {key: [microprocessor, nmos, g3_10k_100k], pi_T: ic_general, R: 0.08}
+  - {key: [microprocessor, cmos, g1_le_1k], pi_T: ic_general, R: 0.08}
+  - {key: [microprocessor, cmos, g2_1k_10k], pi_T: ic_general, R: 0.08}
+  - {key: [microprocessor, cmos, g3_10k_100k], pi_T: ic_general, R: 0.08}
+  - {key: [microprocessor, cmos, g4_100k_1m], pi_T: ic_general, R: 0.08}
+  - {key: [microprocessor, cmos, g5_1m_10m], pi_T: ic_general, R: 0.08}
+  - {key: [microprocessor, cmos, g6_10m_100m], pi_T: ic_general, R: 0.08}
+  - {key: [microprocessor, bicmos, g4_100k_1m], pi_T: ic_general, R: 0.08}
+  # --- SN 29500-2 Table 3: digital logic, bus interfaces (E.4) ---
+  - {key: [logic, bipolar_ttl_logic, ssi_msi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, bipolar_ttl_logic, lsi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, bipolar_ttl_bus_interface, ssi_msi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, bipolar_ttl_s, ssi_msi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, bipolar_ecl_10k, ssi_msi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, bipolar_ecl_100k, ssi_msi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, bipolar_ecl_lve, ssi_msi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, bipolar_bus_rs422, ssi_msi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, bipolar_bus_rs232, ssi_msi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, cmos_b_logic, ssi_msi], pi_U: cmos_b, pi_T: ic_general, R: 0.08}
+  - {key: [logic, cmos_b_logic, lsi], pi_U: cmos_b, pi_T: ic_general, R: 0.08}
+  - {key: [logic, hcmos_acmos_logic, ssi_msi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, hcmos_acmos_logic, lsi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, cmos_b_analog_switch, ssi_msi], pi_U: cmos_b, pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [logic, cmos_b_analog_switch, lsi], pi_U: cmos_b, pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [logic, hcmos_acmos_analog_switch, ssi_msi], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [logic, hcmos_acmos_analog_switch, lsi], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [logic, cmos_b_bus_interface, ssi_msi], pi_U: cmos_b, pi_T: ic_general, R: 0.08}
+  - {key: [logic, cmos_b_bus_interface, lsi], pi_U: cmos_b, pi_T: ic_general, R: 0.08}
+  - {key: [logic, hcmos_acmos_bus_interface, ssi_msi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, hcmos_acmos_bus_interface, lsi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, cmos_bus_interface_gtl, ssi_msi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, cmos_bus_interface_gtl, lsi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, cmos_bus_rs422, ssi_msi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, cmos_bus_rs232, ssi_msi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, bicmos_logic, ssi_msi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, bicmos_logic, lsi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, bicmos_bus_interface_abt_bct, ssi_msi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, bicmos_bus_interface_abt_bct, lsi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, bicmos_bus_interface_lvt_alvt, ssi_msi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, bicmos_bus_interface_lvt_alvt, lsi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, bicmos_bus_interface_gtl, ssi_msi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, bicmos_bus_interface_gtl, lsi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, bicmos_bus_interface_btl_etl, ssi_msi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, bicmos_bus_interface_btl_etl, lsi], pi_T: ic_general, R: 0.08}
+  - {key: [logic, bicmos_bus_rs422, ssi_msi], pi_T: ic_general, R: 0.08}
+  # --- SN 29500-2 Table 4: analog ICs (E.5) ---
+  - {key: [analog, opamp_bipolar_bifet, t1_le_30], pi_U: analog, pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [analog, opamp_bipolar_bifet, t2_30_300], pi_U: analog, pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [analog, opamp_bipolar_bifet, t3_300_3k], pi_U: analog, pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [analog, opamp_cmos, t1_le_30], pi_U: analog, pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [analog, opamp_cmos, t2_30_300], pi_U: analog, pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [analog, opamp_cmos, t3_300_3k], pi_U: analog, pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [analog, reference, t1_le_30], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [analog, reference, t2_30_300], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [analog, switched_regulator, t2_30_300], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [analog, switched_regulator, t3_300_3k], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [analog, power_le_1w, t1_le_30], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [analog, power_le_1w, t2_30_300], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [analog, power_le_1w, t3_300_3k], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [analog, power_gt_1w, t1_le_30], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [analog, power_gt_1w, t2_30_300], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [analog, power_gt_1w, t3_300_3k], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [analog, hf_modulator_bipolar, t2_30_300], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [analog, hf_modulator_cmos_bicmos, t2_30_300], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [analog, hf_modulator_cmos_bicmos, t3_300_3k], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [analog, hf_modulator_cmos_bicmos, t4_gt_3k], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [analog, hf_transceiver_bipolar, t2_30_300], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [analog, hf_transceiver_bipolar, t3_300_3k], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [analog, hf_transceiver_cmos_bicmos, t4_gt_3k], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [analog, hf_power_gaas, t1_le_30], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [analog, hf_power_gaas, t2_30_300], pi_T: ic_general, pi_D: drift, R: 0.08}
+  # --- SN 29500-2 Table 5: ASICs (E.6) ---
+  - {key: [asic, bipolar_ttl, g1_le_1k], pi_T: ic_general, R: 0.08}
+  - {key: [asic, bipolar_ttl, g2_1k_10k], pi_T: ic_general, R: 0.08}
+  - {key: [asic, bipolar_ecl, g1_le_1k], pi_T: ic_general, R: 0.08}
+  - {key: [asic, bipolar_ecl, g2_1k_10k], pi_T: ic_general, R: 0.08}
+  - {key: [asic, bipolar_hv, g2_1k_10k], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [asic, nmos, g1_le_1k], pi_T: ic_general, R: 0.08}
+  - {key: [asic, nmos, g2_1k_10k], pi_T: ic_general, R: 0.08}
+  - {key: [asic, cmos_bicmos, g1_le_1k], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [asic, cmos_bicmos, g2_1k_10k], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [asic, cmos_bicmos, g3_10k_100k], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [asic, cmos_bicmos, g4_100k_1m], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [asic, cmos_bicmos, g5_1m_10m], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [asic, cmos_bicmos, g6_10m_100m], pi_T: ic_general, pi_D: drift, R: 0.08}
+  - {key: [asic, cmos_bicmos_hv, g2_1k_10k], pi_T: ic_general, pi_D: drift, R: 0.08}
+  # --- SN 29500-2 Table 5: programmable ASICs, PLD (E.6) ---
+  - {key: [pld, pld_nonerasable_bipolar_ttl, g1_le_1k], pi_T: ic_general, R: 0.08}
+  - {key: [pld, pld_nonerasable_bipolar_ecl, g1_le_1k], pi_T: ic_general, R: 0.08}
+  - {key: [pld, pld_nonerasable_cmos_antifuse, g2_1k_10k], pi_T: ic_general, R: 0.08}
+  - {key: [pld, pld_nonerasable_cmos_antifuse, g3_10k_100k], pi_T: ic_general, R: 0.08}
+  - {key: [pld, pld_nonerasable_cmos_antifuse, g4_100k_1m], pi_T: ic_general, R: 0.08}
+  - {key: [pld, pld_erasable_ram_basis, g2_1k_10k], pi_T: ic_general, R: 0.08}
+  - {key: [pld, pld_erasable_ram_basis, g3_10k_100k], pi_T: ic_general, R: 0.08}
+  - {key: [pld, pld_erasable_ram_basis, g4_100k_1m], pi_T: ic_general, R: 0.08}
+  - {key: [pld, pld_erasable_ram_basis, g5_1m_10m], pi_T: ic_general, R: 0.08}
+  - {key: [pld, pld_erasable_ram_basis, g6_10m_100m], pi_T: ic_general, R: 0.08}
+  - {key: [pld, pld_erasable_eprom_basis, g1_le_1k], pi_T: ic_special, R: 0.08}
+  - {key: [pld, pld_erasable_eprom_basis, g2_1k_10k], pi_T: ic_special, R: 0.08}
+  - {key: [pld, pld_erasable_eprom_basis, g3_10k_100k], pi_T: ic_special, R: 0.08}
+  - {key: [pld, pld_erasable_eeprom_flash_basis, g1_le_1k], pi_T: ic_special, R: 0.08}
+  - {key: [pld, pld_erasable_eeprom_flash_basis, g2_1k_10k], pi_T: ic_special, R: 0.08}
+  - {key: [pld, pld_erasable_eeprom_flash_basis, g3_10k_100k], pi_T: ic_special, R: 0.08}
+  - {key: [pld, pld_erasable_eeprom_flash_basis, g4_100k_1m], pi_T: ic_special, R: 0.08}
+  - {key: [pld, pld_erasable_eeprom_flash_basis, g5_1m_10m], pi_T: ic_special, R: 0.08}

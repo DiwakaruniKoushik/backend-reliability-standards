@@ -109,3 +109,195 @@ rows:
   - {key: [power_semiconductor, igbt_module, six_pack],  maps_to: [power_semiconductor, specialized, standard], alternatives: [[transistor, mos_power, standard]], ambiguous: true}
   - {key: [power_semiconductor, igbt_module, two_pack],  maps_to: [power_semiconductor, specialized, standard], alternatives: [[transistor, mos_power, standard]], ambiguous: true}
   - {key: [power_semiconductor, igbt_module, one_pack],  maps_to: [power_semiconductor, specialized, standard], alternatives: [[transistor, mos_power, standard]], ambiguous: true}
+# --- SN 29500-2 integrated circuits (spec Appendix E) -> IEC 61709 ic leaves.
+# Every column of a row maps to the same leaf, except where 61709 splits the
+# row by complexity; then the leaf whose range contains the SN column is used:
+#   microprocessor nmos: transistors_le_50000 = G1-G2, transistors_gt_50000 = G3.
+#   microprocessor cmos: transistors_le_5000 = G1, 5000_to_50000 = G2,
+#     50000_to_500000 = G3, gt_500000 = G4-G6.
+#   asic cmos_bicmos: digital_analog_mixed_le_50m = <= 50k transistors (G1-G2),
+#     _50m_to_50e6 = 50k-50M (G3-G5), _gt_50e6 = > 50M (G6). Read as "50 mille"
+#     transistors; the leaves' theta_ref 55/70/80 C equal SN's per-range
+#     theta_vj,1, which confirms the reading.
+# The D34 CMOS B / HCMOS-ACMOS split types all map to logic/cmos/
+# logic_analog_switch_bus (61709 keeps the printed rows merged). Table 4's HF
+# rows map to the separate 61709 class analog_hf. The pivot selects the
+# failure-mode table only (spec D1), so theta_ref differences between SN and
+# 61709 leaves (e.g. SRAM fast 70 vs 55 C, ECL 100k 75 vs 70 C, spec Q22) do
+# not matter here.
+# Ambiguous rows:
+#   Bipolar bus driver/receiver (RS422..., RS232...): 61709 has no bipolar bus
+#     driver/receiver leaf. Nearest by technology: logic/bipolar/bus_interface;
+#     the CMOS and BiCMOS bus_driver_receiver leaves (same function) are the
+#     alternatives.
+#   PLD EPROM basis G2-G3: 61709's only EPROM-basis leaf is <= 5000
+#     transistors (G1). eeprom_basis_gt_5000 is the leaf whose range contains
+#     G2-G3 (same floating-gate memory basis, same special constants and
+#     theta_ref 80 C); eprom_basis_le_5000 is the alternative.
+#   PLD EEPROM basis / FLASH-EPROM (one group, D30): 61709 splits EEPROM by
+#     complexity and keeps FLASH-EPROM separate. G1 -> eprom_basis_le_5000
+#     (range and theta_ref 70 C match; alternatives the EEPROM > 5000 and FLASH
+#     leaves); G2-G5 -> eeprom_basis_gt_5000 (alternative flash_eprom). ---
+  # --- SN 29500-2 Table 1: memories (E.2) ---
+  - {key: [memory, bipolar_ram_static, c1_512_16k], maps_to: [memory, bipolar, ram_fifo_static]}
+  - {key: [memory, bipolar_ram_static, c2_32k_64k], maps_to: [memory, bipolar, ram_fifo_static]}
+  - {key: [memory, bipolar_prom, c1_512_16k], maps_to: [memory, bipolar, prom]}
+  - {key: [memory, bipolar_prom, c2_32k_64k], maps_to: [memory, bipolar, prom]}
+  - {key: [memory, mos_dram, c1_512_16k], maps_to: [memory, mos_cmos_bicmos, ram_dynamic]}
+  - {key: [memory, mos_dram, c2_32k_64k], maps_to: [memory, mos_cmos_bicmos, ram_dynamic]}
+  - {key: [memory, mos_dram, c3_128k_256k], maps_to: [memory, mos_cmos_bicmos, ram_dynamic]}
+  - {key: [memory, mos_dram, c4_512k_1m], maps_to: [memory, mos_cmos_bicmos, ram_dynamic]}
+  - {key: [memory, mos_dram, c5_2m_4m], maps_to: [memory, mos_cmos_bicmos, ram_dynamic]}
+  - {key: [memory, mos_dram, c6_8m_16m], maps_to: [memory, mos_cmos_bicmos, ram_dynamic]}
+  - {key: [memory, mos_dram, c7_32m_64m], maps_to: [memory, mos_cmos_bicmos, ram_dynamic]}
+  - {key: [memory, mos_dram, c8_128m_256m], maps_to: [memory, mos_cmos_bicmos, ram_dynamic]}
+  - {key: [memory, mos_dram, c9_512m_1g], maps_to: [memory, mos_cmos_bicmos, ram_dynamic]}
+  - {key: [memory, mos_dram, c10_2g_4g], maps_to: [memory, mos_cmos_bicmos, ram_dynamic]}
+  - {key: [memory, mos_sram_slow, c1_512_16k], maps_to: [memory, mos_cmos_bicmos, ram_fifo_static_slow_ge_30ns]}
+  - {key: [memory, mos_sram_slow, c2_32k_64k], maps_to: [memory, mos_cmos_bicmos, ram_fifo_static_slow_ge_30ns]}
+  - {key: [memory, mos_sram_slow, c3_128k_256k], maps_to: [memory, mos_cmos_bicmos, ram_fifo_static_slow_ge_30ns]}
+  - {key: [memory, mos_sram_slow, c4_512k_1m], maps_to: [memory, mos_cmos_bicmos, ram_fifo_static_slow_ge_30ns]}
+  - {key: [memory, mos_sram_slow, c5_2m_4m], maps_to: [memory, mos_cmos_bicmos, ram_fifo_static_slow_ge_30ns]}
+  - {key: [memory, mos_sram_slow, c6_8m_16m], maps_to: [memory, mos_cmos_bicmos, ram_fifo_static_slow_ge_30ns]}
+  - {key: [memory, mos_sram_slow, c7_32m_64m], maps_to: [memory, mos_cmos_bicmos, ram_fifo_static_slow_ge_30ns]}
+  - {key: [memory, mos_sram_fast, c1_512_16k], maps_to: [memory, mos_cmos_bicmos, ram_fifo_static_fast_lt_30ns]}
+  - {key: [memory, mos_sram_fast, c2_32k_64k], maps_to: [memory, mos_cmos_bicmos, ram_fifo_static_fast_lt_30ns]}
+  - {key: [memory, mos_sram_fast, c3_128k_256k], maps_to: [memory, mos_cmos_bicmos, ram_fifo_static_fast_lt_30ns]}
+  - {key: [memory, mos_sram_fast, c4_512k_1m], maps_to: [memory, mos_cmos_bicmos, ram_fifo_static_fast_lt_30ns]}
+  - {key: [memory, mos_sram_fast, c5_2m_4m], maps_to: [memory, mos_cmos_bicmos, ram_fifo_static_fast_lt_30ns]}
+  - {key: [memory, mos_sram_fast, c6_8m_16m], maps_to: [memory, mos_cmos_bicmos, ram_fifo_static_fast_lt_30ns]}
+  - {key: [memory, mos_sram_fast, c7_32m_64m], maps_to: [memory, mos_cmos_bicmos, ram_fifo_static_fast_lt_30ns]}
+  - {key: [memory, mos_rom_mask, c1_512_16k], maps_to: [memory, mos_cmos_bicmos, rom_mask]}
+  - {key: [memory, mos_rom_mask, c2_32k_64k], maps_to: [memory, mos_cmos_bicmos, rom_mask]}
+  - {key: [memory, mos_rom_mask, c3_128k_256k], maps_to: [memory, mos_cmos_bicmos, rom_mask]}
+  - {key: [memory, mos_rom_mask, c4_512k_1m], maps_to: [memory, mos_cmos_bicmos, rom_mask]}
+  - {key: [memory, mos_rom_mask, c5_2m_4m], maps_to: [memory, mos_cmos_bicmos, rom_mask]}
+  - {key: [memory, mos_rom_mask, c6_8m_16m], maps_to: [memory, mos_cmos_bicmos, rom_mask]}
+  - {key: [memory, mos_rom_mask, c7_32m_64m], maps_to: [memory, mos_cmos_bicmos, rom_mask]}
+  - {key: [memory, mos_eprom_otprom, c1_512_16k], maps_to: [memory, mos_cmos_bicmos, eprom_otprom]}
+  - {key: [memory, mos_eprom_otprom, c2_32k_64k], maps_to: [memory, mos_cmos_bicmos, eprom_otprom]}
+  - {key: [memory, mos_eprom_otprom, c3_128k_256k], maps_to: [memory, mos_cmos_bicmos, eprom_otprom]}
+  - {key: [memory, mos_eprom_otprom, c4_512k_1m], maps_to: [memory, mos_cmos_bicmos, eprom_otprom]}
+  - {key: [memory, mos_eprom_otprom, c5_2m_4m], maps_to: [memory, mos_cmos_bicmos, eprom_otprom]}
+  - {key: [memory, mos_eprom_otprom, c6_8m_16m], maps_to: [memory, mos_cmos_bicmos, eprom_otprom]}
+  - {key: [memory, mos_eprom_otprom, c7_32m_64m], maps_to: [memory, mos_cmos_bicmos, eprom_otprom]}
+  - {key: [memory, mos_flash, c3_128k_256k], maps_to: [memory, mos_cmos_bicmos, flash]}
+  - {key: [memory, mos_flash, c4_512k_1m], maps_to: [memory, mos_cmos_bicmos, flash]}
+  - {key: [memory, mos_flash, c5_2m_4m], maps_to: [memory, mos_cmos_bicmos, flash]}
+  - {key: [memory, mos_flash, c6_8m_16m], maps_to: [memory, mos_cmos_bicmos, flash]}
+  - {key: [memory, mos_flash, c7_32m_64m], maps_to: [memory, mos_cmos_bicmos, flash]}
+  - {key: [memory, mos_flash, c8_128m_256m], maps_to: [memory, mos_cmos_bicmos, flash]}
+  - {key: [memory, mos_flash, c9_512m_1g], maps_to: [memory, mos_cmos_bicmos, flash]}
+  - {key: [memory, mos_eeprom_earom, c1_512_16k], maps_to: [memory, mos_cmos_bicmos, eeprom_earom]}
+  - {key: [memory, mos_eeprom_earom, c2_32k_64k], maps_to: [memory, mos_cmos_bicmos, eeprom_earom]}
+  - {key: [memory, mos_eeprom_earom, c3_128k_256k], maps_to: [memory, mos_cmos_bicmos, eeprom_earom]}
+  - {key: [memory, mos_eeprom_earom, c4_512k_1m], maps_to: [memory, mos_cmos_bicmos, eeprom_earom]}
+  # --- SN 29500-2 Table 2: microprocessors (E.3) ---
+  - {key: [microprocessor, bipolar, g1_le_1k], maps_to: [microprocessor, bipolar, all]}
+  - {key: [microprocessor, nmos, g1_le_1k], maps_to: [microprocessor, nmos, transistors_le_50000]}
+  - {key: [microprocessor, nmos, g2_1k_10k], maps_to: [microprocessor, nmos, transistors_le_50000]}
+  - {key: [microprocessor, nmos, g3_10k_100k], maps_to: [microprocessor, nmos, transistors_gt_50000]}
+  - {key: [microprocessor, cmos, g1_le_1k], maps_to: [microprocessor, cmos, transistors_le_5000]}
+  - {key: [microprocessor, cmos, g2_1k_10k], maps_to: [microprocessor, cmos, transistors_5000_to_50000]}
+  - {key: [microprocessor, cmos, g3_10k_100k], maps_to: [microprocessor, cmos, transistors_50000_to_500000]}
+  - {key: [microprocessor, cmos, g4_100k_1m], maps_to: [microprocessor, cmos, transistors_gt_500000]}
+  - {key: [microprocessor, cmos, g5_1m_10m], maps_to: [microprocessor, cmos, transistors_gt_500000]}
+  - {key: [microprocessor, cmos, g6_10m_100m], maps_to: [microprocessor, cmos, transistors_gt_500000]}
+  - {key: [microprocessor, bicmos, g4_100k_1m], maps_to: [microprocessor, bicmos, all]}
+  # --- SN 29500-2 Table 3: digital logic, bus interfaces (E.4) ---
+  - {key: [logic, bipolar_ttl_logic, ssi_msi], maps_to: [logic, bipolar, ttl_ls_als_s_f_logic]}
+  - {key: [logic, bipolar_ttl_logic, lsi], maps_to: [logic, bipolar, ttl_ls_als_s_f_logic]}
+  - {key: [logic, bipolar_ttl_bus_interface, ssi_msi], maps_to: [logic, bipolar, bus_interface]}
+  - {key: [logic, bipolar_ttl_s, ssi_msi], maps_to: [logic, bipolar, ttl_s_logic_plus_bus]}
+  - {key: [logic, bipolar_ecl_10k, ssi_msi], maps_to: [logic, bipolar, ecl_10000]}
+  - {key: [logic, bipolar_ecl_100k, ssi_msi], maps_to: [logic, bipolar, ecl_100000]}
+  - {key: [logic, bipolar_ecl_lve, ssi_msi], maps_to: [logic, bipolar, ecl_10lv_e_l_100lv_e_i_p]}
+  - {key: [logic, bipolar_bus_rs422, ssi_msi], maps_to: [logic, bipolar, bus_interface], alternatives: [[logic, cmos, bus_driver_receiver], [logic, bicmos, bus_driver_receiver]], ambiguous: true}
+  - {key: [logic, bipolar_bus_rs232, ssi_msi], maps_to: [logic, bipolar, bus_interface], alternatives: [[logic, cmos, bus_driver_receiver], [logic, bicmos, bus_driver_receiver]], ambiguous: true}
+  - {key: [logic, cmos_b_logic, ssi_msi], maps_to: [logic, cmos, logic_analog_switch_bus]}
+  - {key: [logic, cmos_b_logic, lsi], maps_to: [logic, cmos, logic_analog_switch_bus]}
+  - {key: [logic, hcmos_acmos_logic, ssi_msi], maps_to: [logic, cmos, logic_analog_switch_bus]}
+  - {key: [logic, hcmos_acmos_logic, lsi], maps_to: [logic, cmos, logic_analog_switch_bus]}
+  - {key: [logic, cmos_b_analog_switch, ssi_msi], maps_to: [logic, cmos, logic_analog_switch_bus]}
+  - {key: [logic, cmos_b_analog_switch, lsi], maps_to: [logic, cmos, logic_analog_switch_bus]}
+  - {key: [logic, hcmos_acmos_analog_switch, ssi_msi], maps_to: [logic, cmos, logic_analog_switch_bus]}
+  - {key: [logic, hcmos_acmos_analog_switch, lsi], maps_to: [logic, cmos, logic_analog_switch_bus]}
+  - {key: [logic, cmos_b_bus_interface, ssi_msi], maps_to: [logic, cmos, logic_analog_switch_bus]}
+  - {key: [logic, cmos_b_bus_interface, lsi], maps_to: [logic, cmos, logic_analog_switch_bus]}
+  - {key: [logic, hcmos_acmos_bus_interface, ssi_msi], maps_to: [logic, cmos, logic_analog_switch_bus]}
+  - {key: [logic, hcmos_acmos_bus_interface, lsi], maps_to: [logic, cmos, logic_analog_switch_bus]}
+  - {key: [logic, cmos_bus_interface_gtl, ssi_msi], maps_to: [logic, cmos, bus_interface_gtl]}
+  - {key: [logic, cmos_bus_interface_gtl, lsi], maps_to: [logic, cmos, bus_interface_gtl]}
+  - {key: [logic, cmos_bus_rs422, ssi_msi], maps_to: [logic, cmos, bus_driver_receiver]}
+  - {key: [logic, cmos_bus_rs232, ssi_msi], maps_to: [logic, cmos, bus_driver_receiver]}
+  - {key: [logic, bicmos_logic, ssi_msi], maps_to: [logic, bicmos, logic]}
+  - {key: [logic, bicmos_logic, lsi], maps_to: [logic, bicmos, logic]}
+  - {key: [logic, bicmos_bus_interface_abt_bct, ssi_msi], maps_to: [logic, bicmos, bus_interface_abt_bct]}
+  - {key: [logic, bicmos_bus_interface_abt_bct, lsi], maps_to: [logic, bicmos, bus_interface_abt_bct]}
+  - {key: [logic, bicmos_bus_interface_lvt_alvt, ssi_msi], maps_to: [logic, bicmos, bus_interface_lvt_alvt]}
+  - {key: [logic, bicmos_bus_interface_lvt_alvt, lsi], maps_to: [logic, bicmos, bus_interface_lvt_alvt]}
+  - {key: [logic, bicmos_bus_interface_gtl, ssi_msi], maps_to: [logic, bicmos, bus_interface_gtl]}
+  - {key: [logic, bicmos_bus_interface_gtl, lsi], maps_to: [logic, bicmos, bus_interface_gtl]}
+  - {key: [logic, bicmos_bus_interface_btl_etl, ssi_msi], maps_to: [logic, bicmos, bus_interface_btl_etl]}
+  - {key: [logic, bicmos_bus_interface_btl_etl, lsi], maps_to: [logic, bicmos, bus_interface_btl_etl]}
+  - {key: [logic, bicmos_bus_rs422, ssi_msi], maps_to: [logic, bicmos, bus_driver_receiver]}
+  # --- SN 29500-2 Table 4: analog ICs (E.5) ---
+  - {key: [analog, opamp_bipolar_bifet, t1_le_30], maps_to: [analog, bipolar_bifet, opamp_comparator_voltage_monitor]}
+  - {key: [analog, opamp_bipolar_bifet, t2_30_300], maps_to: [analog, bipolar_bifet, opamp_comparator_voltage_monitor]}
+  - {key: [analog, opamp_bipolar_bifet, t3_300_3k], maps_to: [analog, bipolar_bifet, opamp_comparator_voltage_monitor]}
+  - {key: [analog, opamp_cmos, t1_le_30], maps_to: [analog, cmos, opamp_comparator_voltage_monitor]}
+  - {key: [analog, opamp_cmos, t2_30_300], maps_to: [analog, cmos, opamp_comparator_voltage_monitor]}
+  - {key: [analog, opamp_cmos, t3_300_3k], maps_to: [analog, cmos, opamp_comparator_voltage_monitor]}
+  - {key: [analog, reference, t1_le_30], maps_to: [analog, all_tech, reference_element]}
+  - {key: [analog, reference, t2_30_300], maps_to: [analog, all_tech, reference_element]}
+  - {key: [analog, switched_regulator, t2_30_300], maps_to: [analog, all_tech, switch_regulator]}
+  - {key: [analog, switched_regulator, t3_300_3k], maps_to: [analog, all_tech, switch_regulator]}
+  - {key: [analog, power_le_1w, t1_le_30], maps_to: [analog, all_tech, power_amp_regulator_le_1w]}
+  - {key: [analog, power_le_1w, t2_30_300], maps_to: [analog, all_tech, power_amp_regulator_le_1w]}
+  - {key: [analog, power_le_1w, t3_300_3k], maps_to: [analog, all_tech, power_amp_regulator_le_1w]}
+  - {key: [analog, power_gt_1w, t1_le_30], maps_to: [analog, all_tech, power_amp_regulator_gt_1w]}
+  - {key: [analog, power_gt_1w, t2_30_300], maps_to: [analog, all_tech, power_amp_regulator_gt_1w]}
+  - {key: [analog, power_gt_1w, t3_300_3k], maps_to: [analog, all_tech, power_amp_regulator_gt_1w]}
+  - {key: [analog, hf_modulator_bipolar, t2_30_300], maps_to: [analog_hf, bipolar, hf_modulator_demod_pll_vco]}
+  - {key: [analog, hf_modulator_cmos_bicmos, t2_30_300], maps_to: [analog_hf, cmos_bicmos, hf_modulator_demod_pll_vco]}
+  - {key: [analog, hf_modulator_cmos_bicmos, t3_300_3k], maps_to: [analog_hf, cmos_bicmos, hf_modulator_demod_pll_vco]}
+  - {key: [analog, hf_modulator_cmos_bicmos, t4_gt_3k], maps_to: [analog_hf, cmos_bicmos, hf_modulator_demod_pll_vco]}
+  - {key: [analog, hf_transceiver_bipolar, t2_30_300], maps_to: [analog_hf, bipolar, transmitter_receiver]}
+  - {key: [analog, hf_transceiver_bipolar, t3_300_3k], maps_to: [analog_hf, bipolar, transmitter_receiver]}
+  - {key: [analog, hf_transceiver_cmos_bicmos, t4_gt_3k], maps_to: [analog_hf, cmos_bicmos, transmitter_receiver]}
+  - {key: [analog, hf_power_gaas, t1_le_30], maps_to: [analog_hf, gaas, power_amp_receiver]}
+  - {key: [analog, hf_power_gaas, t2_30_300], maps_to: [analog_hf, gaas, power_amp_receiver]}
+  # --- SN 29500-2 Table 5: ASICs (E.6) ---
+  - {key: [asic, bipolar_ttl, g1_le_1k], maps_to: [asic, bipolar, ttl]}
+  - {key: [asic, bipolar_ttl, g2_1k_10k], maps_to: [asic, bipolar, ttl]}
+  - {key: [asic, bipolar_ecl, g1_le_1k], maps_to: [asic, bipolar, ecl]}
+  - {key: [asic, bipolar_ecl, g2_1k_10k], maps_to: [asic, bipolar, ecl]}
+  - {key: [asic, bipolar_hv, g2_1k_10k], maps_to: [asic, bipolar, hv_gt_50v]}
+  - {key: [asic, nmos, g1_le_1k], maps_to: [asic, nmos, all]}
+  - {key: [asic, nmos, g2_1k_10k], maps_to: [asic, nmos, all]}
+  - {key: [asic, cmos_bicmos, g1_le_1k], maps_to: [asic, cmos_bicmos, digital_analog_mixed_le_50m]}
+  - {key: [asic, cmos_bicmos, g2_1k_10k], maps_to: [asic, cmos_bicmos, digital_analog_mixed_le_50m]}
+  - {key: [asic, cmos_bicmos, g3_10k_100k], maps_to: [asic, cmos_bicmos, digital_analog_mixed_50m_to_50e6]}
+  - {key: [asic, cmos_bicmos, g4_100k_1m], maps_to: [asic, cmos_bicmos, digital_analog_mixed_50m_to_50e6]}
+  - {key: [asic, cmos_bicmos, g5_1m_10m], maps_to: [asic, cmos_bicmos, digital_analog_mixed_50m_to_50e6]}
+  - {key: [asic, cmos_bicmos, g6_10m_100m], maps_to: [asic, cmos_bicmos, digital_analog_mixed_gt_50e6]}
+  - {key: [asic, cmos_bicmos_hv, g2_1k_10k], maps_to: [asic, cmos_bicmos, hv_gt_50v]}
+  # --- SN 29500-2 Table 5: programmable ASICs, PLD (E.6) ---
+  - {key: [pld, pld_nonerasable_bipolar_ttl, g1_le_1k], maps_to: [asic_pld_nonerasable, bipolar, ttl]}
+  - {key: [pld, pld_nonerasable_bipolar_ecl, g1_le_1k], maps_to: [asic_pld_nonerasable, bipolar, ecl]}
+  - {key: [pld, pld_nonerasable_cmos_antifuse, g2_1k_10k], maps_to: [asic_pld_nonerasable, cmos, antifuses]}
+  - {key: [pld, pld_nonerasable_cmos_antifuse, g3_10k_100k], maps_to: [asic_pld_nonerasable, cmos, antifuses]}
+  - {key: [pld, pld_nonerasable_cmos_antifuse, g4_100k_1m], maps_to: [asic_pld_nonerasable, cmos, antifuses]}
+  - {key: [pld, pld_erasable_ram_basis, g2_1k_10k], maps_to: [asic_pld_erasable, nmos_cmos, ram_basis]}
+  - {key: [pld, pld_erasable_ram_basis, g3_10k_100k], maps_to: [asic_pld_erasable, nmos_cmos, ram_basis]}
+  - {key: [pld, pld_erasable_ram_basis, g4_100k_1m], maps_to: [asic_pld_erasable, nmos_cmos, ram_basis]}
+  - {key: [pld, pld_erasable_ram_basis, g5_1m_10m], maps_to: [asic_pld_erasable, nmos_cmos, ram_basis]}
+  - {key: [pld, pld_erasable_ram_basis, g6_10m_100m], maps_to: [asic_pld_erasable, nmos_cmos, ram_basis]}
+  - {key: [pld, pld_erasable_eprom_basis, g1_le_1k], maps_to: [asic_pld_erasable, nmos_cmos, eprom_basis_le_5000]}
+  - {key: [pld, pld_erasable_eprom_basis, g2_1k_10k], maps_to: [asic_pld_erasable, nmos_cmos, eeprom_basis_gt_5000], alternatives: [[asic_pld_erasable, nmos_cmos, eprom_basis_le_5000]], ambiguous: true}
+  - {key: [pld, pld_erasable_eprom_basis, g3_10k_100k], maps_to: [asic_pld_erasable, nmos_cmos, eeprom_basis_gt_5000], alternatives: [[asic_pld_erasable, nmos_cmos, eprom_basis_le_5000]], ambiguous: true}
+  - {key: [pld, pld_erasable_eeprom_flash_basis, g1_le_1k], maps_to: [asic_pld_erasable, nmos_cmos, eprom_basis_le_5000], alternatives: [[asic_pld_erasable, nmos_cmos, eeprom_basis_gt_5000], [asic_pld_erasable, nmos_cmos, flash_eprom]], ambiguous: true}
+  - {key: [pld, pld_erasable_eeprom_flash_basis, g2_1k_10k], maps_to: [asic_pld_erasable, nmos_cmos, eeprom_basis_gt_5000], alternatives: [[asic_pld_erasable, nmos_cmos, flash_eprom]], ambiguous: true}
+  - {key: [pld, pld_erasable_eeprom_flash_basis, g3_10k_100k], maps_to: [asic_pld_erasable, nmos_cmos, eeprom_basis_gt_5000], alternatives: [[asic_pld_erasable, nmos_cmos, flash_eprom]], ambiguous: true}
+  - {key: [pld, pld_erasable_eeprom_flash_basis, g4_100k_1m], maps_to: [asic_pld_erasable, nmos_cmos, eeprom_basis_gt_5000], alternatives: [[asic_pld_erasable, nmos_cmos, flash_eprom]], ambiguous: true}
+  - {key: [pld, pld_erasable_eeprom_flash_basis, g5_1m_10m], maps_to: [asic_pld_erasable, nmos_cmos, eeprom_basis_gt_5000], alternatives: [[asic_pld_erasable, nmos_cmos, flash_eprom]], ambiguous: true}

@@ -919,7 +919,7 @@ class BaseTaxonomyResponse(BaseModel):
 # --- Operating taxonomy (spec-driven operating norms, e.g. SN 29500) ---------
 
 class OperatingInputSpec(BaseModel):
-    key: Literal["theta_op", "u_op_over_u_max", "quality_grade"]
+    key: Literal["theta_op", "u_op_over_u_max", "u_op", "quality_grade"]
     label: str
     required: bool = True
     options: list[str] = Field(default_factory=list)

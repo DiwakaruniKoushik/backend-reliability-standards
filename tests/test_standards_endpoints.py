@@ -31,7 +31,7 @@ def test_sn_base_taxonomy():
     assert r.status_code == 200, r.text
     body = r.json()
     leaves = dict(_leaves(body))
-    assert len(leaves) == 90
+    assert len(leaves) == 247  # 51 Part 4 + 39 Part 3 + 157 Part 2 (149 cells, D34 split)
     mkt = leaves[("capacitor", "metallized_film", "pet")]
     assert mkt["lambda_base"] == 0.7 and mkt["section"] == "SN 29500-4:2004-03"
     assert mkt["default_mapping"]["subtype"] == "paper_metallized"
@@ -58,7 +58,7 @@ def test_sn_operating_taxonomy_inputs():
     r = client.get("/api/v1/failure-rate/operating-taxonomy/SN29500")
     assert r.status_code == 200, r.text
     leaves = dict(_leaves(r.json()))
-    assert len(leaves) == 90
+    assert len(leaves) == 247  # 51 Part 4 + 39 Part 3 + 157 Part 2 (149 cells, D34 split)
     mkt = leaves[("capacitor", "metallized_film", "pet")]
     assert [i["key"] for i in mkt["inputs"]] == ["theta_op", "u_op_over_u_max", "quality_grade"]
     assert mkt["inputs"][0]["label"] == "Capacitor temperature θ₂ (°C)"
