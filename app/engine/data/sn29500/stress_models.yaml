@@ -1,0 +1,97 @@
+# app/engine/data/sn29500/stress_models.yaml
+# SN 29500-4:2004-03 stress models (eqs. 4.1-4.6, Tables 5-10).
+# Transcription confirmed 2026-09-22 (spec Appendix B). Tables 5, 6 and 8 are
+# NOT stored: they are rounded samples of eqs. 4.4/4.5 and live in
+# tests/test_sn29500_golden.py as fixtures (spec D12).
+standard: SN29500
+constants:
+  boltzmann_inv_ev: 11605     # eq. 4.5 writes z = 11605 * (...)  (spec D13)
+  kelvin_offset: 273          # T = theta + 273
+  theta_u_ref: 40             # theta_U,ref, reference ambient (Tables 6, 7)
+
+# Table 5 -- eq. 4.4. hold_below: Table 5 tabulates "<= 0.1" (spec D16).
+pi_U:
+  film_paper_metallized: {C2: 1.07, C3: 3.45, u_ref_over_u_max: 0.5, hold_below: 0.1}
+  film_polycarbonate:    {C2: 1.5,  C3: 4.56, u_ref_over_u_max: 0.5, hold_below: 0.1}
+  film_ks_kp_kt:         {C2: 1.29, C3: 4,    u_ref_over_u_max: 0.5, hold_below: 0.1}
+  glass:                 {C2: 1.11, C3: 4.33, u_ref_over_u_max: 0.5, hold_below: 0.1}
+  mica:                  {C2: 1.12, C3: 2.98, u_ref_over_u_max: 0.5, hold_below: 0.1}
+  ceramic:               {C2: 1,    C3: 4,    u_ref_over_u_max: 0.5, hold_below: 0.1}
+  al_non_solid:          {C2: 1,    C3: 1.36, u_ref_over_u_max: 0.8, hold_below: 0.1}
+  al_solid:              {C2: 1.9,  C3: 3,    u_ref_over_u_max: 0.8, hold_below: 0.1}
+  ta_non_solid:          {C2: 1,    C3: 1.05, u_ref_over_u_max: 0.5, hold_below: 0.1}
+  ta_solid:              {C2: 1.04, C3: 9.80, u_ref_over_u_max: 0.5, hold_below: 0.1}
+
+# Tables 6 and 7 -- eq. 4.5. Ea2: null = single-energy; Ea2: 0 keeps the (1-A)
+# term (spec 5E). Capacitor Table 6 starts at 20 C (no "<="): compute and flag
+# below it. Table 8 starts at "<= 25" C: hold (spec D16).
+pi_T:
+  cap_paper_group:   {A: 0.999, Ea1: 0.5,  Ea2: 1.59, min_tabulated_theta: 20, max_tabulated_theta: 125}
+  cap_polycarbonate: {A: 0.998, Ea1: 0.57, Ea2: 1.63, min_tabulated_theta: 20, max_tabulated_theta: 125}
+  cap_glass_mica:    {A: 0.86,  Ea1: 0.27, Ea2: 0.84, min_tabulated_theta: 20, max_tabulated_theta: 85}
+  cap_ceramic:       {A: 1,     Ea1: 0.35, Ea2: null, min_tabulated_theta: 20, max_tabulated_theta: 125}
+  cap_al_non_solid:  {A: 0.87,  Ea1: 0.5,  Ea2: 0.95, min_tabulated_theta: 20, max_tabulated_theta: 125}
+  cap_al_solid:      {A: 0.4,   Ea1: 0.14, Ea2: 0,    min_tabulated_theta: 20, max_tabulated_theta: 125}
+  cap_ta_non_solid:  {A: 0.35,  Ea1: 0.54, Ea2: 0,    min_tabulated_theta: 20, max_tabulated_theta: 85}
+  cap_ta_solid:      {A: 0.961, Ea1: 0.27, Ea2: 1.1,  min_tabulated_theta: 20, max_tabulated_theta: 125}
+  cap_variable:      {A: 1,     Ea1: 0.15, Ea2: null, min_tabulated_theta: 20, max_tabulated_theta: 125}
+  resistor:          {A: 0.873, Ea1: 0.16, Ea2: 0.44, min_tabulated_theta: 25, max_tabulated_theta: 125, hold_below: 25}
+  inductor:          {A: 0.996, Ea1: 0.06, Ea2: 1.13, min_tabulated_theta: 25, max_tabulated_theta: 125, hold_below: 25}
+
+# Table 9 -- identical for every capacitor type.
+pi_Q:
+  capacitor: {input: quality_grade, values: {LL: 1, GP: 2}}
+
+# Type -> factor groups (spec Appendix B.5). R is Table 10.
+types:
+  - {key: [capacitor, metal_foil, polystyrene],            pi_U: film_ks_kp_kt,         pi_T: cap_paper_group,   pi_Q: capacitor, R: 0.10}
+  - {key: [capacitor, metal_foil, polypropylene],          pi_U: film_ks_kp_kt,         pi_T: cap_paper_group,   pi_Q: capacitor, R: 0.10}
+  - {key: [capacitor, metal_foil, polycarbonate],          pi_U: film_polycarbonate,    pi_T: cap_polycarbonate, pi_Q: capacitor, R: 0.10}
+  - {key: [capacitor, metal_foil, pet],                    pi_U: film_ks_kp_kt,         pi_T: cap_paper_group,   pi_Q: capacitor, R: 0.10}
+  - {key: [capacitor, metallized_film, pet],               pi_U: film_paper_metallized, pi_T: cap_paper_group,   pi_Q: capacitor, R: 0.10}
+  - {key: [capacitor, metallized_film, polycarbonate],     pi_U: film_polycarbonate,    pi_T: cap_polycarbonate, pi_Q: capacitor, R: 0.10}
+  - {key: [capacitor, metallized_film, polypropylene],     pi_U: film_paper_metallized, pi_T: cap_paper_group,   pi_Q: capacitor, R: 0.10}
+  - {key: [capacitor, metallized_film, acetyl_cellulose],  pi_U: film_paper_metallized, pi_T: cap_paper_group,   pi_Q: capacitor, R: 0.10}
+  - {key: [capacitor, metallized_paper, standard],         pi_U: film_paper_metallized, pi_T: cap_paper_group,   pi_Q: capacitor, R: 0.10}
+  - {key: [capacitor, mica, standard],                     pi_U: mica,                  pi_T: cap_glass_mica,    pi_Q: capacitor, R: 0.10}
+  - {key: [capacitor, glass, standard],                    pi_U: glass,                 pi_T: cap_glass_mica,    pi_Q: capacitor, R: 0.10}
+  - {key: [capacitor, ceramic, ldc],                       pi_U: ceramic,               pi_T: cap_ceramic,       pi_Q: capacitor, R: 0.10}
+  - {key: [capacitor, ceramic, mdc],                       pi_U: ceramic,               pi_T: cap_ceramic,       pi_Q: capacitor, R: 0.10}
+  - {key: [capacitor, ceramic, hdc],                       pi_U: ceramic,               pi_T: cap_ceramic,       pi_Q: capacitor, R: 0.10}
+  - {key: [capacitor, aluminium_electrolytic, non_solid],  pi_U: al_non_solid,          pi_T: cap_al_non_solid,  pi_Q: capacitor, R: 0.50}
+  - {key: [capacitor, aluminium_electrolytic, solid],      pi_U: al_solid,              pi_T: cap_al_solid,      pi_Q: capacitor, R: 0.50}
+  - {key: [capacitor, tantalum_electrolytic, non_solid],   pi_U: ta_non_solid,          pi_T: cap_ta_non_solid,  pi_Q: capacitor, R: 0.50}
+  - {key: [capacitor, tantalum_electrolytic, solid],       pi_U: ta_solid,              pi_T: cap_ta_solid,      pi_Q: capacitor, R: 0.50}
+  - {key: [capacitor, variable, standard],                                              pi_T: cap_variable,      pi_Q: capacitor, R: 0.10}
+  - {key: [resistor, carbon_film, le_100k],     pi_T: resistor, R: 0.05}
+  - {key: [resistor, carbon_film, gt_100k],     pi_T: resistor, R: 0.05}
+  - {key: [resistor, metal_film, standard],     pi_T: resistor, R: 0.05}
+  - {key: [resistor, network, standard],        pi_T: resistor, R: 0.05}
+  - {key: [resistor, network, custom],          pi_T: resistor, R: 0.05}
+  - {key: [resistor, metal_oxide, standard],    pi_T: resistor, R: 0.05}
+  - {key: [resistor, wire_wound, standard],     pi_T: resistor, R: 0.05}
+  - {key: [resistor, variable, standard],       pi_T: resistor, R: 0.05}
+  - {key: [inductor, emc, le_3a],               pi_T: inductor, R: 0.05}
+  - {key: [inductor, emc, gt_3a],               pi_T: inductor, R: 0.05}
+  - {key: [inductor, signal, low_frequency],    pi_T: inductor, R: 0.05}
+  - {key: [inductor, signal, high_frequency],   pi_T: inductor, R: 0.05}
+  - {key: [inductor, power_transformer, standard], pi_T: inductor, R: 0.05}
+  - {key: [other_passive, varistor, standard],             R: 0.08}
+  - {key: [other_passive, ptc_thermistor, measuring],      R: 0.08}
+  - {key: [other_passive, ptc_thermistor, heating_starting], R: 0.08}
+  - {key: [other_passive, ntc_thermistor, standard],       R: 0.08}
+  - {key: [other_passive, surge_arrester, standard],       R: 1.00}
+  - {key: [other_passive, ceramic_resonator, standard],    R: 0.08}
+  - {key: [other_passive, filter, standard],               R: 0.08}
+  - {key: [other_passive, saw, filter],                    R: 0.08}
+  - {key: [other_passive, saw, oscillator],                R: 0.08}
+  - {key: [other_passive, oscillator, vco],                R: 0.08}
+  - {key: [other_passive, piezoelectric, transducer_sensor], R: 0.08}
+  - {key: [other_passive, crystal, standard],              R: 0.08}
+  - {key: [other_passive, crystal_oscillator, xo],         R: 0.08}
+  - {key: [other_passive, crystal_oscillator, vcxo],       R: 0.08}
+  - {key: [other_passive, crystal_oscillator, tcxo],       R: 0.08}
+  - {key: [other_passive, crystal_oscillator, ocxo],       R: 0.08}
+  - {key: [other_passive, feed_through, capacitor],        R: 0.08}
+  - {key: [other_passive, feed_through, filter],           R: 0.08}
+  - {key: [other_passive, fuse, standard],                 R: 0.08}

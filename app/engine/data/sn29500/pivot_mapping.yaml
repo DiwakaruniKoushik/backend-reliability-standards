@@ -1,0 +1,56 @@
+# app/engine/data/sn29500/pivot_mapping.yaml
+# SN 29500-4 type -> IEC 61709 leaf (the pivot vocabulary, spec D22).
+# Used ONLY to select the IEC 61709 Annex A failure-mode table (spec D1).
+# Reviewed and approved 2026-09-22 (spec Appendix C, D24).
+rows:
+  - {key: [capacitor, metal_foil, polystyrene],           maps_to: [capacitor, film, polystyrene_pp_pet]}
+  - {key: [capacitor, metal_foil, polypropylene],         maps_to: [capacitor, film, polystyrene_pp_pet]}
+  - {key: [capacitor, metal_foil, polycarbonate],         maps_to: [capacitor, film, polycarbonate]}
+  - {key: [capacitor, metal_foil, pet],                   maps_to: [capacitor, film, polystyrene_pp_pet]}
+  - {key: [capacitor, metallized_film, pet],              maps_to: [capacitor, film, paper_metallized]}
+  - {key: [capacitor, metallized_film, polycarbonate],    maps_to: [capacitor, film, polycarbonate]}
+  - {key: [capacitor, metallized_film, polypropylene],    maps_to: [capacitor, film, paper_metallized]}
+  - {key: [capacitor, metallized_film, acetyl_cellulose], maps_to: [capacitor, film, paper_metallized]}
+  - {key: [capacitor, metallized_paper, standard],        maps_to: [capacitor, film, paper_metallized]}
+  - {key: [capacitor, mica, standard],                    maps_to: [capacitor, mica, standard]}
+  - {key: [capacitor, glass, standard],                   maps_to: [capacitor, glass, standard]}
+  - {key: [capacitor, ceramic, ldc],                      maps_to: [capacitor, ceramic, standard], derives: {ceramic_class: class1}}
+  - {key: [capacitor, ceramic, mdc],                      maps_to: [capacitor, ceramic, standard], derives: {ceramic_class: class2_3}}
+  - {key: [capacitor, ceramic, hdc],                      maps_to: [capacitor, ceramic, standard], derives: {ceramic_class: class2_3}}
+  - {key: [capacitor, aluminium_electrolytic, non_solid], maps_to: [capacitor, aluminium_electrolytic, non_solid]}
+  - {key: [capacitor, aluminium_electrolytic, solid],     maps_to: [capacitor, aluminium_electrolytic, solid]}
+  - {key: [capacitor, tantalum_electrolytic, non_solid],  maps_to: [capacitor, tantalum_electrolytic, non_solid]}
+  - {key: [capacitor, tantalum_electrolytic, solid],      maps_to: [capacitor, tantalum_electrolytic, solid]}
+  - {key: [capacitor, variable, standard],                maps_to: [capacitor, variable, standard]}
+  - {key: [resistor, carbon_film, le_100k],               maps_to: [resistor, carbon_film, standard]}
+  - {key: [resistor, carbon_film, gt_100k],               maps_to: [resistor, carbon_film, standard]}
+  - {key: [resistor, metal_film, standard],               maps_to: [resistor, metal_film, standard]}
+  - {key: [resistor, network, standard],                  maps_to: [resistor, network_film, standard]}
+  - {key: [resistor, network, custom],                    maps_to: [resistor, network_film, standard]}
+  - {key: [resistor, metal_oxide, standard],              maps_to: [resistor, metal_oxide, standard]}
+  - {key: [resistor, wire_wound, standard],               maps_to: [resistor, wire_wound, standard]}
+  - {key: [resistor, variable, standard],                 maps_to: [resistor, variable, standard]}
+  - {key: [inductor, emc, le_3a],                         maps_to: [inductor, emc, le_3a]}
+  - {key: [inductor, emc, gt_3a],                         maps_to: [inductor, emc, gt_3a]}
+  - {key: [inductor, signal, low_frequency],              maps_to: [inductor, low_frequency, standard]}
+  - {key: [inductor, signal, high_frequency],             maps_to: [inductor, high_frequency, standard]}
+  - {key: [inductor, power_transformer, standard],        maps_to: [inductor, mains_smps_transformer, standard]}
+  - {key: [other_passive, varistor, standard],            maps_to: [other_passive, varistor, standard]}
+  - {key: [other_passive, ptc_thermistor, measuring],     maps_to: [other_passive, thermistor, ptc]}
+  - {key: [other_passive, ptc_thermistor, heating_starting], maps_to: [other_passive, thermistor, ptc]}
+  - {key: [other_passive, ntc_thermistor, standard],      maps_to: [other_passive, thermistor, ntc]}
+  - {key: [other_passive, surge_arrester, standard],      maps_to: [other_passive, surge_arrester, standard]}
+  - {key: [other_passive, ceramic_resonator, standard],   maps_to: [other_passive, ceramic_resonator, standard]}
+  - {key: [other_passive, filter, standard],              maps_to: [other_passive, filter, standard]}
+  - {key: [other_passive, saw, filter],                   maps_to: [other_passive, filter, standard], alternatives: [[other_passive, saw_vco, standard]], ambiguous: true}
+  - {key: [other_passive, saw, oscillator],               maps_to: [other_passive, saw_vco, standard]}
+  - {key: [other_passive, oscillator, vco],                maps_to: [other_passive, saw_vco, standard]}
+  - {key: [other_passive, piezoelectric, transducer_sensor], maps_to: [other_passive, piezoelectric, standard]}
+  - {key: [other_passive, crystal, standard],             maps_to: [other_passive, crystal, standard]}
+  - {key: [other_passive, crystal_oscillator, xo],        maps_to: [other_passive, crystal_oscillator, standard]}
+  - {key: [other_passive, crystal_oscillator, vcxo],      maps_to: [other_passive, crystal_oscillator, standard]}
+  - {key: [other_passive, crystal_oscillator, tcxo],      maps_to: [other_passive, crystal_oscillator, standard]}
+  - {key: [other_passive, crystal_oscillator, ocxo],      maps_to: [other_passive, crystal_oscillator, standard]}
+  - {key: [other_passive, feed_through, capacitor],       maps_to: [other_passive, feedthrough, capacitor]}
+  - {key: [other_passive, feed_through, filter],          maps_to: [other_passive, feedthrough, filter]}
+  - {key: [other_passive, fuse, standard],                maps_to: [other_passive, fuse, standard]}
