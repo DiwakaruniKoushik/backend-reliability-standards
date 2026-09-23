@@ -1,0 +1,245 @@
+{
+  "custom_61709_ceramic_modes": {
+    "base_norm": "Custom",
+    "detail": {
+      "A": 1.0,
+      "constant_set": "cap_ceramic",
+      "ea1": 0.35,
+      "ea2": null,
+      "pi_T_formula": "pi_T = exp[Ea1 * (z - z_ref)]  (IEC 61709 Eq 5, single activation energy; A=1.0, Ea1=0.35 eV, 'cap_ceramic'; T0=313 K)",
+      "pi_T_steps": [
+        {
+          "expr": "(1/8.616e-05)*(1/313 - 1/333.00)",
+          "label": "z",
+          "value": 2.227079571851612
+        },
+        {
+          "expr": "(1/8.616e-05)*(1/313 - 1/313.00)",
+          "label": "z_ref",
+          "value": 0.0
+        },
+        {
+          "expr": "pi_T = exp[Ea1 * (z - z_ref)]  (IEC 61709 Eq 5, single activation energy; A=1.0, Ea1=0.35 eV, 'cap_ceramic'; T0=313 K)",
+          "label": "pi_T",
+          "value": 2.1803335074048267
+        }
+      ],
+      "pi_U_formula": "pi_U = exp[4.0 * ((U_op/U_rat)^1.0 - 0.5^1.0)]  (IEC 61709 Eq 3, Table 37, 'cap_ceramic'; U_op/U_rat=0.5)",
+      "pi_U_steps": [
+        {
+          "expr": "exp[4.0 * (0.5^1.0 - 0.5^1.0)]",
+          "label": "pi_U",
+          "value": 1.0
+        }
+      ],
+      "pi_u_form": "ratio_cap"
+    },
+    "factors": {
+      "pi_T": 2.1803335074048267,
+      "pi_U": 1.0
+    },
+    "flags": [],
+    "lambda_op": 4.360667014809653,
+    "lambda_ref": 2.0,
+    "modes": [
+      {
+        "label": "Short circuit",
+        "lambda_mode": 3.052466910366757,
+        "mode": "short_circuit",
+        "percent": 70.0
+      },
+      {
+        "label": "Open circuit",
+        "lambda_mode": 0.4360667014809653,
+        "mode": "open_circuit",
+        "percent": 10.0
+      },
+      {
+        "label": "Drift",
+        "lambda_mode": 0.8721334029619306,
+        "mode": "drift",
+        "percent": 20.0
+      }
+    ],
+    "modes_detail": {
+      "ceramic_class": "class1",
+      "component": [
+        "capacitor",
+        "ceramic",
+        "standard"
+      ],
+      "environment": "E2",
+      "environment_applies": false,
+      "mode_group": "a6_ceramic",
+      "modes_norm": "IEC61709",
+      "percent_total": 100.0,
+      "status": "computed",
+      "table": "a6_ceramic_class1"
+    },
+    "modes_norm": "IEC61709",
+    "operating_norm": "IEC61709",
+    "theta_op": 60.0,
+    "theta_op_method": "direct",
+    "theta_ref": 40.0,
+    "theta_ref_method": "table"
+  },
+  "custom_61709_resistor": {
+    "base_norm": "Custom",
+    "detail": {
+      "A": 0.873,
+      "constant_set": "resistor",
+      "ea1": 0.16,
+      "ea2": 0.44,
+      "pi_T_formula": "pi_T = [A*exp(Ea1*z)+(1-A)*exp(Ea2*z)] / [A*exp(Ea1*z_ref)+(1-A)*exp(Ea2*z_ref)]  (IEC 61709 Eq 6; A=0.873, Ea1=0.16 eV, Ea2=0.44 eV; T0=313 K)",
+      "pi_T_steps": [
+        {
+          "expr": "(1/8.616e-05)*(1/313 - 1/353.00)",
+          "label": "z",
+          "value": 4.201798852275279
+        },
+        {
+          "expr": "(1/8.616e-05)*(1/313 - 1/328.00)",
+          "label": "z_ref",
+          "value": 1.6957717166766448
+        },
+        {
+          "expr": "pi_T = [A*exp(Ea1*z)+(1-A)*exp(Ea2*z)] / [A*exp(Ea1*z_ref)+(1-A)*exp(Ea2*z_ref)]  (IEC 61709 Eq 6; A=0.873, Ea1=0.16 eV, Ea2=0.44 eV; T0=313 K)",
+          "label": "pi_T",
+          "value": 1.7811686497982329
+        }
+      ],
+      "pi_U_formula": "pi_U = 1 (resistors have no voltage dependence; Eq 26)",
+      "pi_U_steps": []
+    },
+    "factors": {
+      "pi_T": 1.7811686497982329
+    },
+    "flags": [],
+    "lambda_op": 1.7811686497982329,
+    "lambda_ref": 1.0,
+    "modes": [],
+    "modes_detail": {
+      "modes_norm": "Custom",
+      "reason": "the selected modes norm performs no failure-mode split",
+      "status": "no_modes_norm"
+    },
+    "modes_norm": "Custom",
+    "operating_norm": "IEC61709",
+    "theta_op": 80.0,
+    "theta_op_method": "direct",
+    "theta_ref": 55.0,
+    "theta_ref_method": "table"
+  },
+  "custom_operating": {
+    "base_norm": "Custom",
+    "detail": {
+      "operating": "custom",
+      "source": "user-supplied lambda_op"
+    },
+    "factors": {},
+    "flags": [
+      "Operating failure rate supplied directly (custom); no derating applied."
+    ],
+    "lambda_op": 3.0,
+    "lambda_ref": 1.0,
+    "modes": [],
+    "modes_detail": {
+      "modes_norm": "Custom",
+      "reason": "the selected modes norm performs no failure-mode split",
+      "status": "no_modes_norm"
+    },
+    "modes_norm": "Custom",
+    "operating_norm": "Custom",
+    "theta_op": 0.0,
+    "theta_op_method": "direct",
+    "theta_ref": 0.0,
+    "theta_ref_method": "table"
+  },
+  "iec62380_61709": {
+    "base_norm": "IEC62380",
+    "detail": {
+      "A": 0.999,
+      "constant_set": "cap_paper_metallized_film",
+      "ea1": 0.5,
+      "ea2": 1.59,
+      "pi_T_formula": "pi_T = [A*exp(Ea1*z)+(1-A)*exp(Ea2*z)] / [A*exp(Ea1*z_ref)+(1-A)*exp(Ea2*z_ref)]  (IEC 61709 Eq 6; A=0.999, Ea1=0.5 eV, Ea2=1.59 eV, 'cap_paper_metallized_film'; T0=313 K)",
+      "pi_T_steps": [
+        {
+          "expr": "(1/8.616e-05)*(1/313 - 1/333.00)",
+          "label": "z",
+          "value": 2.227079571851612
+        },
+        {
+          "expr": "(1/8.616e-05)*(1/313 - 1/313.00)",
+          "label": "z_ref",
+          "value": 0.0
+        },
+        {
+          "expr": "pi_T = [A*exp(Ea1*z)+(1-A)*exp(Ea2*z)] / [A*exp(Ea1*z_ref)+(1-A)*exp(Ea2*z_ref)]  (IEC 61709 Eq 6; A=0.999, Ea1=0.5 eV, Ea2=1.59 eV, 'cap_paper_metallized_film'; T0=313 K)",
+          "label": "pi_T",
+          "value": 3.0765766413994915
+        }
+      ],
+      "pi_U_formula": "pi_U = exp[3.45 * ((U_op/U_rat)^1.07 - 0.5^1.07)]  (IEC 61709 Eq 3, Table 37, 'cap_paper_metallized_film'; U_op/U_rat=0.5)",
+      "pi_U_steps": [
+        {
+          "expr": "exp[3.45 * (0.5^1.07 - 0.5^1.07)]",
+          "label": "pi_U",
+          "value": 1.0
+        }
+      ],
+      "pi_u_form": "ratio_cap"
+    },
+    "factors": {
+      "pi_T": 3.0765766413994915,
+      "pi_U": 1.0
+    },
+    "flags": [
+      "Base failure rate 0.1 FIT from IEC 62380 section 10.1 (Fixed plastic, paper, dielectric - RFI suppression (plastic, paper)).",
+      "IEC 62380 section 10.1 covers plastic, paper and RFI-suppression capacitors as ONE type, but IEC 61709 splits them into three leaves with different Table 37 pi_U constants. The base rate (0.1 FIT) is the same for all three; the acceleration behaviour is not. Confirm the leaf that matches the part.",
+      "IEC 62380's thermal-cycling term (and, for non-solid aluminium capacitors, its pi_A self-heating factor) are NOT included: they are separate mechanisms for which IEC 61709 provides no equivalent stress factor. lambda_ref carries the base term only.",
+      "IEC 62380's base rate is TAKEN to be defined at the IEC 61709 reference temperature for the mapped component type. IEC 62380's own pi_t normalisation temperature is not encoded in this build, so the two reference conditions are assumed to coincide rather than verified."
+    ],
+    "lambda_op": 0.30765766413994916,
+    "lambda_ref": 0.1,
+    "modes": [],
+    "modes_detail": {
+      "modes_norm": "Custom",
+      "reason": "the selected modes norm performs no failure-mode split",
+      "status": "no_modes_norm"
+    },
+    "modes_norm": "Custom",
+    "operating_norm": "IEC61709",
+    "theta_op": 60.0,
+    "theta_op_method": "direct",
+    "theta_ref": 40.0,
+    "theta_ref_method": "table"
+  },
+  "manual_source": {
+    "base_norm": "Custom",
+    "detail": {
+      "operating": "manual_source",
+      "source": "lambda_op = lambda_ref * k"
+    },
+    "factors": {
+      "k": 2.0
+    },
+    "flags": [
+      "Manual source: lambda_op = lambda_ref x k; no derating applied."
+    ],
+    "lambda_op": 3.0,
+    "lambda_ref": 1.5,
+    "modes": [],
+    "modes_detail": {
+      "modes_norm": "Custom",
+      "reason": "the selected modes norm performs no failure-mode split",
+      "status": "no_modes_norm"
+    },
+    "modes_norm": "Custom",
+    "operating_norm": "IEC61709",
+    "theta_op": 0.0,
+    "theta_op_method": "direct",
+    "theta_ref": 0.0,
+    "theta_ref_method": "table"
+  }
+}
