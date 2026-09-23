@@ -91,7 +91,28 @@ class OperatingInputs:
     rated_junction_temp: "Optional[float]" = None
     relay: "Optional[dict]" = None
     switch: "Optional[dict]" = None
-    
+
+
+@dataclass(frozen=True)
+class ReferenceConditions:
+    """Where a base rate is defined (spec D19). All None means "not stated":
+    the rate is taken to be defined at whatever reference the operating
+    standard resolves (Custom; IEC 62380 by its recorded assumption)."""
+    theta_ref: Optional[float] = None
+    theta_basis: Optional[str] = None      # which temperature theta_ref is
+    u_ref_ratio: Optional[float] = None    # U_ref / U_max (or U_rat)
+
+
+@dataclass
+class BaseRate:
+    """The BASE axis output, standard-agnostic: the rate, where it is defined,
+    audit flags, and a base-specific detail copied into Breakdown.detail['base']."""
+    lambda_ref: float
+    reference: ReferenceConditions = field(default_factory=ReferenceConditions)
+    flags: list[str] = field(default_factory=list)
+    detail: dict = field(default_factory=dict)
+
+
 ThetaRefMethod = Literal["table", "custom", "inductor_ref"]
 
 
