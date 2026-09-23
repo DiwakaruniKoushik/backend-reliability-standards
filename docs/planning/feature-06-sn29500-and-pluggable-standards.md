@@ -1,6 +1,6 @@
 # Feature 6 — SN 29500 as a third standard, on a pluggable standards architecture
 
-**Status:** 🟢 Spec approved 2026-09-22; implementation plan drafted. The build awaits green-light. This is a living document, updated as the design discussion goes on. Implementation is deferred until green-lit; the build will then run subagent-driven, from the implementation plan in §8.
+**Status:** 🟢 Implemented (backend + frontend), pending end-to-end verification (Task 19). This is a living document, updated as the design discussion goes on.
 _Started 2026-09-22 · Last updated 2026-09-22_
 
 ---

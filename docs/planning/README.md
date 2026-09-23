@@ -25,13 +25,15 @@ _Last updated: 2026-08-31_
 | 3 | Excel Export | ✅ Implemented (backend + frontend) | [feature-03-excel-export.md](feature-03-excel-export.md) |
 | 4 | ReqIF Import/Export | ✅ Implemented (backend + frontend) | [feature-04-reqif-import-export.md](feature-04-reqif-import-export.md) |
 | 5 | Reuse Analysis + No-Sim FMEDA | ✅ Implemented (5A reuse + 5B standards path, backend + frontend) | [feature-05-reuse-and-standards-path.md](feature-05-reuse-and-standards-path.md) |
-| 6 | SN 29500 + pluggable standards architecture | 🟢 Spec approved; plan drafted | [feature-06-sn29500-and-pluggable-standards.md](feature-06-sn29500-and-pluggable-standards.md) |
+| 6 | SN 29500 + pluggable standards architecture | 🟢 Implemented (backend + frontend), pending end-to-end verification (Task 19) | [feature-06-sn29500-and-pluggable-standards.md](feature-06-sn29500-and-pluggable-standards.md) |
 
 ### Implementation notes (what landed where)
 - **Feature 3 (Excel):** `app/services/fmeda_export.py` + `GET .../fmeda/export`; frontend `exportSheet` in `lib/api/fmedaSheet.ts`, Export menu on `FmedaSheetPhase.tsx`, Export button on `FmedaMetricsPhase.tsx`. Tests: `tests/test_fmeda_export.py`.
 - **Feature 4 (ReqIF):** `app/services/reqif_import.py` (uses the `reqif` library) + `POST .../effects/import-reqif`; `app/services/reqif_export.py` (lxml, validated with `reqif validate --use-reqif-schema`) + `GET .../fmeda/export-reqif`; dep `reqif==0.1.0`. Frontend: `importReqif`/`exportReqif`, Actions dropdowns + review modal on `EffectsPhase.tsx`, ReqIF item in the `FmedaSheetPhase.tsx` Export menu. Tests: `tests/test_reqif_import.py`, `tests/test_reqif_export.py`.
 - **Feature 5A (reuse):** `ReliabilityComponentService.import_from_analysis` + `create_computed_component_verbatim` + `POST .../{target}/import-from/{source}`; frontend `importFromAnalysis` + `ReuseAnalysisModal.tsx` wired into `Phase1Base.tsx`. Tests: `tests/test_import_from_analysis.py`.
 - **Feature 5B (standards path)** and **Feature 1 (BOM)** landed in earlier commits (F5B, F1.1, F1.2).
+- **Feature 6 (SN 29500 + pluggable standards, backend):** catalogue `app/standards/catalogue.py` (`GET /standards`); providers `app/standards/providers.py`; SN data `app/engine/data/sn29500/*.yaml` (loader `app/engine/standard_data.py`), namely `base_rates_part{2,3,4}.yaml`, `stress_models.yaml`, `pivot_mapping.yaml`; forms `app/engine/forms.py`; stages `engine/stages/{base,operating}/sn29500.py`; endpoints `GET /failure-rate/base-taxonomy/SN29500`, `GET /failure-rate/operating-taxonomy/SN29500`. Tests: `tests/test_sn29500_*.py` (including `tests/test_sn29500_part2.py`, `tests/test_sn29500_part3.py`, `tests/test_sn29500_active_operating.py`), `tests/test_standard*.py`, `tests/test_legacy_paths_unchanged.py`.
+- **Feature 6 (SN 29500 + pluggable standards, frontend):** `components/reliability-standards/Phase2SpecOperating.tsx` (operating inputs, including supply voltage and drift sensitivity) and `lib/standards/*` (catalogue-driven form helpers).
 
 ## Carry-over sources (other repos)
 - **Old FMEDA** `slikworks-fmeda-backend/` — has BOM upload, MIL-HDBK-217F, and (likely) FMEDA Excel export.
