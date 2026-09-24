@@ -16,10 +16,12 @@ NOT A PerDeckEngine
     read each deck's `.sdf`.
 
 FAILURES ARE EXPLICIT, NEVER A SILENT EMPTY RESULT
-    A deck with no `.sdf`, or whose `.sdf` is missing a requested wave, becomes
-    `SimResult("failed", error=...)`. Downstream, "measured nothing" would read
-    as "fault not detected" -- the worst failure this system can have, because
-    it inflates the very coverage number this service exists to report.
+    A deck with no `.sdf`, or whose `.sdf` is missing a requested wave or
+    carries it with no data points, becomes `SimResult("failed", error=...)`.
+    Downstream, "measured nothing" would read as "fault not detected" -- the
+    worst failure this system can have, because it inflates the very coverage
+    number this service exists to report. A failure is also always PER DECK:
+    nothing one deck's results do can stop the rest of the campaign.
 
 DEVICE CURRENTS WORK -- THE EARLIER "UNSUPPORTED" FINDING WAS A NAMING BUG
     This module used to declare device currents unmeasurable: four probe
@@ -200,6 +202,11 @@ class AltiumEngine:
         with a reason -- an empty-but-"ok" result would read downstream as
         "fault not detected", which is the inflated-coverage failure this
         module exists to prevent.
+
+        Never raises either. Every deck is measured only after the whole
+        session has run, so an exception here would discard the results of
+        every deck Altium already simulated -- one unreadable file must cost
+        its own deck, not the campaign.
         """
         if deck_result is None or not deck_result.ok:
             error = (deck_result.error if deck_result and deck_result.error
@@ -208,6 +215,17 @@ class AltiumEngine:
             return SimResult("failed", error=error, seconds=seconds)
 
         try:
+            return self._measure_sdf(deck_result, signals, tsettle)
+        except Exception as exc:                                  # noqa: BLE001
+            return SimResult(
+                "failed", seconds=deck_result.seconds,
+                error=(f"could not read Altium's results for this deck: "
+                       f"{type(exc).__name__}: {exc}"))
+
+    def _measure_sdf(self, deck_result: DeckResult,
+                     signals: list[MeasurementSignal],
+                     tsettle: float) -> SimResult:
+        try:
             data = read_sdf(deck_result.sdf_path)
         except SdfError as exc:
             return SimResult("failed", error=str(exc),
@@ -215,6 +233,7 @@ class AltiumEngine:
 
         measures: dict[str, float] = {}
         waves: dict[str, tuple[list[float], list[float]]] = {}
+        empty: list[str] = []
         for s in signals:
             try:
                 key = self._current_key(data, s) if s.kind == "i" else s.key()
@@ -223,12 +242,29 @@ class AltiumEngine:
                 return SimResult("failed", error=str(exc),
                                  seconds=deck_result.seconds)
 
+            # Present but empty is not the same as missing: Altium declares
+            # every probed wave even when the analysis stopped before its
+            # first timepoint, and saves the file with `WavePoints: 0`.
+            if len(wave) == 0:
+                empty.append(s.key())
+                continue
+
             x = np.asarray(wave.x, dtype=np.float64)
             y = np.asarray(wave.y, dtype=np.float64)
             for p, v in measure_signal(x, y, PARAMS, tsettle).items():
                 if np.isfinite(v):
                     measures[f"{s.key()}.{p}"] = float(v)
             waves[s.key()] = decimate(x, y)
+
+        if empty:
+            return SimResult(
+                "failed", seconds=deck_result.seconds,
+                error=("Altium could not generate data for this fault: the "
+                       "results file it saved has no data points for "
+                       f"{', '.join(empty)}. The analysis most likely stopped "
+                       "before its first timestep (a fault can leave the "
+                       "circuit with no solvable operating point), so there "
+                       "is nothing to measure."))
 
         raw_bytes = (deck_result.sdf_path.stat().st_size
                     if deck_result.sdf_path and deck_result.sdf_path.exists()

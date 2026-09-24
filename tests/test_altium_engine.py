@@ -160,3 +160,78 @@ def test_a_current_signal_resolves_when_the_caller_passes_the_card_name(tmp_path
 
     assert result.status == "ok", result.error
     assert "i(RR1).dc" in result.measures
+
+
+def test_a_deck_whose_sdf_wave_has_no_points_fails_with_an_explanation(tmp_path):
+    """Altium can save a results file whose waves are declared with
+    `WavePoints: 0` -- the analysis stopped before its first timepoint. That
+    wave is present, so it is not a "missing wave"; it must still become an
+    explicit per-deck failure naming the empty signal, never an exception out
+    of measure_signal and never an "ok" with nothing measured."""
+    from app.services.simulators.altium.batch import DeckResult
+
+    sdf_path = tmp_path / "deck.sdf"
+    _write_sdf(sdf_path, {"v(out)": ([], []), "v(in)": ([0.0, 1e-3], [5.0, 5.0])})
+    deck_result = DeckResult(ran=True, status="ok", sdf_path=sdf_path)
+
+    result = AltiumEngine(exe="X:/fake/X2.exe")._measure(
+        deck_result,
+        [MeasurementSignal(kind="v", a="in"), MeasurementSignal(kind="v", a="out")],
+        tsettle=0.0)
+
+    assert result.status == "failed"
+    assert "no data points" in result.error
+    assert "v(out)" in result.error
+    assert "v(in)" not in result.error
+
+
+def test_an_unreadable_sdf_fails_only_that_deck(tmp_path):
+    """Anything unexpected while reading one deck's results -- here a path
+    that cannot be read as a file, as when Altium still holds it locked --
+    must cost that deck, not raise out of the campaign."""
+    from app.services.simulators.altium.batch import DeckResult
+
+    unreadable = tmp_path / "deck.sdf"
+    unreadable.mkdir()
+    deck_result = DeckResult(ran=True, status="ok", sdf_path=unreadable)
+
+    result = AltiumEngine(exe="X:/fake/X2.exe")._measure(
+        deck_result, [MeasurementSignal(kind="v", a="out")], tsettle=0.0)
+
+    assert result.status == "failed"
+    assert result.error
+
+
+def test_one_deck_without_data_does_not_stop_the_campaign(tmp_path, monkeypatch):
+    """The reported failure: one fault's empty `.sdf` raised out of
+    run_campaign and discarded every other deck the session had already
+    simulated. Every deck must come back with its own result instead."""
+    from app.services.simulators.altium import engine as engine_mod
+    from app.services.simulators.altium.batch import BatchResult, DeckResult
+    from app.services.executors import Deck
+
+    trace = ([0.0, 1e-3], [2.5, 2.5])
+    shapes = {0: {"v(mid)": trace}, 1: {"v(mid)": ([], [])}, 2: {"v(mid)": trace}}
+
+    def fake_simulate_batch(driver, netlists, progress=None):
+        results = {}
+        for fault_id, path in netlists.items():
+            sdf_path = path.with_suffix(".sdf")
+            _write_sdf(sdf_path, shapes[fault_id])
+            results[fault_id] = DeckResult(ran=True, status="ok",
+                                           sdf_path=sdf_path)
+        return BatchResult(results=results)
+
+    monkeypatch.setattr(engine_mod, "simulate_batch", fake_simulate_batch)
+    monkeypatch.setattr(engine_mod, "_x2_pids", lambda: set())
+
+    decks = [Deck(0, "golden", _NO_OUTPUTS), Deck(1, "R1 open", _NO_OUTPUTS),
+             Deck(2, "R2 open", _NO_OUTPUTS)]
+    results = AltiumEngine(exe="X:/fake/X2.exe").run_campaign(
+        decks, tsettle=0.0, signals=[MeasurementSignal(kind="v", a="MID")],
+        workdir=tmp_path)
+
+    assert results[0].status == "ok"
+    assert results[1].status == "failed"
+    assert "no data points" in results[1].error
+    assert results[2].status == "ok"
