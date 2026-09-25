@@ -41,6 +41,7 @@ from app.engine.stages.modes.iec61709_failuremode import (
     required_mode_input,
 )
 from app.engine.taxonomy import all_keys, lookup
+from app.models.factor_model import FactorModelOut, FactorModelsRequest, FactorModelsResponse
 from app.models.failure_rate import (
     BandOut,
     BaseTaxonomyClass,
@@ -61,7 +62,7 @@ from app.models.failure_rate import (
     TaxonomyTechnology,
 )
 from app.services.failure_rate_service import FailureRateService
-from app.standards import catalogue, sn29500_taxonomy
+from app.standards import catalogue, factor_models, sn29500_taxonomy
 
 router = APIRouter(tags=["failure-rate"])
 
@@ -414,3 +415,34 @@ def get_operating_taxonomy(operating_norm: str) -> OperatingTaxonomyResponse:
             for cc, techs in grouped.items()
         ],
     )
+
+
+# ============================================================================
+# FACTOR MODELS (read-only "From the standard" descriptions for the
+# acceleration step, feature 7 D2)
+# ============================================================================
+
+
+@router.post("/failure-rate/factor-models", response_model=FactorModelsResponse)
+def get_factor_models(req: FactorModelsRequest) -> FactorModelsResponse:
+    """Read-only descriptions of each requested part type's acceleration-factor
+    model -- the acceleration step's "From the standard" column (feature 7, D2).
+
+    One entry per requested triple, in request order; an unknown type comes back
+    with found=false instead of failing the whole batch. Only operating norms
+    with a factor model answer (factor_models.SUPPORTED); Custom has none -> 404.
+    Static reference data built from the engine's own constant tables: no auth,
+    like the taxonomy routes."""
+    if req.operating_norm not in factor_models.SUPPORTED:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No factor model for operating norm {req.operating_norm!r}.",
+        )
+    models: list[FactorModelOut] = []
+    for c in req.components:
+        m = factor_models.describe(req.operating_norm,
+                                   (c.component_class, c.technology, c.subtype))
+        models.append(FactorModelOut(**m) if m else FactorModelOut(
+            component_class=c.component_class, technology=c.technology, subtype=c.subtype,
+            found=False, equation="λ_op = λ_ref", note="Unknown part type for this standard."))
+    return FactorModelsResponse(operating_norm=req.operating_norm, models=models)

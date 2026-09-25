@@ -1,6 +1,6 @@
 # Feature 7 — Acceleration factors step: one accordion per factor
 
-**Status:** 📝 Design locked (2026-09-25), implementation plan drafted. This is a living document, updated as the discussion goes on.
+**Status:** 🟡 In progress — backend done (Tasks 1–4).
 _Started 2026-09-25 · Last updated 2026-09-25_
 
 **Mockup (locked):** `SLIKWORKS/_mockups/sbfmeda_acceleration_factors.html`. It is interactive and uses the real SN 29500 / IEC 61709 constants.

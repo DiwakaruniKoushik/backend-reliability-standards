@@ -26,6 +26,7 @@ _Last updated: 2026-08-31_
 | 4 | ReqIF Import/Export | ✅ Implemented (backend + frontend) | [feature-04-reqif-import-export.md](feature-04-reqif-import-export.md) |
 | 5 | Reuse Analysis + No-Sim FMEDA | ✅ Implemented (5A reuse + 5B standards path, backend + frontend) | [feature-05-reuse-and-standards-path.md](feature-05-reuse-and-standards-path.md) |
 | 6 | SN 29500 + pluggable standards architecture | 🟢 Implemented (backend + frontend), verified at the API level and in the browser; per-component warnings shown (D37) | [feature-06-sn29500-and-pluggable-standards.md](feature-06-sn29500-and-pluggable-standards.md) |
+| 7 | Acceleration factors step: one accordion per factor | 🟡 In progress (backend done) | [feature-07-acceleration-factors-redesign.md](feature-07-acceleration-factors-redesign.md) |
 
 ### Implementation notes (what landed where)
 - **Feature 3 (Excel):** `app/services/fmeda_export.py` + `GET .../fmeda/export`; frontend `exportSheet` in `lib/api/fmedaSheet.ts`, Export menu on `FmedaSheetPhase.tsx`, Export button on `FmedaMetricsPhase.tsx`. Tests: `tests/test_fmeda_export.py`.
@@ -34,6 +35,7 @@ _Last updated: 2026-08-31_
 - **Feature 5B (standards path)** and **Feature 1 (BOM)** landed in earlier commits (F5B, F1.1, F1.2).
 - **Feature 6 (SN 29500 + pluggable standards, backend):** catalogue `app/standards/catalogue.py` (`GET /standards`); providers `app/standards/providers.py`; SN data `app/engine/data/sn29500/*.yaml` (loader `app/engine/standard_data.py`), namely `base_rates_part{2,3,4}.yaml`, `stress_models.yaml`, `pivot_mapping.yaml`; forms `app/engine/forms.py`; stages `engine/stages/{base,operating}/sn29500.py`; endpoints `GET /failure-rate/base-taxonomy/SN29500`, `GET /failure-rate/operating-taxonomy/SN29500`. Per-component `warnings` vs method `flags` on every breakdown (D37; `tests/test_breakdown_warnings.py`). Tests: `tests/test_sn29500_*.py` (including `tests/test_sn29500_part2.py`, `tests/test_sn29500_part3.py`, `tests/test_sn29500_active_operating.py`), `tests/test_standard*.py`, `tests/test_legacy_paths_unchanged.py`.
 - **Feature 6 (SN 29500 + pluggable standards, frontend):** `components/reliability-standards/Phase2SpecOperating.tsx` (operating inputs, including supply voltage and drift sensitivity) and `lib/standards/*` (catalogue-driven form helpers).
+- **Feature 7 (acceleration step, backend):** `POST /failure-rate/factor-models`, built by `app/standards/factor_models.py` from the engine's own constant tables (SN `sn.STRESS`; the IEC 61709 family tables) with models in `app/models/factor_model.py`; the BOM import keeps each row's Description as the draft hint `request.bom_description`. Tests: `tests/test_factor_models.py`, `tests/test_factor_models_endpoint.py`, `tests/test_bom_parser.py`.
 
 ## Carry-over sources (other repos)
 - **Old FMEDA** `slikworks-fmeda-backend/` — has BOM upload, MIL-HDBK-217F, and (likely) FMEDA Excel export.
