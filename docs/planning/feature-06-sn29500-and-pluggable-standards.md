@@ -1,7 +1,7 @@
 # Feature 6 — SN 29500 as a third standard, on a pluggable standards architecture
 
 **Status:** 🟢 Implemented (backend + frontend). Verified at the API level (Task 19) and in the browser (2026-09-23: 9 components, 2 negative checks and the IEC 62380 regression all pass). The one defect the browser test found, Q27 (out-of-range flags not shown), is fixed per D37. This is a living document, updated as the design discussion goes on.
-_Started 2026-09-22 · Last updated 2026-09-23_
+_Started 2026-09-22 · Last updated 2026-09-24_
 
 ---
 
@@ -288,6 +288,24 @@ With specs, SN 29500 is data plus two tiny forms. With copied modules, every sta
 - This is **opt-in and flagged, never silent.** The codebase's rule (the Phase 2 `numOrNull` history) is that a blank must never quietly become a number.
 - Reference conditions are **optimistic** for hot or high-voltage parts, which is exactly why they are flagged.
 
+## 5G. Operating-point backfill: bulk temperature plus a golden run (discussion 2026-09-24, follow-on to D28)
+**Direction (user):** the user supplies temperature, with a **bulk edit** that sets one value on many components at once. The operating voltage U_op comes from a **golden (fault-free) run** and is backfilled into the acceleration step, since simulating the nominal circuit needs no failure rates.
+
+**What the type lookup does and does not give.** The SN data gives the *reference* ratio U_ref/U_max (for example 0.5 for film capacitors and 0.8 for non-solid aluminium), the curve constants C₂ and C₃, and U_ref = 5 V for CMOS B. It does **not** give the part's own maximum voltage U_max. That is a rating of the specific part: 63 V for C1, V_CEO for a transistor, the maximum supply for an op-amp. So the ratio U/U_max needs U_op from the golden run **and** U_max from part data (source C in §5F): parsed from the BOM description where present (the test BOM carries "63V", "25V", "50V"), otherwise a rated-voltage column that can be bulk-edited. CMOS B uses the absolute U and needs no U_max.
+
+**Temperature is the component's own, not ambient.** SN's θ₂ is the capacitor or resistor body temperature, or the virtual junction temperature for semiconductors and ICs. For small-signal parts, ambient is close. For power parts, θ_j = θ_amb + P·R_th can be tens of degrees higher, which π_T amplifies. The same golden run can supply P for each part. _Proposal:_ the bulk edit sets the **ambient** θ_amb. θ₂ = θ_amb + P·R_th wherever P (golden run) and R_th (part data) are known. Otherwise θ₂ = θ_amb, with a warning (D37) that ambient was used. The IEC 61709 path already has this "computed" θ_op method.
+
+**What today's code does and does not allow** (`app/services/fault_simulation_service.py`, `fault_plan_service.py`):
+- The golden run exists, but only as deck 0 of a **fault campaign**. The campaign is built from the fault plan, and the plan comes from the failure modes, which exist only after λ_op is computed. So the backfill needs a **standalone operating-point run** that can be triggered from the acceleration step, before any λ exists.
+- The golden run measures only the **requested output signals** used for detection. The backfill needs a different set: the terminal voltage and the power of **every component**, derived from the netlist topology. It is joined to BOM rows by `name == RefDes`, as simulation already is.
+
+**Resulting flow:** upload the BOM → pick the types (λ_ref fills itself) → mapping → acceleration step:
+1. Bulk-set the ambient temperature, quality grade and drift sensitivity on selected rows.
+2. Click *Backfill from golden run*, which fills U_op, P and so θ₂ for every part found in the netlist.
+3. Click *Compute all ready*.
+
+What stays manual: ambient temperature, quality grade, drift sensitivity (never defaulted), and U_max where the BOM does not carry it.
+
 ## 6. Decisions log
 | # | Date | Decision | Why |
 |---|---|---|---|
@@ -353,6 +371,12 @@ With specs, SN 29500 is data plus two tiny forms. With copied modules, every sta
 - **Q25.** Do PLDs with an EPROM / EEPROM / FLASH basis use the special π_T constants (Table 9 names only the memory types)?
 - **Q26.** Is the early-failure factor π_F (Part 2 Table 12, Part 3 Table 9) in scope? It depends on operating time, not a constant rate. _Recommendation: out of scope for a constant-rate FMEDA; record it as a note._ To extract: the base-rate tables and their reference conditions (θ_ref at the junction), the π_U / π_T / π_I models and constants, any complexity bands (transistor / gate / bit counts), and the edition string of each part. Then compare against the existing IEC 61709 `ic` / `discrete_semi` plugins, as §5C.2 did for the passives.
 - ~~**Q27. Surfacing per-component warnings (found in the browser test, 2026-09-23).**~~ → Resolved by D37. Original question: The SN operating stage flags its §5C.4 hold-and-flag cases. Examples: U1 at 2.5 V is held at 3 V (π_U 0.819, which is correct), θ is held at 25 °C, U/U_max is held at the lowest ratio, and an input that was supplied but not used is reported as ignored. But `BreakdownDetails.tsx` has deliberately rendered no `breakdown.flags` since the module was first built. The reason is that the IEC 62380 path fills them with method text that is the same for every part of a type. So the user sees a clamped result with no notice. _Recommendation: add a separate `warnings` list for findings about this one component. The SN stage writes its clamp, out-of-range and ignored-input messages there. The drawer renders them, and the row gets a warning marker. Method notes stay in `flags`, and the legacy paths emit no warnings, so their UI stays as it is. Optionally, the two per-component cases on the IEC 62380 path that are hidden today move into `warnings` as well: θ_op above the rated junction temperature, and a custom θ_ref._
+- **Q28. Bulk temperature (§5G):** does the bulk edit set ambient θ_amb, with θ₂ derived as θ_amb + P·R_th, or θ₂ directly? _Recommendation: ambient, and derive θ₂._
+- **Q29. Source of U_max:** BOM description parsing, a rated-voltage column in the base step, or both? For transistors and op-amps, which rating counts: V_CEO / V_DS,max, or the maximum supply?
+- **Q30. Which voltage the golden run reports per kind of part:** across the terminals for two-terminal parts, V_CE / V_DS for transistors, the supply pin for ICs. And which statistic of the transient: the DC operating point, the mean, or the peak? _Recommendation: peak, as the conservative choice for ripple._
+- **Q31. BOM parts missing from the netlist** (joined by RefDes): they stay manual and carry a warning. Confirm.
+- **Q32. Provenance and re-runs:** each input records whether it was user-entered or backfilled from golden run N. A re-run never overwrites a value the user edited. Confirm.
+- **Q33. Operating modes:** one golden run for the document, or one per mission-profile mode (which would also feed π_W and the duty cycle)?
 - Q8 (parked per D5). How do part identities cross vocabularies? Pairwise mappings (A→B for every pair) or one **pivot vocabulary**, where each standard maps its types to the pivot once?
 - Q9. Reference-condition reconciliation when the base and operating standards differ: renormalise λ_ref (using the operating standard's own π_T between the two θ_refs), or flag, or block?
 - Q10. Fused slots (FIDES-like): confirm that a standard may declare base + operating as inseparable.
