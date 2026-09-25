@@ -436,6 +436,14 @@ class ParsedBomComponent:
         # moment classification finishes, so it is never left implicit.
         request["needs_review"] = self.needs_review
 
+        # The row's free-text Description, kept as a HINT beside the two above.
+        # The acceleration step reads a rated voltage ("63V") and "long life"
+        # from it (feature 7, D10). Not an engine input: FailureRateRequest
+        # ignores it, so it is dropped the first time the row is computed --
+        # by which time any voltage taken from it is in the stored request.
+        if self.description:
+            request["bom_description"] = self.description
+
         return {
             "name": self.name,
             "valueModel": self.value_model,

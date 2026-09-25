@@ -329,3 +329,18 @@ def test_unsupported_file_extension_raises_bom_parse_error():
 def test_empty_csv_raises_bom_parse_error():
     with pytest.raises(BomParseError):
         _parse(_csv_bytes([]), "bom.csv")  # header only, no data rows
+
+
+# --- description hint (feature 7, D10) -----------------------------------------
+
+def test_description_travels_as_a_draft_request_hint():
+    content = _csv_bytes([_row(name="C1", value="100nF", part_type="Capacitor",
+                               desc="Film capacitor MKT 63V")])
+    payload = _parse(content, "bom.csv").components[0].to_draft_payload()
+    assert payload["request"]["bom_description"] == "Film capacitor MKT 63V"
+
+
+def test_blank_description_adds_no_hint():
+    content = _csv_bytes([_row(name="R1")])
+    payload = _parse(content, "bom.csv").components[0].to_draft_payload()
+    assert "bom_description" not in payload["request"]
