@@ -1,6 +1,7 @@
 # Feature 7 — Acceleration factors step: one accordion per factor
 
-**Status:** 🟡 In progress — backend done (Tasks 1–4).
+**Status:** 🟢 Implemented (backend + frontend); verified in the browser (2026-09-25).
+The browser check found one defect: every live preview returned 422, because the stateless `POST /failure-rate` needs the document's `environment`, which the save path stamps server-side. It was fixed in the frontend: both adapters' `build()` now carry `environment`, like the norms.
 _Started 2026-09-25 · Last updated 2026-09-25_
 
 **Mockup (locked):** `SLIKWORKS/_mockups/sbfmeda_acceleration_factors.html`. It is interactive and uses the real SN 29500 / IEC 61709 constants.
