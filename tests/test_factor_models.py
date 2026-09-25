@@ -32,6 +32,8 @@ def test_sn_film_capacitor_model():
     assert _ref(u, "Below 0.1") == "held at 0.1"
     assert _ref(q, "LL") == "π_Q = 1" and _ref(q, "GP") == "π_Q = 2"
     assert w["optional"] is True and _ref(w, "R (this type)") == "0.1"
+    assert _ref(w, "λ (operating)") == "λ_ref · π_T · π_U · π_Q"
+    assert _ref(w, "λ₀ (wait state, θ₀)") == "λ_ref · π_T(θ₀)"
 
 
 def test_sn_resistor_holds_below_25():
@@ -67,6 +69,9 @@ def test_sn_fuse_has_no_stress_factors():
     assert _keys(m) == ["pi_W"]
     assert m["equation"] == "λ_op = λ_ref"
     assert m["note"] == "SN 29500 gives this type no stress factors: λ_op = λ_ref."
+    w = m["factors"][0]
+    assert _ref(w, "λ (operating)") == "λ_ref"
+    assert _ref(w, "λ₀ (wait state, θ₀)") == "λ_ref"
 
 
 def test_every_sn_leaf_is_described():

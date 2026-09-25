@@ -151,10 +151,16 @@ def _sn_model(key: Triple) -> Optional[dict]:
 
     note = None if factors else "SN 29500 gives this type no stress factors: λ_op = λ_ref."
     # pi_W (eq. 4.6) is optional for every SN type: it applies only when the
-    # user says the part is switched off part of the time.
+    # user says the part is switched off part of the time. lambda and lambda_0
+    # are spelled out for THIS type: lambda is the operating rate from the
+    # factors above; lambda_0 is the rate at the wait-state temperature theta_0.
+    lam = "λ_ref" + "".join(f" · {SYMBOL[f['key']]}" for f in factors)
+    lam_0 = "λ_ref · π_T(θ₀)" if model.pi_T else "λ_ref"
     factors.append(_factor(
         "pi_W", "Intermittent operation", "optional · continuous operation unless set",
-        [_ref("R (this type)", _fmt(model.r))], "π_W = W + R·(λ₀/λ)·(1 − W)", optional=True))
+        [_ref("λ (operating)", lam), _ref("λ₀ (wait state, θ₀)", lam_0),
+         _ref("R (this type)", _fmt(model.r))],
+        "π_W = W + R·(λ₀/λ)·(1 − W)", optional=True))
     return _model(key, factors, note)
 
 
