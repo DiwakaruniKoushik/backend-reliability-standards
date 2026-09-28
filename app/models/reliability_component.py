@@ -74,6 +74,7 @@ from typing import Any, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.models.failure_rate import FailureRateBreakdown, FailureRateRequest
+from app.models.part_data import PART_FIELD_KEYS, PartFieldPatch
 
 
 class ComponentStatus(str, Enum):
@@ -229,6 +230,24 @@ class ComponentUpdate(BaseModel):
     )
     request: Optional[FailureRateRequest] = None
     draft_request: Optional[dict[str, Any]] = None
+    part_data: Optional[dict[str, Optional[PartFieldPatch]]] = Field(
+        None,
+        alias="partData",
+        description="field-level patch of the part data a BOM import found "
+                    "(feature 8, D4): {field: {value, evidence?}} sets the field as "
+                    "the user's own (source 'user'); {field: null} deletes it; an "
+                    "absent field is left alone. Orthogonal to request/draft_request.",
+    )
+
+    @field_validator("part_data")
+    @classmethod
+    def _known_part_fields(cls, v):
+        if v is None:
+            return None
+        unknown = sorted(set(v) - set(PART_FIELD_KEYS))
+        if unknown:
+            raise ValueError(f"unknown partData field(s): {unknown}")
+        return v
 
     @field_validator("name")
     @classmethod
@@ -300,5 +319,9 @@ class Component(BaseModel):
     status: ComponentStatus = ComponentStatus.DRAFT
     request: dict[str, Any] = Field(default_factory=dict)
     breakdown: Optional[FailureRateBreakdown] = None
+    # What a BOM import found for this part (feature 8, D4): {field: {value,
+    # source, evidence, confidence, note?, conflict?}}. On the envelope, not in
+    # `request`, so a compute never drops it. {} for rows with no BOM prefill.
+    part_data: dict[str, Any] = Field(default_factory=dict, alias="partData")
     created_at: str = Field(..., alias="createdAt")
     updated_at: str = Field(..., alias="updatedAt")

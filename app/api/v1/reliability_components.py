@@ -1011,6 +1011,11 @@ async def update_component(
             # Passed as Optional: None leaves the stored confirmation alone, while
             # False actively UN-confirms (which is what an override must do).
             mapping_confirmed=body.mapping_confirmed,
+            # Feature 8 (D4): a field-level patch of the BOM part data.
+            part_data=(
+                {k: (p.model_dump() if p is not None else None) for k, p in body.part_data.items()}
+                if body.part_data is not None else None
+            ),
         )
     except (TaxonomyMiss, MissingRequiredInput, ReferenceConditionMismatch, UnsupportedNorm) as exc:
         raise _map_engine_error(exc)

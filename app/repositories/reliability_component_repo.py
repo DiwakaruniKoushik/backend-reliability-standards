@@ -130,6 +130,8 @@ class ReliabilityComponentRepo:
             "status": stored_status,
             "request": doc.get("request", {}),
             "breakdown": breakdown,  # may be None (draft)
+            # BOM prefill part data (feature 8); {} for rows that never had any.
+            "partData": doc.get("partData") or {},
             "createdAt": _iso(doc.get("createdAt")),
             "updatedAt": _iso(doc.get("updatedAt")),
         }
@@ -162,6 +164,7 @@ class ReliabilityComponentRepo:
         quantity: int = 1,
         manufacturer: Optional[str] = None,
         mpn: Optional[str] = None,
+        part_data: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         """Insert a component row. request/breakdown are stored verbatim.
         A draft passes breakdown=None, status='draft'; a computed row passes the
@@ -191,6 +194,7 @@ class ReliabilityComponentRepo:
             "status": status,
             "request": request,
             "breakdown": breakdown,
+            "partData": part_data or {},
             "createdAt": now,
             "updatedAt": now,
         }
@@ -233,6 +237,7 @@ class ReliabilityComponentRepo:
                 "status": d.get("status", "draft"),
                 "request": d.get("request") or {},
                 "breakdown": d.get("breakdown"),
+                "partData": d.get("part_data") or {},
                 "createdAt": now,
                 "updatedAt": now,
             })
@@ -291,6 +296,7 @@ class ReliabilityComponentRepo:
         quantity: Optional[int] = None,
         manufacturer: Optional[str] = None,
         mpn: Optional[str] = None,
+        part_data: Optional[dict[str, Any]] = None,
     ) -> Optional[dict[str, Any]]:
         """Partial update. When the service recomputes (request changed), it
         passes BOTH request and the fresh breakdown (and status='computed') so
@@ -342,6 +348,9 @@ class ReliabilityComponentRepo:
             set_fields["status"] = status
         if breakdown is not self._UNSET:
             set_fields["breakdown"] = breakdown  # may be None (draft)
+        # The service has already merged the patch; this writes the result.
+        if part_data is not None:
+            set_fields["partData"] = part_data
 
         result = await self._col.update_one({"_id": oid}, {"$set": set_fields})
         if result.matched_count == 0:

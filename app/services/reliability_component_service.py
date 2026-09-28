@@ -102,6 +102,7 @@ from app.models.bom_import import BomImport
 from app.models.failure_rate import FailureRateRequest
 from app.models.gerber_import import GerberImport
 from app.models.netlist_import import NetlistImport, NetlistImportListItem
+from app.models.part_data import apply_user_patch
 from app.models.reliability_component import Component
 from app.repositories.bom_import_repo import BomImportRepo
 from app.repositories.effects_repo import EffectsRepo
@@ -1032,6 +1033,7 @@ class ReliabilityComponentService:
         draft_request: Optional[dict] = None,
         value_model: Optional[str] = None,
         mapping_confirmed: Optional[bool] = None,
+        part_data: Optional[dict[str, Optional[dict[str, Any]]]] = None,
     ) -> Optional[Component]:
         """Partial update with three input modes (at most one of request /
         draft_request):
@@ -1060,10 +1062,19 @@ class ReliabilityComponentService:
         # paths to stamp document context, so bind both up front.
         existing = None
         parent = None
-        if request is not None or draft_request is not None:
+        if request is not None or draft_request is not None or part_data is not None:
             existing = await self._components.get(component_id)
-            if existing is not None:
+            if existing is not None and (request is not None or draft_request is not None):
                 parent = await self._docs.get(existing["documentId"])
+
+        # partData (feature 8, D4) is orthogonal to the three modes below, like
+        # value_model: a field-level merge in which the user's value becomes
+        # source "user". Merged here; the repo writes the result verbatim.
+        merged_part_data = None
+        if part_data is not None:
+            if existing is None:
+                return None
+            merged_part_data = apply_user_patch(existing.get("partData"), part_data)
 
         if request is not None:
             # Finalize / recompute path. REPLACE is correct here: `request` is a
@@ -1082,6 +1093,7 @@ class ReliabilityComponentService:
                 status="computed",
                 value_model=value_model,
                 mapping_confirmed=mapping_confirmed,
+                part_data=merged_part_data,
             )
         elif draft_request is not None:
             # Draft-edit path: MERGE partial input into the stored request, stay a
@@ -1124,6 +1136,7 @@ class ReliabilityComponentService:
                 status="draft",
                 value_model=value_model,
                 mapping_confirmed=mapping_confirmed,
+                part_data=merged_part_data,
             )
         else:
             # Metadata-only update: leave breakdown/status/request untouched.
@@ -1133,6 +1146,7 @@ class ReliabilityComponentService:
                 order=order,
                 value_model=value_model,
                 mapping_confirmed=mapping_confirmed,
+                part_data=merged_part_data,
             )
 
         return Component.model_validate(updated) if updated else None
