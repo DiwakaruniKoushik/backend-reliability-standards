@@ -514,6 +514,10 @@ class ReliabilityComponentService:
                 "status": it.get("status", "draft"),
                 # A changed value is a different part: its old part data goes
                 # with the old request (only a BOM import carries new data).
+                # Deliberate for a netlist/gerber re-import too (spec P2): it
+                # never carries part_data, so a changed-value row there resets
+                # to {} exactly like a BOM's -- the old part's provenance must
+                # not survive onto what is now a different physical part.
                 "partData": it.get("part_data") or {},
             }))
             updated_ids.append(old["id"])
@@ -997,8 +1001,13 @@ class ReliabilityComponentService:
                     "status": "computed" if norm_compatible else "draft",
                     # Feature 8: a reused row keeps whatever part data (rule/
                     # AI/user) the source found -- merge_components refreshes
-                    # it the same way a re-import does (D10).
-                    "part_data": row.get("partData"),
+                    # it the same way a re-import does (D10). list_by_document
+                    # always returns partData as a dict ({} when the row never
+                    # had any), so normalise to None: merge_components' same-
+                    # value path treats "no incoming part data" as "nothing to
+                    # refresh" only when this is None, else it would blank out
+                    # an unchanged target row's own partData with {}.
+                    "part_data": row.get("partData") or None,
                 })
             # target exists (checked above), so merge never returns None here.
             merged = await self.merge_components(

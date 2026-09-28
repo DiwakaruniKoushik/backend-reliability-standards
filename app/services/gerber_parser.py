@@ -468,7 +468,7 @@ class GerberParser:
 
 async def parse_gerber_content(file_bytes: bytes, filename: str) -> Dict[str, Any]:
     """Parse Gerber bytes -> JSON-serializable dict (async). The Gerber analog of
-    parse_bom_content / parse_netlist_content; returns BomParseResult.to_dict()
-    so the import-gerber route consumes it exactly like a BOM parse."""
+    parse_netlist_content; returns BomParseResult.to_dict() so the
+    import-gerber route consumes it exactly like a BOM parse."""
     result = await GerberParser().parse(file_bytes, filename)
     return result.to_dict()

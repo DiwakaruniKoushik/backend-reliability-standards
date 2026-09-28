@@ -21,10 +21,17 @@ from app.services.llm_client import LLMNotConfiguredError, complete_json
 
 logger = logging.getLogger(__name__)
 
-BATCH_SIZE = 30          # rows per call (D1 caps it at 60; llm_client times out at 90 s)
-MAX_CONCURRENCY = 4
+BATCH_SIZE = 20          # rows per call (D1 caps it at 60; a batch this size plus ~8000
+                         # output tokens was sitting close to llm_client's 90 s client
+                         # timeout -- final review, item 4)
+MAX_CONCURRENCY = 8
 MAX_TOKENS = 8000
 MAX_EVIDENCE = 200
+#: Overall wall-clock budget for a whole import's AI prefill (final review,
+#: item 4). Past this, unfinished batches are cancelled and their rows fall
+#: back to rules-only; the cancellation is recorded as the outcome's error so
+#: the "partly failed" warning (pipeline.py) fires for them.
+OVERALL_DEADLINE_SECONDS = 150.0
 
 #: The fields Claude may propose, as the prompt describes them. No lambdaRef:
 #: a base rate is typed, never inferred.
@@ -147,7 +154,10 @@ def validate_response(raw: Any, cands: CandidateSet, row_ids: set[str]) -> tuple
     out: dict[str, AiProposal] = {}
     dropped = 0
     for item in items:
-        if not isinstance(item, dict) or item.get("id") not in row_ids:
+        if not isinstance(item, dict):
+            continue
+        row_id = item.get("id")
+        if not isinstance(row_id, str) or row_id not in row_ids:
             continue
         leaf = item.get("leaf")
         if leaf is not None:
@@ -163,8 +173,8 @@ def validate_response(raw: Any, cands: CandidateSet, row_ids: set[str]) -> tuple
                 dropped += 1
             else:
                 fields[key] = ok
-        out[item["id"]] = AiProposal(leaf=leaf, confidence=conf if conf in ("high", "medium", "low") else "low",
-                                     evidence=_evidence(item.get("evidence")), fields=fields)
+        out[row_id] = AiProposal(leaf=leaf, confidence=conf if conf in ("high", "medium", "low") else "low",
+                                 evidence=_evidence(item.get("evidence")), fields=fields)
     return out, dropped
 
 
@@ -179,16 +189,34 @@ async def propose(rows: list[dict[str, Any]], cands: CandidateSet) -> AiOutcome:
         async with gate:
             try:
                 raw = await complete_json(build_prompt(batch), system=system, max_tokens=MAX_TOKENS)
+                # Validation runs inside the try too: a malformed reply shape
+                # (e.g. an "id" that is a list) must only drop THIS batch, not
+                # blow up the whole gather -> enrich -> route chain (D11).
+                return validate_response(raw, cands, {r["id"] for r in batch}), None
             except LLMNotConfiguredError:
                 return None, "ANTHROPIC_API_KEY is not configured"
-            except Exception as e:  # network, rate limit, truncation, bad JSON
+            except Exception as e:  # network, rate limit, truncation, bad JSON, malformed response
                 logger.error("BOM prefill AI batch failed: %s", e)
                 return None, f"AI call failed: {e}"
-            return validate_response(raw, cands, {r["id"] for r in batch}), None
 
     batches = [rows[i:i + BATCH_SIZE] for i in range(0, len(rows), BATCH_SIZE)]
+    tasks = [asyncio.ensure_future(one(b)) for b in batches]
     outcome = AiOutcome({}, used=False)
-    for ok, err in await asyncio.gather(*(one(b) for b in batches)):
+
+    # asyncio.wait_for's own cancel-and-raise would lose whatever batches DID
+    # finish inside the deadline; asyncio.wait with a timeout gives back the
+    # done/pending split directly, so the completed batches' proposals still
+    # count and only the still-running ones are cancelled.
+    done, pending = await asyncio.wait(tasks, timeout=OVERALL_DEADLINE_SECONDS)
+    if pending:
+        for t in pending:
+            t.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        outcome.error = (f"AI prefill timed out after {OVERALL_DEADLINE_SECONDS:g}s "
+                         f"({len(pending)} of {len(tasks)} batches unfinished)")
+
+    for t in done:
+        ok, err = t.result()
         if ok is None:
             outcome.error = outcome.error or err
             continue

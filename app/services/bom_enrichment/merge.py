@@ -201,7 +201,14 @@ def merge_row(row: BomRow, facts: RuleFacts, ai: Optional[AiProposal],
     ai_fields: dict[str, AiField] = ai.fields if ai else {}
     for key in list(rules) + [k for k in ai_fields if k not in rules]:
         r = rules.get(key)
-        if r is not None and not (_scope(key, family, leaf, base_norm, ai=False) and _valid(key, r.value)):
+        if r is not None and not _scope(key, family, leaf, base_norm, ai=False):
+            r = None
+        elif r is not None and not _valid(key, r.value):
+            # D3: an out-of-range rule value is untrusted input too -- it must
+            # be dropped AND noted/counted, not silently discarded (unlike a
+            # plain out-of-scope field, which is simply not applicable here).
+            dropped.append(f"{row.name}: BOM {PART_LABEL.get(key, key)} {fmt(key, r.value)} "
+                           "is out of range and was dropped")
             r = None
         a = ai_fields.get(key)
         if a is not None and not (_scope(key, family, leaf, base_norm, ai=True) and _valid(key, a.value)):

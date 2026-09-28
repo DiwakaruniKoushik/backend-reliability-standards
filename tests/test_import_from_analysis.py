@@ -283,3 +283,42 @@ def test_a_reused_row_keeps_its_part_data(run):
             "value": 50, "source": "user",
             "evidence": "Entered by the user", "confidence": "high"}
     run(body)
+
+
+def test_reuse_onto_unchanged_target_row_keeps_its_part_data(run):
+    """Final-review fix #1: list_by_document always returns partData as a
+    dict ({} for a source row that never had any), so import_from_analysis
+    used to pass that {} straight into merge_components, whose same-value
+    path then ran preserve_user_fields(old, {}) and wiped the TARGET row's
+    own BOM-derived partData and its auto-confirmed mapping on every reuse of
+    an unrelated, unchanged row. Reuse must never refresh partData on the
+    unchanged path."""
+    async def body(db, svc, docs):
+        source = await _make_doc(docs)
+        target = await _make_doc(docs)
+
+        # Target row: BOM-imported earlier, carries a rule-found rating and
+        # an auto-confirmed mapping.
+        await svc.merge_components(document_id=target, incoming=[{
+            "name": "U1", "value": "10k", "request": {}, "status": "draft",
+            "mapping_confirmed": True,
+            "part_data": {"ratedVoltage": {
+                "value": 16, "source": "rule",
+                "evidence": "16V in Value column", "confidence": "high"}},
+        }])
+
+        # Source row: same RefDes, same value, no part data of its own.
+        await svc.create_component(document_id=source, name="U1",
+                                   request=_flash_request(), value_model="10k")
+
+        result = await svc.import_from_analysis(target_id=target, source_id=source)
+        assert result["createdComponents"] == []
+        assert result["updatedComponents"] == []
+        assert result["unchanged"] == 1
+
+        rows = await ReliabilityComponentRepo(db).list_by_document(target)
+        assert rows[0]["partData"]["ratedVoltage"] == {
+            "value": 16, "source": "rule",
+            "evidence": "16V in Value column", "confidence": "high"}
+        assert rows[0]["mappingConfirmed"] is True
+    run(body)

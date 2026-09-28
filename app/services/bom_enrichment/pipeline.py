@@ -49,6 +49,12 @@ def to_bom_row(c: ParsedBomComponent) -> BomRow:
 
 _PREFIX = re.compile(r"[A-Za-z_]+")
 
+#: Cap on each text field sent to the AI (final review, item 5): a BOM
+#: description/manufacturer/etc. field is free text and could be arbitrarily
+#: long, which would bloat the prompt for no gain -- nothing this pipeline
+#: reads needs more than a couple of sentences.
+_AI_FIELD_MAX_CHARS = 300
+
 
 def _ai_payload(c: ParsedBomComponent) -> dict[str, str]:
     """What Claude sees for a row; blanks left out. Also the dedupe key, so it
@@ -61,7 +67,7 @@ def _ai_payload(c: ParsedBomComponent) -> dict[str, str]:
         "power": c.rated_power, "temperature": c.rated_temperature,
         "dielectric": c.dielectric, "package": c.package,
     }
-    return {k: v for k, v in pairs.items() if v}
+    return {k: v[:_AI_FIELD_MAX_CHARS] for k, v in pairs.items() if v}
 
 
 async def enrich(components: Sequence[ParsedBomComponent], *, base_norm: str) -> EnrichmentResult:
@@ -98,4 +104,11 @@ async def enrich(components: Sequence[ParsedBomComponent], *, base_norm: str) ->
     if not outcome.used and asks and cands.items:
         warnings.append(f"BOM prefill ran on rules only ({outcome.error or 'AI unavailable'}); "
                         "rows without a type need review.")
+    elif outcome.used and outcome.error:
+        # Some batches succeeded (aiUsed=True) but at least one failed
+        # (aiError set): the rows in the failed batch(es) still need a
+        # warning, not just a fully-failed prefill (D11).
+        missing = sum(1 for rid in row_ids if rid not in outcome.proposals)
+        warnings.append(f"AI answered only part of the BOM ({outcome.error}): "
+                        f"{missing} rows got rules only.")
     return EnrichmentResult(rows=prefills, summary=summary, warnings=warnings)

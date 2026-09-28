@@ -166,3 +166,6 @@ def test_relay_contact_ratings_and_an_out_of_range_power():
     assert relay.part_data["relayConstruction"]["source"] == "ai"
     big = run("10K", "Resistor 5kW", family="resistor", ai=prop("resistor/metal_film/standard"))
     assert "ratedPower" not in big.part_data
+    # Final review, item 6: an out-of-range RULE value must be counted/noted
+    # (D3), not silently discarded like a merely out-of-scope field.
+    assert any("Rated power" in d and "out of range" in d for d in big.dropped)

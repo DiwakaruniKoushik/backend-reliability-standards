@@ -92,8 +92,8 @@ DRAFT PAYLOAD SHAPE, AND WHY THIS PARSER BUILDS THE `request` DICT ITSELF
     already determined authoritatively.
 
 THIS MODULE DOES NOT TOUCH THE DATABASE
-    `parse()` / `parse_bom_content()` return data; they never create a
-    component, never write a BomImport record. Wiring that up (the
+    `parse()` returns data; it never creates a component, never writes a
+    BomImport record. Wiring that up (the
     import-bom route, calling create_draft_component + record_bom_import per
     row) is a separate change -- this module is the parsing + classification
     layer underneath it, exactly as netlist_parser.py is underneath
@@ -833,21 +833,3 @@ class BomParser:
             warnings.append(
                 f"{len(skipped)} row(s) skipped (missing RefDes/name)."
             )
-
-
-# ============================================================================
-# CONVENIENCE FUNCTION
-# ============================================================================
-
-
-async def parse_bom_content(
-    file_bytes: bytes,
-    filename: str,
-    mapping: Dict[str, str],
-) -> Dict[str, Any]:
-    """Parse BOM bytes -> JSON-serializable dict (async). Mirrors
-    parse_netlist_content's role as the module's single external entry
-    point."""
-    parser = BomParser()
-    result = await parser.parse(file_bytes, filename, mapping)
-    return result.to_dict()

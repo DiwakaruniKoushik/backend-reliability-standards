@@ -251,3 +251,43 @@ def test_a_prefill_failure_never_fails_the_import(client, fake_ai, monkeypatch):
     assert all(c["partData"] == {} for c in body["created"])
     assert body["prefill"]["aiError"] == "BOM prefill failed: odd row"
     assert any("imported without it" in w for w in body["warnings"])
+
+
+def test_ai_payload_truncates_long_text_fields():
+    """Final-review fix #5: _ai_payload caps each text field it sends to the
+    AI at 300 chars, so one runaway BOM description can't bloat the prompt."""
+    import app.services.bom_enrichment.pipeline as pipeline
+    from app.services.bom_parser import ParsedBomComponent
+
+    long_desc = "X" * 500
+    c = ParsedBomComponent(name="C1", value_model="100nF", quantity=1,
+                           manufacturer=None, mpn=None, part_type="Capacitor",
+                           description=long_desc)
+    payload = pipeline._ai_payload(c)
+    assert len(payload["description"]) == 300
+    assert payload["description"] == long_desc[:300]
+
+
+def test_a_partly_failed_ai_run_still_warns(monkeypatch):
+    """Final-review fix #3: when some AI batches succeed and others fail
+    (aiUsed=True, aiError set), a warning must still be added -- not only
+    when the AI is unavailable altogether (aiUsed=False)."""
+    import app.services.bom_enrichment.pipeline as pipeline
+    from app.services.bom_enrichment.ai import AiOutcome, AiProposal
+
+    rows = [["R1", "10K", "Resistor", "Metal film resistor", "Vishay", "MRS25", "1", ""],
+            ["R2", "22K", "Resistor", "A different odd resistor", "Vishay", "MRS26", "1", ""]]
+    parsed = asyncio.run(BomParser().parse(_csv(rows), "bom.csv", MAPPING, classify_with_llm=False))
+
+    async def partial_propose(asks, cands):
+        # One batch answered (asks[0]); the other failed -- exactly the
+        # "some batches succeeded, one didn't" outcome the pipeline must warn
+        # about even though aiUsed is True.
+        return AiOutcome(proposals={asks[0]["id"]: AiProposal(leaf=None, confidence="low", evidence="")},
+                         used=True, error="AI call failed: rate limited")
+
+    monkeypatch.setattr(pipeline.ai, "propose", partial_propose)
+    out = asyncio.run(pipeline.enrich(parsed.components, base_norm="SN29500"))
+    assert out.summary["aiUsed"] is True
+    assert out.summary["aiError"] == "AI call failed: rate limited"
+    assert any("only part of the BOM" in w and "1 rows got rules only" in w for w in out.warnings)
