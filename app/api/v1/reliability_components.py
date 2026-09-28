@@ -79,7 +79,9 @@ from app.models.reliability_component import (
     ComponentDraftCreate,
     ComponentUpdate,
 )
-from app.services.bom_parser import BomParseError, parse_bom_content
+from app.services.bom_enrichment.pipeline import enrich
+from app.services.bom_enrichment.pipeline import skipped as prefill_skipped
+from app.services.bom_parser import BomParseError, BomParser
 from app.services.gerber_parser import GerberParseError, parse_gerber_content
 from app.services.netlist_parser import NetlistParseError, parse_netlist_content
 from app.services.reliability_component_service import ReliabilityComponentService
@@ -459,33 +461,59 @@ async def import_bom(
             detail="`mapping` must be a JSON object of {our_field: their_column}.",
         )
 
+    # The document's base norm decides which leaves a row may become (feature 8).
+    norms = await svc.get_document_norms(document_id)
+    if norms is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Document not found"
+        )
+
     try:
-        parsed = await parse_bom_content(raw, filename, mapping_dict)
+        # classify_with_llm=False: the prefill's own AI call picks the full
+        # leaf, so the class-level classifier would be a second call (D1).
+        result = await BomParser().parse(raw, filename, mapping_dict, classify_with_llm=False)
     except BomParseError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=exc.message
         )
 
+    # BOM PREFILL (feature 8): rules, one batched AI call, the per-row merge.
+    # An AI problem degrades to rules only inside enrich(); anything else the
+    # prefill trips over costs the prefill, never the import (D11).
+    try:
+        enrichment = await enrich(result.components, base_norm=norms.get("baseNorm") or "Custom")
+    except Exception as e:  # noqa: BLE001
+        logger.exception("import-bom: BOM prefill failed: %s", e)
+        enrichment = prefill_skipped(len(result.components), str(e))
+    parsed = result.to_dict()
+
+    incoming = []
+    for payload, pre in zip(parsed["components"], enrichment.rows):
+        request = dict(payload["request"])
+        for key in pre.request_drop:
+            request.pop(key, None)
+        request.update(pre.request_set)
+        incoming.append({
+            "name": payload["name"],
+            "value": payload.get("valueModel"),
+            "request": request,
+            "quantity": payload.get("quantity", 1),
+            "manufacturer": payload.get("manufacturer"),
+            "mpn": payload.get("mpn"),
+            "mapping_confirmed": pre.mapping_confirmed,
+            # None when the prefill failed: an unchanged row keeps its part data.
+            "part_data": pre.part_data if enrichment.ok else None,
+            "fill_unclassified": enrichment.ok,
+            "status": "draft",
+        })
+
     # MERGE the parsed rows into the document by RefDes (one insert_many for new
     # rows + one bulk_write for value-changed rows). A row already present is no
     # longer silently skipped: if its value changed it is UPDATED (old data
     # replaced, computed rows revert to draft), and if it is unchanged it is left
-    # alone. See ReliabilityComponentService.merge_components.
-    merged = await svc.merge_components(
-        document_id=document_id,
-        incoming=[
-            {
-                "name": p["name"],
-                "value": p.get("valueModel"),
-                "request": p["request"],
-                "quantity": p.get("quantity", 1),
-                "manufacturer": p.get("manufacturer"),
-                "mpn": p.get("mpn"),
-                "status": "draft",
-            }
-            for p in parsed["components"]
-        ],
-    )
+    # alone (its part data refreshed, the user's fields kept -- D10). See
+    # ReliabilityComponentService.merge_components.
+    merged = await svc.merge_components(document_id=document_id, incoming=incoming)
     if merged is None:
         # Parent missing -> nothing was created.
         raise HTTPException(
@@ -522,6 +550,8 @@ async def import_bom(
         "computed_cleared": merged["computedCleared"],
         "create_errors": len(errors),
         "skipped": len(skipped),
+        # The prefill's count, not the parser's pre-prefill one (feature 8).
+        "needs_review": enrichment.summary["needsReview"],
     }
 
     # Record the source file's fingerprint, AFTER the rows exist so their ids
@@ -531,7 +561,12 @@ async def import_bom(
     # successful import into an error.
     bom_import_id = None
     duplicate_of = None
-    response_warnings = list(parsed["warnings"])
+    response_warnings = list(parsed["warnings"]) + enrichment.warnings
+    reasons_by_name = {c.name: pre.review_reasons for c, pre in zip(result.components, enrichment.rows)}
+    review_reasons = {
+        c["id"]: reasons_by_name[c["name"]]
+        for c in (created + updated) if reasons_by_name.get(c["name"])
+    }
     try:
         record = await svc.record_bom_import(
             document_id=document_id,
@@ -576,6 +611,9 @@ async def import_bom(
         "bomImportId": bom_import_id,
         "duplicateOf": duplicate_of,
         "statistics": statistics,
+        # Feature 8 (D12): what the prefill did, and why rows need review.
+        "prefill": enrichment.summary,
+        "reviewReasons": review_reasons,
     }
 
 

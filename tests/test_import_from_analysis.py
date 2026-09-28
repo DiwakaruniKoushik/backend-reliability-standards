@@ -261,3 +261,25 @@ def test_missing_document_returns_none(run):
         assert await svc.import_from_analysis(
             target_id=target, source_id=missing) is None
     run(body)
+
+
+def test_a_reused_row_keeps_its_part_data(run):
+    """Feature 8 (task 6 controller ruling): import_from_analysis passes the
+    source row's partData through to merge_components, so a reused computed
+    row keeps whatever part data (including a user override) the source had."""
+    async def body(db, svc, docs):
+        source = await _make_doc(docs)
+        target = await _make_doc(docs)
+        created = await svc.create_component(document_id=source, name="U1",
+                                             request=_flash_request())
+        patched = await svc.update_component(
+            created.id, part_data={"ratedVoltage": {"value": 50}})
+        assert patched.part_data["ratedVoltage"]["source"] == "user"
+
+        result = await svc.import_from_analysis(target_id=target, source_id=source)
+        assert len(result["createdComponents"]) == 1
+        comp = result["createdComponents"][0]
+        assert comp["partData"]["ratedVoltage"] == {
+            "value": 50, "source": "user",
+            "evidence": "Entered by the user", "confidence": "high"}
+    run(body)

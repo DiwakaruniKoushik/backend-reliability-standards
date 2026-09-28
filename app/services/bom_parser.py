@@ -145,7 +145,24 @@ MAPPABLE_FIELDS: Tuple[str, ...] = (
     "manufacturer",
     "mpn",
     "quantity",
+    # Optional rating columns read by the BOM prefill's rules (feature 8, D9).
+    "ratedVoltage",
+    "ratedPower",
+    "ratedTemperature",
+    "dielectric",
+    "package",
+    "lambdaRef",
 )
+
+#: MAPPABLE_FIELDS key -> ParsedBomComponent attribute, for the rating columns.
+_RATING_COLUMNS: Dict[str, str] = {
+    "ratedVoltage": "rated_voltage",
+    "ratedPower": "rated_power",
+    "ratedTemperature": "rated_temperature",
+    "dielectric": "dielectric",
+    "package": "package",
+    "lambdaRef": "lambda_ref",
+}
 
 
 # ============================================================================
@@ -419,6 +436,14 @@ class ParsedBomComponent:
     base_class_source: str = "unresolved"   # "deterministic" | "llm" | "unresolved"
     needs_review: bool = True
     review_reason: Optional[str] = None
+    # Raw text of the optional rating columns (feature 8, D9). Read only by the
+    # BOM prefill's rules; never stored on the component as such.
+    rated_voltage: Optional[str] = None
+    rated_power: Optional[str] = None
+    rated_temperature: Optional[str] = None
+    dielectric: Optional[str] = None
+    package: Optional[str] = None
+    lambda_ref: Optional[str] = None
 
     def to_draft_payload(self) -> Dict[str, Any]:
         """This component -> the draft-component payload the (future) import
@@ -499,7 +524,13 @@ class BomParser:
         file_bytes: bytes,
         filename: str,
         mapping: Dict[str, str],
+        *,
+        classify_with_llm: bool = True,
     ) -> BomParseResult:
+        """classify_with_llm=False skips the class-level Claude classifier
+        (the BOM prefill's own AI call picks the full leaf instead, feature 8
+        D1), and with it the "N need a component type" summary warning, which
+        the prefill summary replaces."""
         logger.info("Parsing BOM: %s", filename)
 
         headers, data_rows = self._read(file_bytes, filename)
@@ -543,6 +574,10 @@ class BomParser:
             manufacturer = _clean(_cell(row, col_for.get("manufacturer")))
             mpn = _clean(_cell(row, col_for.get("mpn")))
             qty = _parse_qty(_cell(row, col_for.get("quantity")))
+            ratings = {
+                attr: _clean(_cell(row, col_for.get(our_field)))
+                for our_field, attr in _RATING_COLUMNS.items()
+            }
 
             if len(designators) > 1:
                 # Grouped/range designators: one payload PER designator,
@@ -559,6 +594,7 @@ class BomParser:
                             mpn=mpn,
                             part_type=part_type,
                             description=description,
+                            **ratings,
                         )
                     )
             else:
@@ -574,6 +610,7 @@ class BomParser:
                         mpn=mpn,
                         part_type=part_type,
                         description=description,
+                        **ratings,
                     )
                 )
 
@@ -599,10 +636,11 @@ class BomParser:
                 comp.review_reason = "pending classification"
                 pending.append(comp)
 
-        if pending:
+        if pending and classify_with_llm:
             await self._classify(pending, warnings)
 
-        self._add_summary_warnings(expanded, skipped, warnings)
+        self._add_summary_warnings(expanded, skipped, warnings,
+                                   include_review=classify_with_llm)
 
         return BomParseResult(components=expanded, skipped=skipped, warnings=warnings)
 
@@ -782,9 +820,11 @@ class BomParser:
         components: List[ParsedBomComponent],
         skipped: List[Dict[str, Any]],
         warnings: List[str],
+        *,
+        include_review: bool = True,
     ) -> None:
         review_n = sum(1 for c in components if c.needs_review)
-        if review_n:
+        if review_n and include_review:
             warnings.append(
                 f"{review_n} component(s) need a component type set manually "
                 "before use."

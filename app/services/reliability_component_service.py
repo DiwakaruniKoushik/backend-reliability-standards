@@ -102,7 +102,7 @@ from app.models.bom_import import BomImport
 from app.models.failure_rate import FailureRateRequest
 from app.models.gerber_import import GerberImport
 from app.models.netlist_import import NetlistImport, NetlistImportListItem
-from app.models.part_data import apply_user_patch
+from app.models.part_data import apply_user_patch, preserve_user_fields
 from app.models.reliability_component import Component
 from app.repositories.bom_import_repo import BomImportRepo
 from app.repositories.effects_repo import EffectsRepo
@@ -140,6 +140,14 @@ def _norm_value(value: Any) -> str:
     trip a needless replace. Deliberately shallow -- true unit equivalence
     ('10nF' == '0.01uF') is out of scope; only textual noise is folded away."""
     return str(value or "").strip().lower()
+
+
+#: Classification hints an import writes before a row has a full triple.
+_PARSED_HINTS = ("parsed_family", "parsed_base_class", "parsed_base_technology")
+
+
+def _has_triple(request: dict) -> bool:
+    return bool(request.get("base_component") or request.get("component"))
 
 
 class ReliabilityComponentService:
@@ -320,6 +328,14 @@ class ReliabilityComponentService:
         )
         return Component.model_validate(created)
 
+    async def get_document_norms(self, document_id: str) -> Optional[dict[str, Any]]:
+        """The document's four immutable context fields, or None if it does not
+        exist. The BOM import reads baseNorm to pick the candidate leaves."""
+        parent = await self._docs.get(document_id)
+        if parent is None:
+            return None
+        return {k: parent.get(k) for k in _NORM_AXES}
+
     async def merge_components(
         self,
         *,
@@ -415,6 +431,7 @@ class ReliabilityComponentService:
                     "status": it.get("status", "draft"),
                     "request": req,
                     "breakdown": it.get("breakdown"),
+                    "part_data": it.get("part_data"),
                 })
                 order_cursor += 1
                 continue
@@ -447,10 +464,36 @@ class ReliabilityComponentService:
                 inc_mpn = it.get("mpn")
                 if inc_mpn not in (None, "") and inc_mpn != old.get("mpn"):
                     patch["mpn"] = inc_mpn
+                # FILL, NEVER OVERWRITE (feature 8). A draft that has no type
+                # yet -- a netlist imported before this BOM -- takes the BOM
+                # prefill's selections. A row that already has a triple keeps
+                # its classification, as the merge rule says. Sources are not
+                # parts and are never filled.
+                old_req = old.get("request") or {}
+                if (it.get("fill_unclassified") and _has_triple(req)
+                        and old.get("status") != "computed"
+                        and not _has_triple(old_req) and not old_req.get("source_kind")):
+                    filled = {k: v for k, v in old_req.items() if k not in _PARSED_HINTS}
+                    filled.update(req)
+                    patch["request"] = filled
+                    patch["mappingConfirmed"] = bool(it.get("mapping_confirmed", False))
+                # partData refresh (D10): the new BOM's fields, the user's kept.
+                # Derived data only -- on its own it does not make the row
+                # "updated" (a re-upload would otherwise light up every row).
+                pd_only = None
+                if it.get("part_data") is not None:
+                    new_pd = preserve_user_fields(old.get("partData"), it["part_data"])
+                    if new_pd != (old.get("partData") or {}):
+                        if patch:
+                            patch["partData"] = new_pd
+                        else:
+                            pd_only = {"partData": new_pd}
                 if patch:
                     to_update.append((old["id"], patch))
                     updated_ids.append(old["id"])
                 else:
+                    if pd_only:
+                        to_update.append((old["id"], pd_only))
                     unchanged += 1
                 continue
 
@@ -469,6 +512,9 @@ class ReliabilityComponentService:
                 "request": req,
                 "breakdown": it.get("breakdown"),   # None clears (draft) for BOM/netlist
                 "status": it.get("status", "draft"),
+                # A changed value is a different part: its old part data goes
+                # with the old request (only a BOM import carries new data).
+                "partData": it.get("part_data") or {},
             }))
             updated_ids.append(old["id"])
 
@@ -949,6 +995,10 @@ class ReliabilityComponentService:
                     "mapping_confirmed": bool(row.get("mappingConfirmed", False)),
                     "breakdown": row.get("breakdown") if norm_compatible else None,
                     "status": "computed" if norm_compatible else "draft",
+                    # Feature 8: a reused row keeps whatever part data (rule/
+                    # AI/user) the source found -- merge_components refreshes
+                    # it the same way a re-import does (D10).
+                    "part_data": row.get("partData"),
                 })
             # target exists (checked above), so merge never returns None here.
             merged = await self.merge_components(

@@ -344,3 +344,25 @@ def test_blank_description_adds_no_hint():
     content = _csv_bytes([_row(name="R1")])
     payload = _parse(content, "bom.csv").components[0].to_draft_payload()
     assert "bom_description" not in payload["request"]
+
+# --- rating columns + classify_with_llm (feature 8) ----------------------------
+
+def test_rating_columns_are_read_when_mapped():
+    buf = io.StringIO()
+    writer = csv_module.writer(buf)
+    writer.writerow(HEADERS + ["Voltage", "Dielectric"])
+    writer.writerow(_row(name="C1", value="100nF", part_type="Capacitor") + ["50V", "X7R"])
+    mapping = {**MAPPING, "ratedVoltage": "Voltage", "dielectric": "Dielectric"}
+    [c] = _parse(buf.getvalue().encode("utf-8"), "bom.csv", mapping).components
+    assert (c.rated_voltage, c.dielectric, c.rated_power) == ("50V", "X7R", None)
+    assert "rated_voltage" not in c.to_draft_payload()["request"]   # never stored as such
+
+
+def test_classify_with_llm_false_never_calls_the_classifier(monkeypatch):
+    fake = stub_llm(monkeypatch, [])
+    fake.prompt = None
+    content = _csv_bytes([_row(name="U9", value="X", part_type="Widget")])
+    result = asyncio.run(BomParser().parse(content, "bom.csv", MAPPING, classify_with_llm=False))
+    assert fake.prompt is None
+    assert result.components[0].needs_review is True
+    assert not any("need a component type" in w for w in result.warnings)

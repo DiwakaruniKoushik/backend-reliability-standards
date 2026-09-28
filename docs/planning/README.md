@@ -27,6 +27,7 @@ _Last updated: 2026-08-31_
 | 5 | Reuse Analysis + No-Sim FMEDA | ✅ Implemented (5A reuse + 5B standards path, backend + frontend) | [feature-05-reuse-and-standards-path.md](feature-05-reuse-and-standards-path.md) |
 | 6 | SN 29500 + pluggable standards architecture | 🟢 Implemented (backend + frontend), verified at the API level and in the browser; per-component warnings shown (D37) | [feature-06-sn29500-and-pluggable-standards.md](feature-06-sn29500-and-pluggable-standards.md) |
 | 7 | Acceleration factors step: one accordion per factor | 🟢 Implemented (backend + frontend) | [feature-07-acceleration-factors-redesign.md](feature-07-acceleration-factors-redesign.md) |
+| 8 | BOM upload pre-fills everything up to the failure modes | 🟡 Backend implemented (rules + batched Claude + merge; `partData` on the envelope) | [feature-08-bom-prefill.md](feature-08-bom-prefill.md) |
 
 ### Implementation notes (what landed where)
 - **Feature 3 (Excel):** `app/services/fmeda_export.py` + `GET .../fmeda/export`; frontend `exportSheet` in `lib/api/fmedaSheet.ts`, Export menu on `FmedaSheetPhase.tsx`, Export button on `FmedaMetricsPhase.tsx`. Tests: `tests/test_fmeda_export.py`.
@@ -39,6 +40,7 @@ _Last updated: 2026-08-31_
 - **Feature 7 (acceleration step, frontend):**
   - `components/reliability-standards/acceleration/AccelerationStep.tsx` replaces `Phase2Operating.tsx` and `Phase2SpecOperating.tsx`. It includes Edit and Table (all), accordions per factor, live previews and bulk θ / grade / drift.
   - The pure logic lives in `lib/acceleration/*.ts`, with unit tests run by `npm run test:unit`.
+- **Feature 8 (BOM prefill):** `app/services/bom_enrichment/` (`rules`, `candidates`, `ai`, `merge`, `pipeline`) runs inside `POST .../components/import-bom`; part data persists as the envelope's `partData` (`app/models/part_data.py`), patchable via `PATCH /components/{id}`. Tests: `tests/test_bom_*.py`, `tests/test_part_data.py`.
 
 ## Carry-over sources (other repos)
 - **Old FMEDA** `slikworks-fmeda-backend/` — has BOM upload, MIL-HDBK-217F, and (likely) FMEDA Excel export.
