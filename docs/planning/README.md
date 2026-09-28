@@ -27,7 +27,7 @@ _Last updated: 2026-08-31_
 | 5 | Reuse Analysis + No-Sim FMEDA | ✅ Implemented (5A reuse + 5B standards path, backend + frontend) | [feature-05-reuse-and-standards-path.md](feature-05-reuse-and-standards-path.md) |
 | 6 | SN 29500 + pluggable standards architecture | 🟢 Implemented (backend + frontend), verified at the API level and in the browser; per-component warnings shown (D37) | [feature-06-sn29500-and-pluggable-standards.md](feature-06-sn29500-and-pluggable-standards.md) |
 | 7 | Acceleration factors step: one accordion per factor | 🟢 Implemented (backend + frontend) | [feature-07-acceleration-factors-redesign.md](feature-07-acceleration-factors-redesign.md) |
-| 8 | BOM upload pre-fills everything up to the failure modes | 🟡 Backend implemented (rules + batched Claude + merge; `partData` on the envelope) | [feature-08-bom-prefill.md](feature-08-bom-prefill.md) |
+| 8 | BOM upload pre-fills everything up to the failure modes | 🟢 Implemented (backend + frontend) | [feature-08-bom-prefill.md](feature-08-bom-prefill.md) |
 
 ### Implementation notes (what landed where)
 - **Feature 3 (Excel):** `app/services/fmeda_export.py` + `GET .../fmeda/export`; frontend `exportSheet` in `lib/api/fmedaSheet.ts`, Export menu on `FmedaSheetPhase.tsx`, Export button on `FmedaMetricsPhase.tsx`. Tests: `tests/test_fmeda_export.py`.

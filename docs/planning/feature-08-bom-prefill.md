@@ -1,6 +1,6 @@
 # Feature 8 — BOM upload pre-fills everything up to the failure modes
 
-**Status:** 📝 Design approved (2026-09-28). Implementation authorised in the same message.
+**Status:** 🟢 Implemented (2026-09-28), verified at the API level (live key) and in the browser.
 _Started 2026-09-28 · Last updated 2026-09-28_
 
 **Plan:** [`docs/superpowers/plans/2026-09-28-bom-prefill.md`](../superpowers/plans/2026-09-28-bom-prefill.md)
