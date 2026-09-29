@@ -152,6 +152,17 @@ class Dialect(Protocol):
     def strip_analyses(self, netlist: str) -> tuple[str, list[str]]:
         """Remove directives that must not survive injection; report them."""
 
+    def op_point_names(self, kind: str, card: str, pin_labels: list[str],
+                        pin_names_known: bool) -> dict:
+        """Feature 10: the output-request expressions and wave names a golden
+        run needs for one part's operating point, in this dialect's own
+        spelling. `kind` is one of "two"/"bjt"/"fet"/"ic"; `pin_labels` are
+        the probe's node roles (or pin labels, for an "ic" probe). Returns
+        `{"requests": [...], "currents": {role: wave}, "power": wave | None}`
+        -- `requests` are written into the deck, `currents`/`power` are the
+        wave names the simulator's own output uses those requests to
+        produce, compared lower-case."""
+
 
 @runtime_checkable
 class Engine(Protocol):

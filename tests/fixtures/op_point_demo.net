@@ -1,0 +1,22 @@
+* tests/fixtures/op_point_demo.net -- feature 10 golden-run fixture
+V1 vcc 0 12
+V2 in 0 SINE(2 1 1k)
+R1 vcc c 1k
+C1 vcc 0 10u
+Q1 c b 0 QN
+R2 in b 10k
+M1 vcc g s s NM
+R3 s 0 100
+V3 g 0 5
+D1 vcc dk DX
+R4 dk 0 2k
+XU1 vcc 0 a LOAD
+.subckt LOAD VCC GND OUT
+Rl VCC OUT 500
+Ro OUT GND 500
+.ends LOAD
+.model QN NPN(BF=100)
+.model NM NMOS(VTO=2 KP=1m)
+.model DX D
+.tran 0 5m 0 5u
+.end

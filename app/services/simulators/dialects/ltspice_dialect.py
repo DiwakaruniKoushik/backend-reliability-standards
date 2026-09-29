@@ -56,3 +56,16 @@ class LTspiceDialect:
 
     def strip_analyses(self, netlist: str) -> tuple[str, list[str]]:
         return strip_simulation_directives(netlist)
+
+    def op_point_names(self, kind, card, pin_labels, pin_names_known):
+        """Feature 10: LTspice .save names. Power is computed from v*i (no power
+        wave). A subcircuit pin current is written only with save-all (spec 2),
+        as Ix(card:pin), so it is never a .save request."""
+        cur = {"two": {"a": f"I({card})"},
+               "bjt": {"c": f"Ic({card})", "b": f"Ib({card})"},
+               "fet": {"d": f"Id({card})"}}.get(kind)
+        if cur is None:   # ic
+            cur = ({lab: f"Ix({card.lower()}:{lab})" for lab in pin_labels}
+                   if pin_names_known else {})
+            return {"requests": [], "currents": cur, "power": None}
+        return {"requests": list(cur.values()), "currents": cur, "power": None}

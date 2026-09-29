@@ -283,3 +283,29 @@ class AltiumDialect:
         else:
             lines = lines + probes
         return "\n".join(lines) + "\n", removed
+
+    def op_point_names(self, kind, card, pin_labels, pin_names_known):
+        """Feature 10: Altium .PLOT expressions against the SCHEMATIC designator,
+        and the .sdf wave names they produce (verified 2026-09-29, spec 2).
+        Altium computes device power itself ([p]); it exposes nothing for a
+        subcircuit instance."""
+        sch = self.to_schematic(card)
+        low = sch.lower()
+        if kind == "two":
+            if sch[:1].upper() == "D":     # a diode's current is its [id] parameter: i(D1) is not written
+                return {"requests": [f"{sch}[id]", f"{sch}[p]"],
+                        "currents": {"a": f"id({low})"}, "power": f"p({low})"}
+            return {"requests": [f"i({sch})", f"{sch}[p]"],
+                    "currents": {"a": f"i({low})"}, "power": f"p({low})"}
+        if kind == "bjt":
+            return {"requests": [f"{sch}[ic]", f"{sch}[ib]", f"{sch}[p]"],
+                    "currents": {"c": f"ic({low})", "b": f"ib({low})"}, "power": f"p({low})"}
+        if kind == "fet":
+            return {"requests": [f"{sch}[id]", f"{sch}[p]"],
+                    "currents": {"d": f"id({low})"}, "power": f"p({low})"}
+        return {"requests": [], "currents": {}, "power": None}
+
+    def request_expressions(self, netlist: str, exprs: list[str]) -> str:
+        """Feature 10: probe raw expressions (e.g. Q1[ic]) the way request_outputs
+        probes signals -- additive and idempotent."""
+        return _ensure_probed(netlist, list(exprs))
