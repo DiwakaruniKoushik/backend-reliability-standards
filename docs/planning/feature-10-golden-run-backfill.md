@@ -1,7 +1,7 @@
 # Feature 10 — Operating-point backfill from the golden run
 
 **Status:** 🔍 Investigation (2026-09-29). Questions in §7 are to be settled before a spec and plan.
-_Started 2026-09-29 · Last updated 2026-09-29_
+_Started 2026-09-29 · Last updated 2026-09-29 (Q1, Q3, Q4 decided)_
 
 **Follows:** feature 9 (failure modes from the type; the fault simulation now runs before Acceleration). **Origin:** feature 6 §5G and Q28–Q33.
 
@@ -85,13 +85,13 @@ Right, and the two are separate:
 The golden deck already runs as deck 0 of every campaign, and feature 9 places the simulation before Acceleration. Proposal: **deck 0 carries the operating-point signal set** (§4). Add a **"golden run only"** start: a campaign with zero faults and no detection signals required. A user who only wants the backfill then doesn't have to choose faults or measures first. One mechanism, not two.
 
 ## 7. Questions to settle
-- **Q1. The statistic per quantity.**
+- ~~**Q1. The statistic per quantity.**~~ → **Decided 2026-09-29: peak |U|** for voltage stress (user: "Peak |U|"). Averages stay for IC supply, LED current and power; lamps use rms. Original question:
   - Voltage stress (capacitors, transistors, regulators): peak |U| (conservative; it includes the ripple peak) or average? _Recommendation: peak._
   - IC supply, LED current and power: average.
   - Lamp voltage: rms.
 - **Q2. IC supply pins.** Take pin names from an inline `.subckt` (VCC / VDD / V+ / VS+ against GND / VSS / VEE / V−). Otherwise use the highest minus the lowest pin average, flagged "check". _Recommendation: that order, with the user able to pick._
-- **Q3. IC power, for θ_j** (Σ V_pin·I_pin). This needs pin names, available for inline subcircuits in LTspice. In v1, or later? _Recommendation: v1 for inline subcircuits; otherwise θ_j stays manual._
-- **Q4. The thermal data behind θ₂ = θ_U + P·R_th.** R_th (and θ_br for SN resistors) are not BOM fields today. Options:
+- ~~**Q3. IC power, for θ_j**~~ → **Decided 2026-09-29: yes, in v1, for inline subcircuits** (LTspice, pin names known). Otherwise θ_j stays manual with a note. Original question: IC power (Σ V_pin·I_pin). This needs pin names, available for inline subcircuits in LTspice. In v1, or later? _Recommendation: v1 for inline subcircuits; otherwise θ_j stays manual._
+- ~~**Q4. The thermal data behind θ₂ = θ_U + P·R_th.**~~ → **Decided 2026-09-29: user input only** (user: "User input only"). R_th (and θ_br for SN resistors) are typed per part, with bulk edit. Without them, θ₂ = θ_U and a warning. No new BOM fields and no AI estimate. Original question: R_th (and θ_br for SN resistors) are not BOM fields today. Options:
   - (a) add `thermalResistance` and `deratingKnee` to part data: a BOM column, plus Claude from package and MPN, tagged `ai`;
   - (b) user-only.
   With neither, θ₂ = θ_U and a warning (as §5G proposed). _Recommendation: (a)._
