@@ -113,6 +113,22 @@ def effective_failure_mode(request: dict, part_data: Optional[dict]) -> tuple[di
     return fm, sources
 
 
+def merge_added(modes: list[dict[str, Any]], added: list[dict[str, Any]],
+                lambda_op: float) -> list[dict[str, Any]]:
+    """Append the user's added modes, rescaled to lambda_op, skipping any mode
+    key the split already has (D7)."""
+    have = {str(m.get("mode")) for m in modes}
+    out = list(modes)
+    for a in added or []:
+        key = str(a.get("mode") or "")
+        if not key or key in have:
+            continue
+        pct = float(a.get("percent") or 0.0)
+        out.append({**a, "lambda_mode": lambda_op * pct / 100.0})
+        have.add(key)
+    return out
+
+
 _NO_COMPONENT_FLAG = (
     "No failure-mode split: a mode split is selected by the component's type, and "
     "this row carries no component type (a directly-supplied lambda_op or a manual "
@@ -299,3 +315,35 @@ class FailureModesService:
                          modes=rows + [a for a in extra if a.mode not in have],
                          mode_group=res.detail.get("mode_group"), mode_input=mode_input,
                          reason=res.detail.get("reason"))
+
+    def resplit(self, breakdown: dict[str, Any], failure_mode: dict[str, Any], *,
+                environment: Optional[str], modes_norm: str,
+                component: Optional[tuple[str, str, str]],
+                added: list[dict[str, Any]]) -> dict[str, Any]:
+        """Re-split a computed row's STORED lambda_op after its mode input changed
+        (D5). No operating recompute. Added modes are kept, rescaled."""
+        out = dict(breakdown)
+        lam = float(out.get("lambda_op") or 0.0)
+        warnings = [w for w in (out.get("warnings") or []) if "Failure-modes step" not in w]
+        modes: list[dict[str, Any]] = []
+        detail: dict[str, Any] = dict(out.get("modes_detail") or {})
+        if component is not None and self.supports(modes_norm) and modes_norm not in self._NO_SPLIT_NORMS:
+            try:
+                res = compute_failure_modes(
+                    component_class=component[0], technology=component[1], subtype=component[2],
+                    lambda_op=lam, environment=environment,
+                    **{k: failure_mode.get(k) for k in DISCRIMINATORS})
+                modes = [{"mode": m.mode, "label": m.label, "percent": m.percent,
+                          "lambda_mode": m.lambda_mode} for m in res.modes]
+                detail = {**res.detail, "modes_norm": modes_norm}
+            except MissingRequiredInput as exc:
+                if exc.field_name not in DISCRIMINATORS:
+                    raise
+                detail = {"status": "needs_input", "input": exc.field_name,
+                          "modes_norm": modes_norm, "reason": exc.reason}
+                warnings.append(f"No failure-mode split yet: {exc.reason} λ_op is unaffected; "
+                                "set it on the Failure-modes step.")
+        out["modes"] = merge_added(modes, added, lam)
+        out["modes_detail"] = detail
+        out["warnings"] = warnings
+        return out

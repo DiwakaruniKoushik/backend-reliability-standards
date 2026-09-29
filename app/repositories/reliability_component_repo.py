@@ -132,6 +132,8 @@ class ReliabilityComponentRepo:
             "breakdown": breakdown,  # may be None (draft)
             # BOM prefill part data (feature 8); {} for rows that never had any.
             "partData": doc.get("partData") or {},
+            # User-added failure modes (feature 9, D7); [] for rows that never had any.
+            "addedModes": doc.get("addedModes") or [],
             "createdAt": _iso(doc.get("createdAt")),
             "updatedAt": _iso(doc.get("updatedAt")),
         }

@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1 import (
     effects,
+    failure_modes,
     failure_rate,
     fault_simulation,
     fmeda_sheet,
@@ -61,6 +62,9 @@ app.include_router(effects.router, prefix="/api/v1", tags=["reliability-standard
 # The FMEDA form sheet: failure modes judged against system effects.
 app.include_router(fmeda_sheet.router, prefix="/api/v1",
                    tags=["reliability-standards"])
+# Feature 9: the Failure-modes step -- every row's modes before lambda, and
+# setting a mode-only input (a draft merge, or a computed row's re-split).
+app.include_router(failure_modes.router, prefix="/api/v1", tags=["reliability-standards"])
 
 
 @app.get("/")
