@@ -46,6 +46,7 @@ from app.repositories.netlist_import_repo import NetlistImportRepo
 from app.repositories.reliability_component_repo import ReliabilityComponentRepo
 from app.repositories.reliability_document_repo import ReliabilityDocumentRepo
 from app.repositories.runner_repo import RunnerRepo
+from app.services.effective_components import effective_components
 from app.services.executors import AgentExecutor, LocalExecutor
 from app.services.fault_plan_service import FaultPlanService
 from app.services.fault_simulation_service import (
@@ -274,12 +275,16 @@ async def build_plan(
     db=Depends(get_db),
 ) -> FaultPlan:
     _doc, netlist, import_id = await _load_context(db, document_id)
-    components = await ReliabilityComponentRepo(db).list_by_document(document_id)
-    return _PLANNER.build(
+    components, pending = effective_components(
+        await ReliabilityComponentRepo(db).list_by_document(document_id),
+        environment=_doc.get("environment"), modes_norm=_doc.get("modesNorm", "Custom"))
+    plan = _PLANNER.build(
         document_id=document_id, components=components, netlist_text=netlist,
         netlist_import_id=import_id, supply_net=supply_net,
         require_confirmed=require_confirmed,
     )
+    plan.pending_modes = pending
+    return plan
 
 
 @router.get("/reliability-standards/{document_id}/simulation/measurables")
@@ -403,12 +408,15 @@ async def start_simulation(
     use_runner = settings.PREFER_RUNNER or _discover_locally(resolved_spec) is None
     runner_id = await _choose_runner(db, user, resolved_spec) if use_runner else None
 
-    components = await ReliabilityComponentRepo(db).list_by_document(document_id)
+    components, pending = effective_components(
+        await ReliabilityComponentRepo(db).list_by_document(document_id),
+        environment=doc.get("environment"), modes_norm=doc.get("modesNorm", "Custom"))
     plan = _PLANNER.build(
         document_id=document_id, components=components, netlist_text=netlist,
         netlist_import_id=import_id, supply_net=request.supply_net,
         require_confirmed=request.require_confirmed,
     )
+    plan.pending_modes = pending
     if not plan.faults:
         raise HTTPException(
             409,

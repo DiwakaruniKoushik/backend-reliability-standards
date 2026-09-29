@@ -100,6 +100,10 @@ class FaultPlan(BaseModel):
 
     warnings: list[str] = Field(default_factory=list)
 
+    #: Distinct (component, mode) pairs planned from a draft's type, whose lambda
+    #: is not known yet (feature 9, D9). Their faults carry lambda 0 until then.
+    pending_modes: int = Field(0, alias="pendingModes")
+
     @property
     def injectable_share(self) -> float:
         """Fraction of the document's failure rate a simulation can examine."""
