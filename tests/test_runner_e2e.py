@@ -480,3 +480,58 @@ def test_a_runner_advertising_altium_is_reported_available(server):
     assert by_name["altium"]["runsOn"] == "runner"
     assert by_name["altium"]["runner"]["hostname"] == "altium-box"
     assert by_name["altium"]["runner"]["version"] == "26.10.1.6"
+
+
+# --- the runner's execution of a job carrying opPoint (feature 10, D6) -------
+#
+# The HTTP path above (`runner_result`) never sends `opPoint` -- nothing wires
+# the probes into a dispatched campaign yet, that is a later task -- so these
+# two exercise the piece THIS task owns directly: the same `execute_job` a
+# real runner calls when it pulls a job off the wire, fed a job dict the way
+# the server would build one.
+
+def test_execute_job_returns_op_point_for_the_golden_deck(tmp_path):
+    """A job carrying opPoint gets a row whose opPoint is filled in."""
+    if find_ltspice() is None:
+        pytest.skip("LTspice not installed")
+
+    from app.services.operating_point.probes import build_probes
+    from app.services.simulators.registry import get
+    from runner.jobrunner import execute_job
+
+    probes, save_all = build_probes(NET, get("ltspice").dialect)
+    job = {
+        "jobId": "op-point-job",
+        "decks": [{"faultId": 0, "label": "golden", "netlist": NET}],
+        "tsettle": 5e-4,
+        "signals": [{"kind": "v", "a": "nled"}],
+        "opPoint": [p.model_dump(by_alias=True) for p in probes],
+        "opPointSaveAll": save_all,
+    }
+    rows = execute_job(job, find_ltspice(), tmp_path)
+    assert len(rows) == 1 and rows[0]["status"] == "ok", rows[0].get("error")
+    assert "Rs" in rows[0]["opPoint"], rows[0]["opPoint"]
+
+
+def test_execute_job_without_op_point_still_completes(tmp_path):
+    """An old-style job with no opPoint key at all still runs fine.
+
+    This is the additive-keys guarantee: a job built before feature 10 (or by
+    an unrelated caller that never learned about probes) has no `opPoint` key,
+    and `execute_job` must not KeyError on it or add an opPoint the caller
+    never asked for.
+    """
+    if find_ltspice() is None:
+        pytest.skip("LTspice not installed")
+
+    from runner.jobrunner import execute_job
+
+    job = {
+        "jobId": "no-op-point-job",
+        "decks": [{"faultId": 0, "label": "golden", "netlist": NET}],
+        "tsettle": 5e-4,
+        "signals": [{"kind": "v", "a": "nled"}],
+    }
+    rows = execute_job(job, find_ltspice(), tmp_path)
+    assert len(rows) == 1 and rows[0]["status"] == "ok", rows[0].get("error")
+    assert "opPoint" not in rows[0]

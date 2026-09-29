@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from app.models.fault_simulation import MeasurementSignal
+from app.models.operating_point import OpProbe
 from app.services.executors import Deck, LocalExecutor
 from app.services.simulators.registry import DEFAULT_SIMULATOR, get
 
@@ -36,6 +37,13 @@ def _decks(job: dict[str, Any]) -> list[Deck]:
 
 def _signals(job: dict[str, Any]) -> list[MeasurementSignal]:
     return [MeasurementSignal.model_validate(s) for s in job.get("signals") or []]
+
+
+def _op_probes(job: dict[str, Any]) -> list[OpProbe]:
+    # Feature 10 D6: absent on a job from before this feature -- `job.get`
+    # returns nothing, this returns [], and LocalExecutor treats an empty
+    # list the same as no probes at all.
+    return [OpProbe.model_validate(p) for p in job.get("opPoint") or []]
 
 
 def execute_job(job: dict[str, Any], exe: str, work_root: Path,
@@ -62,6 +70,8 @@ def execute_job(job: dict[str, Any], exe: str, work_root: Path,
             decks,
             tsettle=float(job.get("tsettle") or 0.0),
             signals=_signals(job), workdir=workdir, progress=on_progress,
+            op_point=_op_probes(job),
+            op_point_save_all=bool(job.get("opPointSaveAll", False)),
         )
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
@@ -73,7 +83,7 @@ def execute_job(job: dict[str, Any], exe: str, work_root: Path,
             rows.append({"faultId": deck.fault_id, "status": "failed",
                          "error": "no result was produced for this deck"})
             continue
-        rows.append({
+        row: dict[str, Any] = {
             "faultId": deck.fault_id,
             "status": res.status,
             "measures": res.measures,
@@ -81,6 +91,13 @@ def execute_job(job: dict[str, Any], exe: str, work_root: Path,
             "error": res.error,
             "seconds": res.seconds,
             "waves": {sig: {"t": t, "y": y} for sig, (t, y) in res.waves.items()},
-        })
+        }
+        if res.op_point is not None:
+            # Feature 10 D6: the key is only added when there is something to
+            # report -- a fault deck and an engine without op_point support
+            # both leave res.op_point None, and the server reads its absence
+            # as "no operating point," not as a malformed row.
+            row["opPoint"] = res.op_point
+        rows.append(row)
     log.info("job %s: %d deck(s) executed", job.get("jobId"), len(rows))
     return rows

@@ -165,6 +165,10 @@ class JobRequest(BaseModel):
     golden_timeout: float = Field(120.0, alias="goldenTimeout")
     fault_timeout_floor: float = Field(30.0, alias="faultTimeoutFloor")
     fault_timeout_factor: float = Field(6.0, alias="faultTimeoutFactor")
+    #: Feature 10 D6: the golden deck's operating-point probes, additive so an
+    #: older runner that does not read this key still completes the campaign.
+    op_point: list[dict[str, Any]] = Field(default_factory=list, alias="opPoint")
+    op_point_save_all: bool = Field(False, alias="opPointSaveAll")
 
 
 class DeckResult(BaseModel):
@@ -186,6 +190,10 @@ class DeckResult(BaseModel):
     seconds: float = 0.0
     #: signal -> {t: [...], y: [...]}, already decimated by the runner.
     waves: dict[str, dict[str, list[float]]] = Field(default_factory=dict)
+    #: Feature 10 D6/D7: ref -> OpResult (as a dict), present only on the
+    #: golden deck and only from a runner new enough to measure it. Absent
+    #: (None) on a fault deck and on any row from an older runner.
+    op_point: Optional[dict[str, dict]] = Field(None, alias="opPoint")
 
 
 class JobResult(BaseModel):

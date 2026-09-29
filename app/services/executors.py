@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from app.models.fault_simulation import MeasurementSignal
+from app.models.operating_point import OpProbe
 from app.services.simulators.ltspice import (
     MAX_RAW_BYTES,
     RUNAWAY_MB_PER_S,
@@ -97,11 +98,23 @@ class LocalExecutor:
     def execute(self, decks: list[Deck], *, tsettle: float,
                 signals: list[MeasurementSignal], workdir: Path,
                 progress: Optional[Callable[[int, int], None]] = None,
+                op_point: Optional[list[OpProbe]] = None,
+                op_point_save_all: bool = False,
                 ) -> dict[int, SimResult]:
+        # Feature 10 D6/D7: the probes go to the engine only when it has
+        # declared it can measure an operating point. An engine without that
+        # capability (Altium, still) must never see these keywords -- passing
+        # them unconditionally would mean every engine has to accept and
+        # ignore arguments it does not understand, which is exactly the
+        # coupling capability flags exist to avoid.
+        kwargs: dict[str, Any] = {}
+        if op_point and getattr(getattr(self.simulator, "capabilities", None),
+                                "op_point", False):
+            kwargs = {"op_point": op_point, "op_point_save_all": op_point_save_all}
         try:
             return self.simulator.run_campaign(
                 decks, tsettle=tsettle, signals=signals, workdir=workdir,
-                progress=progress)
+                progress=progress, **kwargs)
         finally:
             # A GUI engine holds its files open; the campaign's scratch
             # directory cannot be removed until it lets go.
@@ -152,6 +165,8 @@ class AgentExecutor:
     def execute(self, decks: list[Deck], *, tsettle: float,
                 signals: list[MeasurementSignal], workdir: Path,
                 progress: Optional[Callable[[int, int], None]] = None,
+                op_point: Optional[list[OpProbe]] = None,
+                op_point_save_all: bool = False,
                 ) -> dict[int, SimResult]:
         # No tstop/tstep: the analysis directive travels inside each deck, so a
         # runner cannot apply a different time window to the netlist it was
@@ -178,6 +193,13 @@ class AgentExecutor:
             "runawayMbPerS": RUNAWAY_MB_PER_S,
             "runawayWindow": RUNAWAY_WINDOW,
         }
+        if op_point:
+            # Feature 10 D6: additive keys, sent only when there is something
+            # to measure. An older runner that does not read `opPoint` simply
+            # ignores it and completes the campaign without an operating
+            # point on the golden deck -- it does not fail.
+            payload["opPoint"] = [p.model_dump(by_alias=True) for p in op_point]
+            payload["opPointSaveAll"] = op_point_save_all
         job_id = self._await(self.repo.enqueue(
             runner_id=self.runner_id, run_id=self.run_id,
             user_id=self.user_id, payload=payload))
@@ -249,6 +271,10 @@ class AgentExecutor:
                 seconds=float(row.get("seconds") or 0.0),
                 raw_bytes=int(row.get("rawBytes") or 0),
                 waves=waves,
+                # Feature 10 D6: absent on a fault deck and on any row from a
+                # runner that predates this feature -- both read as "no
+                # operating point," not as a failure.
+                op_point=row.get("opPoint"),
             )
         for deck in decks:
             if deck.fault_id not in out:
