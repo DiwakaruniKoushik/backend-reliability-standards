@@ -2,7 +2,7 @@
 
 Central planning index for features being added to **Simulation-Based FMEDA** (the "reliability standards" module). **Planning-only** — implementation is deferred until explicitly green-lit.
 
-_Last updated: 2026-08-31_
+_Last updated: 2026-09-29_
 
 ## Where the module lives
 - **Backend:** `backend-reliability-standards/` (FastAPI, Motor/MongoDB, Supabase auth). All routes under `/api/v1`. Frontend dev base URL: `NEXT_PUBLIC_RELIABILITY_STANDARDS_API_URL` (fallback `http://localhost:5010/api/v1`).
@@ -28,6 +28,8 @@ _Last updated: 2026-08-31_
 | 6 | SN 29500 + pluggable standards architecture | 🟢 Implemented (backend + frontend), verified at the API level and in the browser; per-component warnings shown (D37) | [feature-06-sn29500-and-pluggable-standards.md](feature-06-sn29500-and-pluggable-standards.md) |
 | 7 | Acceleration factors step: one accordion per factor | 🟢 Implemented (backend + frontend) | [feature-07-acceleration-factors-redesign.md](feature-07-acceleration-factors-redesign.md) |
 | 8 | BOM upload pre-fills everything up to the failure modes | 🟢 Implemented (backend + frontend) | [feature-08-bom-prefill.md](feature-08-bom-prefill.md) |
+| 9 | Failure modes from the part type, before λ (new step order) | 📝 Planned | [feature-09-modes-from-type.md](feature-09-modes-from-type.md) |
+| 10 | Operating-point backfill from the golden run | 🔍 Investigation | [feature-10-golden-run-backfill.md](feature-10-golden-run-backfill.md) |
 
 ### Implementation notes (what landed where)
 - **Feature 3 (Excel):** `app/services/fmeda_export.py` + `GET .../fmeda/export`; frontend `exportSheet` in `lib/api/fmedaSheet.ts`, Export menu on `FmedaSheetPhase.tsx`, Export button on `FmedaMetricsPhase.tsx`. Tests: `tests/test_fmeda_export.py`.
