@@ -1,7 +1,15 @@
 # Feature 9 — Failure modes from the part type, before λ
 
-**Status:** 📝 Planned (2026-09-29). Design approved in conversation; build on the user's go-ahead.
+**Status:** 🟢 Implemented (backend + frontend), verified at the API level and in unit tests.
 _Started 2026-09-29 · Last updated 2026-09-29_
+
+## Verification (Task 9, 2026-09-29)
+- **Commits:** backend `feature/modes-from-type` HEAD `64fd601` (`f303953`…`64fd601`, 6 commits: the modes view/split/added-modes machinery, the fault-plan and coverage re-weighting, and this docs commit); frontend `feature/modes-from-type` HEAD `de0db98` (`0dae02c`, `c7a16da`, `de0db98`).
+- **Gates:**
+  - Full backend suite: `14 failed, 4039 passed, 41 skipped` — the same 14 pre-existing taxonomy `FAILED` lines as the `baseline-backend.txt` snapshot at `e88c33e` (4004 passed there; the extra passes are this feature's own new tests). No new failures.
+  - Frontend `npm run test:unit`: `76 pass, 0 fail`. `npx tsc --noEmit`: clean. `npx eslint` on every file touched since `9bb7c76` (21 files, excluding the deleted `Phase3Review.tsx` and `package.json`): 0 errors/warnings.
+- **Live API check** (scratch document "F9 modes e2e", Custom/IEC61709/IEC61709/E2, deleted afterwards; `TestClient` against the shared preview database): importing the demo BOM (23 rows) and reading `GET /failure-modes` before any compute showed C1 `split` (film, short/open 10/90), C3 `split` (X7R → `ceramic_class=class2_3`, source `rule`), C4 `split` (C0G → `class1`, source `rule`), C2 `split` (25 V → `nominal_voltage_v=25`, source `rule`), K1 `split`, and LED1 `needs_input` (`package_type`) — no row returned a 500. `PUT /components/{id}/mode-input` filled LED1's package (`window`) and its status flipped to `split` with three modes. `PATCH /components/{id}` with a minimal operating input (`theta_op` direct + `voltage.u_op_over_u_rat`, since the draft only carried taxonomy/rated data, not an operating point) computed C1: `status: computed`, and its modes' `lambda_mode` changed from `null` (pre-compute) to a present numeric value (`0.0`, since the document's Custom base norm was given no `lambda_ref` in this minimal scratch input — the coupling itself, null→present on compute, is what was being verified).
+- **Chrome check:** skipped — no dev servers were running and the controller instructed not to restart anything killed for memory.
 
 **Plan:** [`docs/superpowers/plans/2026-09-29-modes-from-type.md`](../superpowers/plans/2026-09-29-modes-from-type.md)
 **Follows:** feature 8 (BOM prefill). **Enables:** feature 10, the golden-run backfill (feature 6 §5G), which reads the campaign's golden run.
