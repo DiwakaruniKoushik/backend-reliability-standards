@@ -70,7 +70,7 @@ class FamilyPlugin(Protocol[ConditionsT]):
 
 # --- Generic final breakdown (family-blind) ----------------------------------
 
-ThetaOpMethod = Literal["direct", "computed", "delta_t", "resistor_computed"]
+ThetaOpMethod = Literal["direct", "computed", "delta_t", "resistor_computed", "derating"]
 
 
 @dataclass(frozen=True)

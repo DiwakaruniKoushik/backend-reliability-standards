@@ -21,6 +21,8 @@ def collapse_theta_op(req) -> tuple[Optional[float], ThetaOpMethod]:
         return theta_op_from(top.theta_amb, top.p_op, top.r_th_amb), "computed"
     if top.method == "delta_t":   # theta_op = theta_amb + delta_T (Eq 24, capacitors)
         return top.theta_amb + top.delta_t, "delta_t"
+    if top.method == "derating":   # SN 29500-4 4.2, feature 10 D13
+        return top.theta_amb + (top.theta_max - top.theta_br) * (top.p_op / top.p_rat), "derating"
     # "resistor_computed" -- Eq 27: delta_T = (theta_max - 40)*(P_op/P_rat)
     delta_t = (top.theta_max - 40.0) * (top.p_op / top.p_rat)
     return top.theta_amb + delta_t, "resistor_computed"

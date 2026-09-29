@@ -168,8 +168,27 @@ class ThetaOpResistorComputed(BaseModel):
     p_rat: float = Field(..., gt=0.0, description="rated power dissipation (W)")
 
 
+class ThetaOpDerating(BaseModel):
+    """theta_op = theta_amb + (theta_max - theta_br) * (P_op / P_rat)
+    (SN 29500-4 section 4.2, feature 10 D13). theta_br is the break point of the
+    datasheet's power-derating curve; IEC 61709 eq. 27 is the special case
+    theta_br = 40 (resistor_computed)."""
+    method: Literal["derating"]
+    theta_amb: float = Field(..., description="operating ambient temperature (deg C)")
+    theta_max: float = Field(..., description="maximum permissible element temperature (deg C)")
+    theta_br: float = Field(..., description="break point of the power-derating curve (deg C)")
+    p_op: float = Field(..., ge=0.0, description="operating power dissipation (W)")
+    p_rat: float = Field(..., gt=0.0, description="rated power dissipation (W)")
+
+    @model_validator(mode="after")
+    def _knee_below_max(self):
+        if self.theta_br >= self.theta_max:
+            raise ValueError("theta_br must be below theta_max")
+        return self
+
+
 ThetaOpInput = Annotated[
-    Union[ThetaOpDirect, ThetaOpComputed, ThetaOpDeltaT, ThetaOpResistorComputed],
+    Union[ThetaOpDirect, ThetaOpComputed, ThetaOpDeltaT, ThetaOpResistorComputed, ThetaOpDerating],
     Field(discriminator="method"),
 ]
 
@@ -709,7 +728,7 @@ class FailureRateBreakdown(BaseModel):
 
     # temperature resolution (universal across families)
     theta_op: float = Field(..., description="operating junction temp used (deg C)")
-    theta_op_method: Literal["direct", "computed", "delta_t", "resistor_computed"]
+    theta_op_method: Literal["direct", "computed", "delta_t", "resistor_computed", "derating"]
     theta_ref: float = Field(..., description="reference junction temp used (deg C)")
     theta_ref_method: Literal["table", "custom", "inductor_ref"]
 
