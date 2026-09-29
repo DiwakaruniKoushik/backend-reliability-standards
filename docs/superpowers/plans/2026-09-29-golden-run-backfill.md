@@ -7,11 +7,12 @@
 **Architecture:**
 - **Probes:** the server builds per-part operating-point probes from the netlist inventory.
 - **Golden deck:** deck 0 `.save`s their vectors (or saves everything when an inline IC needs pin currents).
-- **Reduction:** the same Python reduction that measures detection signals computes average, peak, rms and power per part, on the runner or the server.
+- **Reduction:** the same Python reduction that measures detection signals computes average, peak, rms and power per part, on the runner or the server. Altium's `.sdf` is reduced by the same function; Altium's native device power (`p(x)`) is used where it exists.
+- **Simulators:** LTspice and Altium both. Each dialect names its own output requests (LTspice `.save`, Altium `.PLOT`). On Altium, ICs get their supply voltage but no power.
 - **Storage:** results are stored on the run and applied to each matched component's new `operatingPoint` envelope field.
 - **Frontend:** the Acceleration adapters use it as defaults, tagged `Golden run`, and derive θ through the engine's θ methods, including a new `derating` method.
 
-**Tech Stack:** FastAPI, Pydantic v2, NumPy, spicelib, LTspice 26 (local and via the paired runner), pytest; Next.js 16, React 19 (React Compiler lint), Mantine v8, `tsx --test`.
+**Tech Stack:** FastAPI, Pydantic v2, NumPy, spicelib, LTspice 26 and Altium Designer (both installed here: `LTspice.exe` 26.0.2, `C:\Program Files\Altium\ADDevelop\X2.exe`), pytest; Next.js 16, React 19 (React Compiler lint), Mantine v8, `tsx --test`.
 
 **Spec:** `docs/planning/feature-10-golden-run-backfill.md` (D1–D18). Depends on feature 9 (`docs/planning/feature-09-modes-from-type.md`, its step order and `FailureModesService`).
 
@@ -26,7 +27,7 @@
 - Commit author `koushik@safelinkinnovations.com`. Never pass `--no-verify`. Never add `fcu.gbr` or `live_fmeda_result.json`.
 - Never touch the main checkouts. They hold uncommitted work: Altium engine edits, a `RUNNER_VERSION` 1.1.2 bump, and frontend `Phase4Simulation` / `FaultWaveChart` edits.
 - No push or merge; that is the user's call. At integration, this branch's `RUNNER_VERSION = "1.2.0"` must stack above the user's pending 1.1.2.
-- **Do not modify `app/services/simulators/altium/*`** (spec D7). The Altium engine keeps its current `run_campaign` signature; the executor never passes it operating-point arguments.
+- **Altium sequencing** (spec D7): `app/services/simulators/altium/engine.py` is touched **only in Task 4A**. Task 4A starts only after the user's uncommitted Altium work (`altium/engine.py`, `tests/test_altium_engine.py`, `RUNNER_VERSION` 1.1.2) is committed and pushed to `origin/feature/collaboration`. First rebase `feature/golden-backfill` onto it (fast-forward the stack), then edit. If that commit has not landed when Task 4A comes up, **stop and ask the user**: this is the one blocking dependency. Every other task never passes operating-point arguments to an engine without `capabilities.op_point`.
 - **No simulator name literals in `app/`** (`tests/test_no_simulator_name_branching.py`). Capability flags decide, never names.
 - The circuit and its `.tran` are never modified. The only deck change is on deck 0: `.save` lines, or save-all.
 - Numbers of every standard stay unchanged. The golden suites and `tests/test_legacy_paths_unchanged.py` stay green. Existing failures: 14 pre-existing taxonomy failures; add none.
@@ -45,7 +46,7 @@
 2. **A re-run after the user typed a value** must not overwrite it, while untouched golden fields update. Task 7 test `test_a_user_field_survives_a_rerun_and_golden_fields_refresh`.
 3. **An old runner that ignores `opPoint`** must still complete the campaign, and the run reads `runner_outdated`. Task 6 test `test_an_old_runner_without_op_point_marks_runner_outdated`.
 4. **A probe whose vector is missing** from the `.raw` (a model that hides a current, or a node LTspice renamed) yields a note, not an exception, and its other quantities still compute. Task 3 test `test_a_missing_vector_is_a_note_not_a_crash`.
-5. **Save-all on a large circuit** must not load every vector into memory: only the probe and signal vectors are parsed (`parse_raw(wanted=...)`). Task 4 test `test_save_all_still_parses_only_the_wanted_vectors`.
+5. **An IC on an Altium netlist** gets its supply voltage and a note "IC power is not available from Altium", never a failed deck and never a guessed power. On LTspice, save-all still parses only the wanted vectors (`test_save_all_still_parses_only_the_wanted_vectors`, Task 4). Task 4A test `test_altium_ic_gets_supply_but_no_power`.
 
 ---
 
@@ -142,14 +143,30 @@ Import `model_validator` if the module does not already.
 **Files:**
 - Create: `app/models/operating_point.py`
 - Create: `app/services/operating_point/__init__.py` (empty) and `app/services/operating_point/probes.py`
-- Create: `tests/fixtures/op_point_demo.net` (below)
+- Modify: `app/services/simulators/base.py` (the `Dialect` protocol gains `op_point_names`), `app/services/simulators/dialects/ltspice_dialect.py`, and `app/services/simulators/dialects/altium_dialect.py` (`op_point_names`, `request_expressions`). **Not** `altium/engine.py`.
+- Create: `tests/fixtures/op_point_demo.net` and `tests/fixtures/altium/op_point_demo.nsx` (below)
 - Test: `tests/test_op_probes.py` (new)
 
 **Interfaces:**
 - Produces:
-  - `OpProbe(ref, card, kind: Literal["two","bjt","fet","ic"], nodes: dict[str,str], currents: dict[str,str], supply: Optional[list[str]], pin_names_known: bool)`.
+  - `OpProbe(ref, card, kind: Literal["two","bjt","fet","ic"], nodes: dict[str,str], currents: dict[str,str], power: Optional[str], requests: list[str], supply: Optional[list[str]], pin_names_known: bool)`:
+    - `currents` and `power` are **wave names as the simulator writes them** (compared lower-case);
+    - `requests` are the **output-request expressions** to write into the deck for this probe's currents and power. Voltages are requested as `V(net)` by `probe_vectors`.
+  - `Dialect.op_point_names(kind: str, card: str, pin_labels: list[str], pin_names_known: bool) -> dict` returning `{"requests": [...], "currents": {role: wave}, "power": wave | None}`, implemented by both dialects:
+    - **LTspice** (`dialects/ltspice_dialect.py`):
+      - two: `{"requests": ["I(R1)"], "currents": {"a": "I(R1)"}, "power": None}`;
+      - bjt: `Ic(Q1)`, `Ib(Q1)`;
+      - fet: `Id(M1)`;
+      - ic with names: `Ix(xu1:<pin>)` per pin (empty without names).
+    - **Altium** (`dialects/altium_dialect.py`), with `sch = self.to_schematic(card)`:
+      - two: `{"requests": [f"i({sch})", f"{sch}[p]"], "currents": {"a": f"i({sch.lower()})"}, "power": f"p({sch.lower()})"}`;
+      - two on a **diode** card: `D1[id]` read back as `id(d1)` (Altium writes no `i(D1)`; verified 2026-09-29);
+      - bjt: requests `[f"{sch}[ic]", f"{sch}[ib]", f"{sch}[p]"]`, waves `ic(q1)`, `ib(q1)`, power `p(q1)`;
+      - fet: requests `[f"{sch}[id]", f"{sch}[p]"]`, wave `id(m1)`, power `p(m1)`;
+      - ic: nothing (spec §2: Altium exposes no subcircuit current or power).
+  - `AltiumDialect.request_expressions(netlist: str, exprs: list[str]) -> str`: a public wrapper over `_ensure_probed` for raw expressions (Task 4A uses it).
   - `OpResult(kind, q: dict[str, float], pair: Optional[list[str]], pair_by: Optional[str], notes: list[str])` (aliases camelCase).
-  - `build_probes(netlist: str, dialect) -> tuple[list[OpProbe], bool]`, where the bool is `needs_save_all`.
+  - `build_probes(netlist: str, dialect) -> tuple[list[OpProbe], bool]`, where the bool is `needs_save_all`: true only when some ic probe has pin currents (LTspice with an inline `.subckt`).
   - Constants `GOLDEN_KEYS = ("uOp", "iOp", "pOp")`, `USER_KEYS = ("thetaAmb", "rTh", "thetaBr")`, `OP_FIELD_KEYS = GOLDEN_KEYS + USER_KEYS`.
 
 - [ ] **Step 1: Add the fixture netlist** (own content, from the 2026-09-29 LTspice check)
@@ -179,6 +196,36 @@ Ro OUT GND 500
 .end
 ```
 
+The Altium twin, the exact deck of the 2026-09-29 Altium check (spec §2), in Altium's own card style:
+
+```spice
+opspike
+*SPICE Netlist generated by Advanced Sim server
+.options MixedSimGenerated
+*Schematic Netlist:
+VV1 VCC 0 12
+RR1 VCC C 1K
+CC1 VCC 0 10U
+QQ1 C B 0 QN
+RR2 VCC B 100K
+MM1 VCC G S S NM
+RR3 S 0 100
+VV3 G 0 5
+DD1 VCC DK DX
+RR4 DK 0 2K
+XU1 VCC 0 A LOAD
+.SUBCKT LOAD VCC GND OUT
+RL VCC OUT 500
+RO OUT GND 500
+.ENDS LOAD
+.MODEL QN NPN(BF=100)
+.MODEL NM NMOS(VTO=2 KP=1M)
+.MODEL DX D
+*Selected Circuit Analyses:
+.TRAN 1E-5 1E-3
+.END
+```
+
 - [ ] **Step 2: Write the failing tests**
 
 ```python
@@ -186,21 +233,20 @@ Ro OUT GND 500
 from pathlib import Path
 
 from app.services.operating_point.probes import build_probes
-from app.services.simulators.registry import get, detect_dialect
+from app.services.simulators.registry import get
 
 NET = (Path(__file__).parent / "fixtures" / "op_point_demo.net").read_text()
 
 
 def _probes():
-    dialect = get(detect_dialect(NET).name).dialect
-    return build_probes(NET, dialect)
+    return build_probes(NET, get("ltspice").dialect)
 
 
 def test_every_part_gets_a_probe_by_its_card_letter():
     probes, save_all = _probes()
     by = {p.card: p for p in probes}
     assert by["R1"].kind == "two" and by["R1"].nodes == {"a": "vcc", "b": "c"}
-    assert by["R1"].currents == {"a": "I(R1)"}
+    assert by["R1"].currents == {"a": "I(R1)"} and by["R1"].requests == ["I(R1)"] and by["R1"].power is None
     assert by["Q1"].kind == "bjt" and by["Q1"].nodes == {"c": "c", "b": "b", "e": "0"}
     assert by["Q1"].currents == {"c": "Ic(Q1)", "b": "Ib(Q1)"}
     assert by["M1"].kind == "fet" and by["M1"].currents == {"d": "Id(M1)"}
@@ -223,7 +269,22 @@ def test_a_library_subcircuit_has_positional_pins_and_no_save_all():
     u2 = probes[0]
     assert u2.nodes == {"p1": "a", "p2": "0", "p3": "b"} and not u2.pin_names_known
     assert u2.currents == {} and u2.supply is None and save_all is False
+
+def test_altium_probes_use_schematic_names_its_power_wave_and_skip_ic_currents():
+    net = (Path(__file__).parent / "fixtures" / "altium" / "op_point_demo.nsx").read_text()
+    probes, save_all = build_probes(net, get("altium").dialect)
+    by = {p.ref: p for p in probes}
+    assert by["R1"].card == "RR1" and by["R1"].currents == {"a": "i(r1)"}
+    assert by["R1"].power == "p(r1)" and by["R1"].requests == ["i(R1)", "R1[p]"]
+    assert by["Q1"].requests == ["Q1[ic]", "Q1[ib]", "Q1[p]"] and by["Q1"].power == "p(q1)"
+    assert by["M1"].currents == {"d": "id(m1)"}
+    assert by["D1"].requests == ["D1[id]", "D1[p]"] and by["D1"].currents == {"a": "id(d1)"}
+    assert by["U1"].kind == "ic" and by["U1"].currents == {} and by["U1"].power is None
+    assert by["U1"].supply == ["vcc", "gnd"]          # pin names still come from the inline .SUBCKT
+    assert save_all is False
 ```
+
+(Check that `AltiumDialect.to_schematic("XU1")` returns `"U1"`, and adjust the `by["U1"]` key to what it really returns, per its docstring at `altium_dialect.py:210`.)
 
 (`get("ltspice")` in a **test** is fine: the no-name rule scans `app/` only.)
 
@@ -254,7 +315,9 @@ class OpProbe(BaseModel):
     card: str                                  # the netlist card name
     kind: Literal["two", "bjt", "fet", "ic"]
     nodes: dict[str, str]                      # role or pin label -> net
-    currents: dict[str, str] = Field(default_factory=dict)   # role -> vector name
+    currents: dict[str, str] = Field(default_factory=dict)   # role -> wave name as written
+    power: Optional[str] = None                # the simulator's own power wave, if any
+    requests: list[str] = Field(default_factory=list)       # output requests for currents/power
     supply: Optional[list[str]] = None         # [pos, neg] pin labels, when named
     pin_names_known: bool = Field(False, alias="pinNamesKnown")
 
@@ -331,30 +394,75 @@ def build_probes(netlist: str, dialect) -> tuple[list[OpProbe], bool]:
         card = comp.designator
         ref = dialect.to_schematic(card)
         n = comp.nodes
+        def add(kind: str, nodes: dict[str, str], known: bool = False, supply=None) -> None:
+            names = dialect.op_point_names(kind, card, list(nodes), known)
+            probes.append(OpProbe(ref=ref, card=card, kind=kind, nodes=nodes,
+                                  currents=names["currents"], power=names["power"],
+                                  requests=names["requests"], supply=supply, pin_names_known=known))
+
         if letter in ("R", "C", "L", "D") and len(n) == 2:
-            probes.append(OpProbe(ref=ref, card=card, kind="two",
-                                  nodes={"a": n[0], "b": n[1]}, currents={"a": f"I({card})"}))
+            add("two", {"a": n[0], "b": n[1]})
         elif letter == "Q" and len(n) >= 3:
-            probes.append(OpProbe(ref=ref, card=card, kind="bjt",
-                                  nodes={"c": n[0], "b": n[1], "e": n[2]},
-                                  currents={"c": f"Ic({card})", "b": f"Ib({card})"}))
+            add("bjt", {"c": n[0], "b": n[1], "e": n[2]})
         elif letter in ("M", "J") and len(n) >= 3:
-            probes.append(OpProbe(ref=ref, card=card, kind="fet",
-                                  nodes={"d": n[0], "g": n[1], "s": n[2]},
-                                  currents={"d": f"Id({card})"}))
+            add("fet", {"d": n[0], "g": n[1], "s": n[2]})
         elif letter == "X" and n:
             names = subckt_pin_names(netlist, comp.model) if comp.model else []
             known = bool(names) and len(names) == len(n)
             labels = [x.lower() for x in names] if known else [f"p{i + 1}" for i in range(len(n))]
-            currents = {lab: f"Ix({card.lower()}:{lab})" for lab in labels} if known else {}
-            save_all = save_all or known
-            probes.append(OpProbe(ref=ref, card=card, kind="ic", nodes=dict(zip(labels, n)),
-                                  currents=currents, supply=_named_pair(labels) if known else None,
-                                  pin_names_known=known))
+            add("ic", dict(zip(labels, n)), known, _named_pair(labels) if known else None)
+    save_all = any(p.kind == "ic" and p.currents for p in probes)
     return probes, save_all
 ```
 
-Check `dialect.to_schematic` on the LTspice dialect (`app/services/simulators/dialects/` or `ltspice.py`). It must be a no-op for LTspice apart from `§` stripping. If `ctype` is lower-case in `InventoryComponent`, the `.upper()` already covers it.
+`dialect.to_schematic` is `normalize_designator` on LTspice (`ltspice_dialect.py:40`) and strips Altium's doubled letter (`altium_dialect.py:210`).
+
+The two `op_point_names` implementations:
+
+```python
+# dialects/ltspice_dialect.py
+    def op_point_names(self, kind, card, pin_labels, pin_names_known):
+        """Feature 10: LTspice .save names. Power is computed from v*i (no power
+        wave). A subcircuit pin current is written only with save-all (spec 2),
+        as Ix(card:pin), so it is never a .save request."""
+        cur = {"two": {"a": f"I({card})"},
+               "bjt": {"c": f"Ic({card})", "b": f"Ib({card})"},
+               "fet": {"d": f"Id({card})"}}.get(kind)
+        if cur is None:   # ic
+            cur = ({lab: f"Ix({card.lower()}:{lab})" for lab in pin_labels}
+                   if pin_names_known else {})
+            return {"requests": [], "currents": cur, "power": None}
+        return {"requests": list(cur.values()), "currents": cur, "power": None}
+
+# dialects/altium_dialect.py
+    def op_point_names(self, kind, card, pin_labels, pin_names_known):
+        """Feature 10: Altium .PLOT expressions against the SCHEMATIC designator,
+        and the .sdf wave names they produce (verified 2026-09-29, spec 2).
+        Altium computes device power itself ([p]); it exposes nothing for a
+        subcircuit instance."""
+        sch = self.to_schematic(card)
+        low = sch.lower()
+        if kind == "two":
+            if sch[:1].upper() == "D":     # a diode's current is its [id] parameter: i(D1) is not written
+                return {"requests": [f"{sch}[id]", f"{sch}[p]"],
+                        "currents": {"a": f"id({low})"}, "power": f"p({low})"}
+            return {"requests": [f"i({sch})", f"{sch}[p]"],
+                    "currents": {"a": f"i({low})"}, "power": f"p({low})"}
+        if kind == "bjt":
+            return {"requests": [f"{sch}[ic]", f"{sch}[ib]", f"{sch}[p]"],
+                    "currents": {"c": f"ic({low})", "b": f"ib({low})"}, "power": f"p({low})"}
+        if kind == "fet":
+            return {"requests": [f"{sch}[id]", f"{sch}[p]"],
+                    "currents": {"d": f"id({low})"}, "power": f"p({low})"}
+        return {"requests": [], "currents": {}, "power": None}
+
+    def request_expressions(self, netlist: str, exprs: list[str]) -> str:
+        """Feature 10: probe raw expressions (e.g. Q1[ic]) the way request_outputs
+        probes signals -- additive and idempotent."""
+        return _ensure_probed(netlist, list(exprs))
+```
+
+Add `op_point_names` to the `Dialect` protocol in `base.py`, with a docstring. Read `_ensure_probed` before relying on it. The spec §2 check wrote `.PLOT {Q1[ic]} =PLOT(1) =AXIS(1)` lines and they worked; make sure `request_expressions` produces the same line shape.
 
 - [ ] **Step 5: Run the tests; expect a pass**
 
@@ -371,7 +479,7 @@ Check `dialect.to_schematic` on the LTspice dialect (`app/services/simulators/di
 **Interfaces:**
 - Consumes: `OpProbe`, `OpResult` (Task 2); `measure_signal` (`ltspice.py`).
 - Produces:
-  - `probe_vectors(probes) -> list[str]`: every `V(net)` except net `0`, plus every current vector, de-duplicated, in order.
+  - `probe_vectors(probes) -> list[str]`: every `V(net)` except net `0`, plus each probe's `requests` (current and power requests in the simulator's own syntax), de-duplicated, in order.
   - `reduce_op_point(x, data: dict[str, np.ndarray], probes, tsettle) -> dict[str, dict]`: `ref` → `OpResult.model_dump(by_alias=True)`. `data` keys are lower-case vector names.
 
 - [ ] **Step 1: Write the failing tests** (synthetic data, exact arithmetic)
@@ -385,12 +493,13 @@ from app.models.operating_point import OpProbe
 from app.services.simulators.op_point import probe_vectors, reduce_op_point
 
 T = np.linspace(0.0, 1.0, 2001)
-TWO = OpProbe(ref="R1", card="R1", kind="two", nodes={"a": "n1", "b": "n2"}, currents={"a": "I(R1)"})
+TWO = OpProbe(ref="R1", card="R1", kind="two", nodes={"a": "n1", "b": "n2"}, currents={"a": "I(R1)"},
+              requests=["I(R1)"])
 
 
 def test_vectors_skip_ground_and_deduplicate():
     q1 = OpProbe(ref="Q1", card="Q1", kind="bjt", nodes={"c": "n1", "b": "b", "e": "0"},
-                 currents={"c": "Ic(Q1)", "b": "Ib(Q1)"})
+                 currents={"c": "Ic(Q1)", "b": "Ib(Q1)"}, requests=["Ic(Q1)", "Ib(Q1)"])
     assert probe_vectors([TWO, q1]) == ["V(n1)", "V(n2)", "I(R1)", "V(b)", "Ic(Q1)", "Ib(Q1)"]
 
 
@@ -432,7 +541,24 @@ def test_ic_without_names_uses_the_extremes_and_says_so():
     r = reduce_op_point(T, data, [u2], 0.0)["XU2"]
     assert r["pair"] == ["p1", "p2"] and r["pairBy"] == "extremes"
     assert r["q"]["supply.avg"] == pytest.approx(5.0)
-    assert "p.avg" not in r["q"]
+    assert "p.avg" not in r["q"] and any("power" in n for n in r["notes"])
+
+
+def test_a_simulator_power_wave_is_used_when_present():
+    """Altium writes p(r1) itself; it wins over v*i (deliberately different here)."""
+    alt = OpProbe(ref="R1", card="RR1", kind="two", nodes={"a": "n1", "b": "0"},
+                  currents={"a": "i(r1)"}, power="p(r1)", requests=["i(R1)", "R1[p]"])
+    data = {"time": T, "v(n1)": np.full_like(T, 2.0), "i(r1)": np.full_like(T, 0.001),
+            "p(r1)": np.full_like(T, 0.5)}
+    assert reduce_op_point(T, data, [alt], 0.0)["R1"]["q"]["p.avg"] == pytest.approx(0.5)
+
+
+def test_a_missing_power_wave_falls_back_to_v_times_i_with_a_note():
+    alt = OpProbe(ref="R1", card="RR1", kind="two", nodes={"a": "n1", "b": "0"},
+                  currents={"a": "i(r1)"}, power="p(r1)", requests=["i(R1)", "R1[p]"])
+    data = {"time": T, "v(n1)": np.full_like(T, 2.0), "i(r1)": np.full_like(T, 0.001)}
+    r = reduce_op_point(T, data, [alt], 0.0)["R1"]
+    assert r["q"]["p.avg"] == pytest.approx(0.002) and any("p(r1)" in n for n in r["notes"])
 
 
 def test_a_missing_vector_is_a_note_not_a_crash():
@@ -481,7 +607,7 @@ def probe_vectors(probes: Iterable[OpProbe]) -> list[str]:
                 v = f"V({net})"
                 if v.lower() not in seen:
                     seen.add(v.lower()); out.append(v)
-        for vec in p.currents.values():
+        for vec in p.requests:
             if vec.lower() not in seen:
                 seen.add(vec.lower()); out.append(vec)
     return out
@@ -524,30 +650,42 @@ def reduce_op_point(x: np.ndarray, data: dict[str, np.ndarray], probes: Iterable
                 if np.isfinite(s[k]):
                     res.q[f"{prefix}.{k}"] = float(s[k])
 
+        def power(fallback: Optional[np.ndarray]) -> None:
+            """The simulator's own power wave wins (Altium p(x)); else v*i."""
+            if p.power:
+                arr = data.get(p.power.lower())
+                if arr is not None:
+                    put("p", arr, ("avg",))
+                    return
+                res.notes.append(f"{p.power} was not in the results")
+            if fallback is not None:
+                put("p", fallback, ("avg",))
+
+        def have(*arrs) -> bool:
+            # NOT `None not in (...)`: that compares numpy arrays with == and raises.
+            return all(a is not None for a in arrs)
+
         if p.kind == "two":
             a, b = v(p.nodes["a"]), v(p.nodes["b"])
             u = a - b if a is not None and b is not None else None
             cur = i("a")
             put("u", u, ("avg", "peak", "rms"))
             put("i", cur, ("avg", "rms"))
-            if u is not None and cur is not None:
-                put("p", u * cur, ("avg",))
+            power(u * cur if have(u, cur) else None)
         elif p.kind == "bjt":
             c, b, e = v(p.nodes["c"]), v(p.nodes["b"]), v(p.nodes["e"])
-            uce = c - e if c is not None and e is not None else None
-            ube = b - e if b is not None and e is not None else None
+            uce = c - e if have(c, e) else None
+            ube = b - e if have(b, e) else None
             ic, ib = i("c"), i("b")
             put("uce", uce, ("avg", "peak", "rms")); put("ube", ube, ("avg",))
             put("ic", ic, ("avg",)); put("ib", ib, ("avg",))
-            if None not in (uce, ube, ic, ib):
-                put("p", uce * ic + ube * ib, ("avg",))
+            power(uce * ic + ube * ib if have(uce, ube, ic, ib) else None)
         elif p.kind == "fet":
             d, s = v(p.nodes["d"]), v(p.nodes["s"])
-            uds = d - s if d is not None and s is not None else None
+            uds = d - s if have(d, s) else None
             idd = i("d")
             put("uds", uds, ("avg", "peak", "rms")); put("id", idd, ("avg",))
-            if uds is not None and idd is not None:
-                put("p", uds * idd, ("avg",))
+            power(uds * idd if have(uds, idd) else None)
         else:   # ic
             volts = {lab: v(net) for lab, net in p.nodes.items()}
             present = {lab: arr for lab, arr in volts.items() if arr is not None}
@@ -564,6 +702,8 @@ def reduce_op_point(x: np.ndarray, data: dict[str, np.ndarray], probes: Iterable
                 curs = {lab: i(lab) for lab in p.nodes}
                 if all(c is not None for c in curs.values()):
                     put("p", sum(present[lab] * curs[lab] for lab in p.nodes), ("avg",))
+            else:
+                res.notes.append("IC power not measured: this simulator or netlist gives no pin currents")
         out[p.ref] = res.model_dump(by_alias=True)
     return out
 ```
@@ -698,6 +838,127 @@ def test_save_all_still_parses_only_the_wanted_vectors(tmp_path, monkeypatch):
 
 ---
 
+### Task 4A: Altium measures the operating point on the golden deck (D2, D7)
+
+**Precondition (a blocking dependency):** the user's uncommitted Altium work must be committed and on `origin/feature/collaboration`: `app/services/simulators/altium/engine.py`, `tests/test_altium_engine.py`, and `RUNNER_VERSION` 1.1.2 (the empty-`.sdf` deck fix). Then rebase `feature/golden-backfill` (and `feature/modes-from-type` under it) onto it and re-run the suite.
+- If it has not landed when this task comes up, **run Tasks 5–10 first**; they do not depend on this one. Until this task lands, `AltiumEngine.capabilities.op_point` stays False and Altium runs read `unsupported_simulator`.
+- If it still has not landed after Task 10, **stop and ask the user**.
+
+**Files:**
+- Modify: `app/services/simulators/altium/engine.py`:
+  - `capabilities` gets `op_point=True`;
+  - `run_campaign(..., op_point=None, op_point_save_all=False)` (the save-all flag is ignored on Altium);
+  - `_measure(..., op_point=None)`.
+- Create: `tests/test_op_point_altium.py` (unit test plus an integration test skipped without Altium)
+
+**Interfaces:**
+- Consumes: `probe_vectors`, `reduce_op_point` (Task 3); `AltiumDialect.request_expressions` and the Altium `op_point_names` (Task 2); the fixture `tests/fixtures/altium/op_point_demo.nsx`.
+- Produces: `SimResult.op_point` for deck 0 on Altium.
+
+**Verified numbers** (the plan's own probes and reducer on a real Altium run of the fixture, 2026-09-29):
+
+| Part | Quantity | Value |
+|---|---|---|
+| C1 | `u.peak` | 12.0 |
+| R1 | `u.avg` | 11.1634 |
+| R1 | `p.avg` | 0.124621 |
+| Q1 | `ic.avg` | 0.011163 |
+| Q1 | `p.avg` | 0.009433 |
+| M1 | `id.avg` | 0.003509 |
+| M1 | `p.avg` | 0.040875 |
+| D1 | `p.avg` | 0.003954 |
+| D1 | `i.avg` (`D1[id]` → `id(d1)`) | 0.00565 |
+| U1 | `supply.avg` | 12.0, pair `vcc`/`gnd` by names, no `p.avg`, and a note |
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+# tests/test_op_point_altium.py
+from pathlib import Path
+
+import pytest
+
+from app.services.operating_point.probes import build_probes
+from app.services.simulators.altium.driver import find_altium
+from app.services.simulators.altium.engine import AltiumEngine
+from app.services.simulators.registry import get
+
+NSX = (Path(__file__).parent / "fixtures" / "altium" / "op_point_demo.nsx").read_text()
+
+
+def test_altium_declares_operating_point_support():
+    assert AltiumEngine.capabilities.op_point is True
+
+
+def test_only_deck_0_is_given_the_probe_requests(tmp_path, monkeypatch):
+    """Fake the batch so no GUI starts: capture the netlists Altium would open."""
+    import app.services.simulators.altium.engine as eng
+    written = {}
+
+    def fake_batch(driver, netlists, progress=None, **kw):
+        for d, path in netlists.items():
+            written[d] = Path(path).read_text()
+        class R: results = {}
+        return R()
+
+    monkeypatch.setattr(eng, "simulate_batch", fake_batch)
+    monkeypatch.setattr(eng, "AltiumDriver", lambda **kw: object())
+    e = AltiumEngine(exe="X2.exe", work_root=tmp_path)
+    monkeypatch.setattr(e, "_measure", lambda *a, **kw: None)
+    probes, _ = build_probes(NSX, get("altium").dialect)
+    from app.services.executors import Deck
+    e.run_campaign([Deck(0, "g", NSX), Deck(1, "f", NSX)], tsettle=0.0, signals=[],
+                   workdir=tmp_path, op_point=probes)
+    assert "{Q1[ic]}" in written[0] and "{R1[p]}" in written[0]
+    assert "[ic]" not in written[1]
+
+
+ALT = find_altium()
+
+
+@pytest.mark.skipif(ALT is None, reason="Altium Designer is not installed here")
+def test_the_golden_run_measures_the_fixture_on_altium(tmp_path):
+    from app.services.executors import Deck, LocalExecutor
+    probes, save_all = build_probes(NSX, get("altium").dialect)
+    res = LocalExecutor(AltiumEngine()).execute(
+        [Deck(0, "golden", NSX)], tsettle=1e-4, signals=[], workdir=tmp_path,
+        op_point=probes, op_point_save_all=save_all)[0]
+    assert res.status == "ok", res.error
+    op = res.op_point
+    assert op["R1"]["q"]["p.avg"] == pytest.approx(0.124621, rel=1e-3)
+    assert op["Q1"]["q"]["p.avg"] == pytest.approx(0.009433, rel=1e-3)
+    assert op["M1"]["q"]["p.avg"] == pytest.approx(0.040875, rel=1e-3)
+    assert op["D1"]["q"]["i.avg"] == pytest.approx(0.00565, rel=1e-3)
+    assert op["C1"]["q"]["u.peak"] == pytest.approx(12.0, rel=1e-4)
+
+
+@pytest.mark.skipif(ALT is None, reason="Altium Designer is not installed here")
+def test_altium_ic_gets_supply_but_no_power(tmp_path):
+    from app.services.executors import Deck, LocalExecutor
+    probes, _ = build_probes(NSX, get("altium").dialect)
+    res = LocalExecutor(AltiumEngine()).execute(
+        [Deck(0, "golden", NSX)], tsettle=1e-4, signals=[], workdir=tmp_path, op_point=probes)[0]
+    u1 = res.op_point["U1"]
+    assert u1["q"]["supply.avg"] == pytest.approx(12.0, rel=1e-4) and "p.avg" not in u1["q"]
+    assert any("IC power" in n for n in u1["notes"])
+```
+
+Adjust the fake-batch test to the real `run_campaign` / `_measure` internals **as committed by the user**; read the rebased `altium/engine.py` first. What must hold is that deck 0 gets `request_expressions(netlist, probe_vectors(op_point))` and fault decks do not.
+
+- [ ] **Step 2: Run; expect failures**
+
+- [ ] **Step 3: Implement**
+  - In `run_campaign`, after `netlist = self._dialect.request_outputs(deck.netlist, signals)`: `if op_point and deck.fault_id == 0: netlist = self._dialect.request_expressions(netlist, probe_vectors(op_point))`.
+  - In `_measure` for deck 0, after the existing measures, build the data dict from the `.sdf`: `{name: np.asarray(wave.y)}` over `SimData.signal_names`, with `x = np.asarray(first_wave.x)`. Put any wave whose `x` differs in length onto that axis with `np.interp`. Then `op = reduce_op_point(x, data, op_point, tsettle)` and return it as `SimResult(op_point=op)`.
+  - Keep the user's empty-`.sdf` handling exactly as committed: a deck with no data points fails only that deck.
+  - Import `probe_vectors` / `reduce_op_point` inside the functions, as Task 4 does, to avoid import cycles.
+
+- [ ] **Step 4: Run the new tests plus `tests/test_altium_engine.py`, `tests/test_altium_end_to_end.py`, `tests/test_dialect_altium.py` and `tests/test_simulator_*.py`; expect a pass** (the integration tests open Altium Designer here, about 1 minute each)
+
+- [ ] **Step 5: Commit**: `git commit -m "Measure each part's operating point on the golden Altium deck"`
+
+---
+
 ### Task 5: The executor and runner carry the operating point (D6)
 
 **Files:**
@@ -787,7 +1048,7 @@ Extend `tests/test_runner_e2e.py` the way it already fakes the runner's executio
   - `start_simulation`: when `request.golden_only`, skip the plan-has-faults checks and run an empty plan (`FaultPlan(document_id=..., netlist_import_id=import_id)`), with coverage fields 0 and `settings.goldenOnly: true`;
   - compute the probes with `build_probes(stripped_netlist, dialect)` only when `_spec(simulator_name).engine.capabilities.op_point`;
   - pass them to `_execute`, which passes them to `run_campaign`;
-  - after the campaign, set `opPointStatus`: `"none"` with no probes; `"unsupported_simulator"` when the capability is off; `"runner_outdated"` when probes were sent but `outcome.op_point is None`; otherwise `"ok"`;
+  - after the campaign, set `opPointStatus`: `"none"` with no probes; `"unsupported_simulator"` when the capability is off (Altium until Task 4A lands; no engine after it); `"runner_outdated"` when probes were sent but `outcome.op_point is None`; otherwise `"ok"`;
   - store `opPoint` and the status with `repo.finish(...)`. Task 7 then applies it.
 - Test: `tests/test_golden_only.py` (new)
 
@@ -995,7 +1256,7 @@ test("a new ambient with no op field is recorded as the user's", () => {
 - Modify: `AccelerationStep.tsx`: a header line "Golden run <date> applied to N parts" with a *Re-apply* button (`backfill(documentId)`, then `onChanged()`), shown when any component has a golden op field. Bulk-bar entries: Ambient θ_U and R_th.
 - Modify: `Phase4Simulation.tsx`, minimal:
   - a *Golden run only* button next to the start button (`goldenOnly: true`, no signals needed);
-  - under a finished run, one line: "Operating point: N parts measured · M BOM parts not in the netlist", or the `runner_outdated` text "Update the SLIKWORKS runner to measure the operating point", or the `unsupported_simulator` text "Operating point not measured for this simulator";
+  - under a finished run, one line: "Operating point: N parts measured · M BOM parts not in the netlist", or the `runner_outdated` text "Update the SLIKWORKS runner to measure the operating point", or the `unsupported_simulator` text "Operating point not measured for this simulator"; on Altium, append "IC power is not available from Altium" when any IC probe carries that note;
   - an optional `onRunFinished?: () => void` prop, called when a run reaches `done`.
 - Modify: `app/(main)/projects/[projectId]/reliability-standards/[documentId]/page.tsx`: pass `onRunFinished={refreshComponents}`.
 
@@ -1019,5 +1280,6 @@ test("a new ambient with no op field is recorded as the user's", () => {
   - after a PATCH of ambient 40 and R_th, one compute returns `theta_op_method "computed"`.
 
   Delete the scratch document afterwards.
+- [ ] **Step 3b: Altium live check.** Repeat Step 3 with `tests/fixtures/altium/op_point_demo.nsx` on a second scratch document. Altium opens on the desktop; the run takes about 1 minute. Expect the Task 4A numbers and U1 with supply but no `pOp`.
 - [ ] **Step 4: Chrome check,** only if the servers are running or the user asks: Fault simulation → Golden run only → Acceleration shows `Golden run` tags and the derived θ₂ line.
 - [ ] **Step 5: Commit the docs.**

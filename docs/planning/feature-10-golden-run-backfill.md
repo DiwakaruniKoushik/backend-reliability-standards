@@ -18,7 +18,9 @@ Decisions the user made (2026-09-29):
 - voltage stress uses the **peak |U|**;
 - R_th (and θ_br) are **user input only**;
 - IC power for θ_j is **in v1 for inline subcircuits**.
-Q2 and Q5–Q9 take the recommendations given in chat, which the user did not change.
+Q2 and Q6–Q9 take the recommendations given in chat, which the user did not change.
+
+On Q5 the user asked "this everything works both on LT spice and altium right?" and chose **"Add Altium to feature 10"** (2026-09-29). The Altium side is verified in §2 and specified in D7.
 
 **Success:** after one fault-free (golden) run, the Acceleration step already holds each part's operating voltage, LED current and dissipated power, tagged `Golden run`. With the ambient temperature and each part's R_th entered by the user, the part temperature θ₂ / θ_j is derived. The user's own entries are never overwritten.
 
@@ -56,16 +58,37 @@ SN's resistor form with its own knee θ_br is missing.
   - P_M1 = avg(V_DS·Id).
 - **A subcircuit pin current cannot be `.save`d by name.** `Ix(XU1:VCC)`, `Ix(U1:VCC)`, `Ix(XU1:*)` and the lower-case forms all yield nothing. LTspice writes `Ix(xu1:vcc)` only when the deck has **no** `.save` line, which means save-all. With that, Σ V_pin·Ix(pin) = 0.144 W for a 12 V / 1 kΩ load, exactly as expected, and Σ Ix = 0.
 
+**Altium check (2026-09-29, Altium Designer at `C:\Program Files\Altium\ADDevelop\X2.exe`, three single-deck runs through `AltiumDriver` / `simulate_batch`):**
+- These `.PLOT` expressions return waves:
+
+  | `.PLOT` expression | Wave in the `.sdf` |
+  |---|---|
+  | `V(VCC)` | `v(vcc)` |
+  | `i(R1)` | `i(r1)` |
+  | `Q1[ic]`, `Q1[ib]` | `ic(q1)`, `ib(q1)` |
+  | `M1[id]` | `id(m1)` |
+  | `D1[id]` (`i(D1)` gives nothing) | `id(d1)` = 5.65 mA, equal to the series `i(R4)` |
+  | `R1[p]`, `Q1[p]`, `M1[p]`, `D1[p]`, `C1[p]` | `p(r1)`, `p(q1)`, `p(m1)`, `p(d1)`, `p(c1)` |
+
+  Every expression uses the **schematic** designator (the card lines read `RR1`, `QQ1`, …).
+- **Altium computes device power itself.** Its numbers match LTspice's Σ V·I: D1 3.954 mW against 3.955 mW; M1 40.88 mW against 40.88 mW.
+- **Nothing is exposed for a subcircuit instance.** `U1[p]`, `XU1[p]`, `U1[vcc]`, `U1[1]`, `i(U1:VCC)`, `XU1[vcc]` and internal names (`U1:RL[p]`, `XU1.RL[p]`, `XU1_RL[p]`, `RL_XU1[p]`, …) all yield no wave. So IC power cannot be measured on Altium.
+- A deck with unknown `.PLOT` expressions still runs; they are simply absent from the `.sdf`.
+- **The plan's own probes and reducer, run end to end on both simulators** (throwaway copy, 2026-09-29), gave the expected numbers:
+  - LTspice: R1 89.6 mW, Q1 14.5 mW, M1 40.9 mW, IC 0.144 W at 12 V supply;
+  - Altium: R1 124.6 mW, Q1 9.43 mW, M1 40.9 mW, D1 5.65 mA, U1 supply 12 V with no power (the Altium fixture biases Q1 with a resistor rather than a sine source);
+  - Q1 on LTspice: U_CE averages 3.3 V but peaks at 9.9 V, which is why the peak is used (Q1).
+
 ## 3. Decisions
 | # | Decision | Why |
 |---|---|---|
 | D1 | **What is backfilled:**<br>- the part's stress voltage **U_op**;<br>- the LED forward current **I_op**;<br>- the dissipated power **P_op**.<br>θ₂ / θ_j is **derived** from the user's ambient θ_U and R_th (or θ_br) plus the golden P, never measured. Class D stays with the user. | The simulation produces only class A (§2). |
-| D2 | **The operating-point probes are built on the server from the netlist inventory, by card letter:**<br>- two-terminal R / C / L / D: `V(n1)`, `V(n2)`, `I(card)`;<br>- BJT `Q`: c / b / e with `Ic`, `Ib`;<br>- MOSFET `M` and JFET `J`: d / g / s with `Id`;<br>- subcircuit `X`: every pin voltage, plus pin currents when the `.subckt` is inline.<br>Sources and other letters are skipped. Node `0` is 0 V. | The inventory already knows every part's nodes. No type knowledge is needed to measure, so measurement stays generic. |
+| D2 | **The operating-point probes are built on the server from the netlist inventory, by card letter:**<br>- two-terminal R / C / L / D: `V(n1)`, `V(n2)`, `I(card)`;<br>- BJT `Q`: c / b / e with `Ic`, `Ib`;<br>- MOSFET `M` and JFET `J`: d / g / s with `Id`;<br>- subcircuit `X`: every pin voltage, plus pin currents when the `.subckt` is inline.<br>Sources and other letters are skipped. Node `0` is 0 V.<br>The **names** come from the dialect (`Dialect.op_point_names`). Each probe carries the output requests to write into the deck and the wave names to read back:<br>- LTspice: `.save I(R1) Ic(Q1) Id(M1) Ix(xu1:pin)`; power is computed as Σ v·i;<br>- Altium: `.PLOT {i(R1)} {Q1[ic]} {Q1[ib]} {M1[id]} {R1[p]}` against the schematic designator, read back as `i(r1)`, `ic(q1)`, `id(m1)`, `p(r1)`. A diode's current is `D1[id]` → `id(d1)`, because Altium writes no `i(D1)`. Its native device power is used; subcircuits get voltages only (§2). | The inventory already knows every part's nodes. No type knowledge is needed to measure, so measurement stays generic, and each simulator's own names stay inside its dialect. |
 | D3 | **Measured on the golden deck only.** Deck 0 `.save`s exactly the probe vectors plus the detection signals. When any subcircuit probe needs pin currents, deck 0 has **no `.save` line** (save-all), because LTspice cannot `.save` a pin current (§2). Fault decks are unchanged. The circuit and its `.tran` are never modified: no B-sources, `.op` or `.meas`. | Keeps fault decks small and the circuit exactly as the user drew it. |
-| D4 | **The reduction is shared Python, `app/services/simulators/op_point.py`,** on the full-resolution data over `t ≥ tsettle`.<br>- Per voltage pair: `avg`, `peak` (max \|·\|) and `rms`.<br>- Per current: `avg` and `rms`.<br>- `p` = avg of Σ vₖ·iₖ, taken before averaging.<br>Result per part: `{kind, q: {name: value}, pair?, pairBy?, notes[]}`. | The same arithmetic as the detection measures. avg(v)·avg(i) is wrong for anything that switches. |
+| D4 | **The reduction is shared Python, `app/services/simulators/op_point.py`,** on the full-resolution data over `t ≥ tsettle`.<br>- Per voltage pair: `avg`, `peak` (max \|·\|) and `rms`.<br>- Per current: `avg` and `rms`.<br>- `p` = the average of the simulator's own power wave when the probe has one (Altium `p(x)`); otherwise the average of Σ vₖ·iₖ, taken before averaging.<br>Result per part: `{kind, q: {name: value}, pair?, pairBy?, notes[]}`. | The same arithmetic as the detection measures. avg(v)·avg(i) is wrong for anything that switches. |
 | D5 | **IC supply pair:**<br>- by pin names from an inline `.subckt`: positive `VCC, VDD, V+, VS+, VCC1, AVDD, DVDD, VIN, IN, VBAT`; negative `GND, VSS, VEE, V-, VS-, AGND, DGND, 0`;<br>- otherwise the pins with the highest and lowest average voltage, recorded as `pairBy: "extremes"` and shown as "check". | User-approved recommendation (Q2). |
 | D6 | **Runner protocol:**<br>- `JobRequest.opPoint` carries the probes (deck 0 only), and `DeckResult.opPoint` returns the per-part results, with no waves for probe vectors;<br>- `RUNNER_VERSION` becomes `1.2.0`;<br>- an older runner ignores `opPoint`, and the run then records `opPointStatus: "runner_outdated"` with an update message. | Only scalars cross the wire (§6). Additive keys keep old runners working. |
-| D7 | **LTspice only in v1.** An engine declares `supports_op_point`; `LTspiceEngine` sets it, and the Altium engine is **not modified**. An Altium campaign records `opPointStatus: "unsupported_simulator"`. | Altium's current probes are unverified (Q5). Also, `altium/engine.py` has uncommitted edits in the user's main checkout. |
+| D7 | **Both LTspice and Altium in v1.** An engine declares `EngineCapabilities.op_point`, and both engines set it.<br>- The Altium engine adds the probe requests to deck 0 only (through the dialect's `.PLOT` mechanism) and reduces its `.sdf` waves with the same `reduce_op_point`.<br>- On Altium an IC gets its supply voltage but no power; the run notes "IC power is not available from Altium" and θ_j stays manual for ICs.<br>- A simulator without the capability records `opPointStatus: "unsupported_simulator"`.<br>- **Sequencing:** the Altium engine change is built only after the user's uncommitted Altium work (`altium/engine.py`, `tests/test_altium_engine.py`, runner 1.1.2) is committed, and on top of it. | User: "Add Altium to feature 10". Verified in §2: Altium exposes voltages, two-terminal and transistor currents and device power, but nothing for subcircuits. Stacking on the user's pending Altium work avoids conflicting edits. |
 | D8 | **"Golden run only"** is `SimulationRequest.golden_only`. It runs deck 0 alone: no faults, no detection signals required, no coverage. Every normal campaign also collects the operating point on its deck 0. | The backfill must not require choosing faults or measures first (§5G). |
 | D9 | **Stored on the run:** `opPoint` (per designator), `opPointStatus` (`ok` / `runner_outdated` / `unsupported_simulator` / `none`) and `opPointWarnings`. | The run is the evidence; the numbers are traceable to it. |
 | D10 | **A new envelope field `operatingPoint` on each component,** like feature 8's `partData`:<br>- `{field: {value, source: "golden" \| "user", runId?, stat?, evidence}}`;<br>- golden fields: `uOp` (V), `iOp` (A), `pOp` (W);<br>- user fields: `thetaAmb` (°C), `rTh` (K/W), `thetaBr` (°C);<br>- patched through `PATCH /components/{id}` (`operatingPoint`), where a value becomes source `user`. | Outside `request`, so no compute drops it. Provenance per field (Q7). |
@@ -87,9 +110,9 @@ SN's resistor form with its own knee θ_br is missing.
 | Diode (all kinds) | – | avg V_AK·I_A | `computed` | R_th (user) |
 | BJT | peak \|U_CE\| | avg (V_CE·I_C + V_BE·I_B) | `computed` | U_CE0,max (F8 AI), R_th |
 | MOSFET, JFET | peak \|U_DS\| | avg V_DS·I_D | `computed` | U_DS,max, R_th |
-| CMOS-B / digital IC | avg supply (absolute U) | Σ V·I (inline subckt) | `computed` | R_th |
-| Analog IC | avg supply | Σ V·I (inline subckt) | `computed` | max supply (F8 AI), R_th |
-| Regulator | peak input − gnd | Σ V·I (inline subckt) | `computed` | max input (F8 AI), R_th |
+| CMOS-B / digital IC | avg supply (absolute U) | Σ V·I (inline subckt, LTspice only) | `computed` | R_th |
+| Analog IC | avg supply | Σ V·I (inline subckt, LTspice only) | `computed` | max supply (F8 AI), R_th |
+| Regulator | peak input − gnd | Σ V·I (inline subckt, LTspice only) | `computed` | max input (F8 AI), R_th |
 | LED, IRED (IEC) | I_op = avg I_F | avg v·i | `computed` | I_rat (F8), R_th |
 | Phototransistor (IEC) | peak \|U_CE\| | avg | `computed` | U_rat |
 | Lamp (IEC) | rms U | – | – | U_rat |
@@ -103,9 +126,11 @@ SN's resistor form with its own knee θ_br is missing.
   - `OP_FIELD_KEYS`, `GOLDEN_KEYS`, `USER_KEYS`;
   - `apply_op_patch` and `merge_golden`.
 - `app/services/operating_point/probes.py`, new: `build_probes(netlist, dialect) -> (probes, needs_save_all)` (D2, D3, D5).
+- `app/services/simulators/base.py` (`Dialect.op_point_names`) and the two dialects, `dialects/ltspice_dialect.py` and `dialects/altium_dialect.py`: the per-simulator request and wave names (D2).
 - `app/services/simulators/op_point.py`, new: `probe_vectors(probes)` and `reduce_op_point(x, data, probes, tsettle)` (D4).
 - `app/services/simulators/ltspice.py`: `supports_op_point`; `prepare_deck(..., extra=, save_all=)`; `run_deck(..., op_point=)`.
-- `per_deck.py`, `executors.py`, `base.py` (`SimResult.op_point`), `runner/jobrunner.py`, `app/models/runner.py`, `runner/__init__.py` (`1.2.0`): D6, D7.
+- `per_deck.py`, `executors.py`, `base.py` (`SimResult.op_point`, `EngineCapabilities.op_point`), `runner/jobrunner.py`, `app/models/runner.py`, `runner/__init__.py` (`1.2.0`): D6, D7.
+- `app/services/simulators/altium/engine.py`: deck 0 requests the probes, and `_measure` reduces them. Built after the user's pending Altium commit (D7).
 - `app/models/fault_simulation.py` (`golden_only`, run fields), `app/services/fault_simulation_service.py`, `app/api/v1/fault_simulation.py`: D8, D9, D11.
 - `app/services/backfill_policy.py` and `app/services/backfill_service.py`, new: D11, D12.
 - `app/api/v1/backfill.py`, new: `POST .../backfill`.
@@ -129,5 +154,5 @@ Right:
 - Capacitor ripple self-heating.
 - Datasheet PDF parsing.
 - One golden run per mission mode (π_W).
-- The operating point on Altium netlists.
+- IC (subcircuit) power on Altium: Altium exposes nothing for a subcircuit instance (§2).
 - R_th from the BOM or AI.
