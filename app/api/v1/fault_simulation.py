@@ -100,18 +100,27 @@ def op_point_status(probes: list[OpProbe], capability: bool,
 
     A pure function of three things -- were there probes to send, can the
     resolved engine measure one, did a value come back -- kept separate from
-    the route body so the decision table is unit-testable without a campaign:
+    the route body so the decision table is unit-testable without a campaign.
 
-        no probes at all                         -> "none"
-        the engine cannot measure one             -> "unsupported_simulator"
-        probes were sent but nothing came back    -> "runner_outdated"
+    CAPABILITY IS CHECKED FIRST
+        The real call site only ever builds probes when the capability is
+        already true (`start_simulation` gates `build_probes` on exactly
+        this flag), so "no probes AND no capability" is the only combination
+        that ever reaches here for an unsupported engine. Checking `probes`
+        first would read that as `"none"` and make `"unsupported_simulator"`
+        unreachable from the real path -- every Altium campaign would then
+        report "none" instead of naming the reason.
+
+        the engine cannot measure one           -> "unsupported_simulator"
+        no probes at all                        -> "none"
+        probes were sent but nothing came back  -> "runner_outdated"
           (an older runner/fake ignored `op_point`)
-        otherwise                                 -> "ok"
+        otherwise                               -> "ok"
     """
-    if not probes:
-        return "none"
     if not capability:
         return "unsupported_simulator"
+    if not probes:
+        return "none"
     if outcome.op_point is None:
         return "runner_outdated"
     return "ok"

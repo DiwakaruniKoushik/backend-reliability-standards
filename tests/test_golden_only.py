@@ -119,9 +119,12 @@ def test_op_point_status_none_when_no_probes():
 
 
 def test_op_point_status_unsupported_simulator_when_capability_is_off():
-    probe = OpProbe(ref="R1", card="R1", kind="two",
-                    nodes={"a": "vcc", "b": "nled"})
-    assert op_point_status([probe], False, _stub_outcome()) == "unsupported_simulator"
+    # The real call site (start_simulation) only ever builds probes when the
+    # capability is already true, so an unsupported engine reaches this
+    # helper with an EMPTY probe list, not a populated one -- exercising that
+    # exact combination is the point: "no probes" must not shadow "the
+    # engine can't measure one" when both are true at once.
+    assert op_point_status([], False, _stub_outcome()) == "unsupported_simulator"
 
 
 def test_op_point_status_ok_when_probes_sent_and_measured():
