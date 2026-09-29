@@ -39,3 +39,16 @@ def test_reweight_tolerates_a_deleted_component():
 def test_a_failed_fault_run_is_never_credited():
     run = {**RUN, "runs": [{**RUN["runs"][0], "status": "failed"}]}
     assert reweight(run, COMPS)["detectedLambda"] == 0.0
+
+
+def test_a_computed_source_excluded_with_no_split_is_not_pending():
+    # A computed V/I source (or any row with no modes to split) is recorded in
+    # `excluded` with the "-" placeholder mode, so it never appears in the
+    # lambda index. It has an answer -- no lambda to weight -- not an unknown
+    # lambda, so it must not count as pending.
+    comps = COMPS + [{"name": "V1", "status": "computed",
+                       "breakdown": {"lambda_op": 1.0, "modes": []}}]
+    run = {**RUN, "excluded": RUN["excluded"] + [
+        {"componentId": "v", "designator": "V1", "mode": "-", "lambdaMode": 0.0}]}
+    out = reweight(run, comps)
+    assert out["pendingModes"] == 0

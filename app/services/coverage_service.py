@@ -40,6 +40,8 @@ def reweight(run: dict[str, Any], components: list[dict[str, Any]]) -> dict[str,
     where `runs` has it more than once (e.g. one entry per pin).
     """
     idx = _lambda_index(components)
+    computed_names = {(c.get("name") or "").strip().lower()
+                       for c in components if c.get("status") == "computed"}
     detected: dict[tuple[str, str], bool] = {}
     for r in run.get("runs") or []:
         key = (str(r.get("designator", "")).strip().lower(), str(r.get("mode", "")))
@@ -48,7 +50,11 @@ def reweight(run: dict[str, Any], components: list[dict[str, Any]]) -> dict[str,
     excluded = {(str(e.get("designator", "")).strip().lower(), str(e.get("mode", "")))
                 for e in run.get("excluded") or []}
     pairs = set(detected) | excluded
-    pending = sum(1 for k in pairs if k not in idx)
+    # A pair is pending only while its designator has no computed row at all --
+    # a computed row's own exclusions (a V/I source, a no-split/untabulated type,
+    # recorded with the "-" placeholder mode) already have their answer: no
+    # lambda to weight, not "lambda not known yet".
+    pending = sum(1 for (d, m) in pairs if d not in computed_names)
     det = sum(idx.get(k, 0.0) for k, d in detected.items() if d)
     exc = sum(idx.get(k, 0.0) for k in excluded - set(detected))
     total = sum(idx.get(k, 0.0) for k in pairs)

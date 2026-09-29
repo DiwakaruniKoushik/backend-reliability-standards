@@ -4,7 +4,7 @@
 _Started 2026-09-29 · Last updated 2026-09-29_
 
 ## Verification (Task 9, 2026-09-29)
-- **Commits:** backend `feature/modes-from-type` HEAD `64fd601` (`f303953`…`64fd601`, 6 commits: the modes view/split/added-modes machinery, the fault-plan and coverage re-weighting, and this docs commit); frontend `feature/modes-from-type` HEAD `de0db98` (`0dae02c`, `c7a16da`, `de0db98`).
+- **Commits:** backend `feature/modes-from-type` implementation `e88c33e..64fd601` (`f303953`…`64fd601`, 6 commits: the modes view/split/added-modes machinery, the fault-plan and coverage re-weighting), docs `bfa0d13`, plus the fix wave after this final review (coverage_service.py's `pendingModes` counting a computed row's own "-" exclusion, and this doc correction); frontend `feature/modes-from-type` HEAD `de0db98` (`0dae02c`, `c7a16da`, `de0db98`) plus that same fix wave (`FailureModesStep.tsx`'s mode-input editing and mapping badge, `Phase4Simulation.tsx`'s pair-counted detection message, `faultSimulation.ts`'s doc comments, `specAdapter.test.ts`'s regression test).
 - **Gates:**
   - Full backend suite: `14 failed, 4039 passed, 41 skipped` — the same 14 pre-existing taxonomy `FAILED` lines as the `baseline-backend.txt` snapshot at `e88c33e` (4004 passed there; the extra passes are this feature's own new tests). No new failures.
   - Frontend `npm run test:unit`: `76 pass, 0 fail`. `npx tsc --noEmit`: clean. `npx eslint` on every file touched since `9bb7c76` (21 files, excluding the deleted `Phase3Review.tsx` and `package.json`): 0 errors/warnings.
