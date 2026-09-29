@@ -46,6 +46,7 @@ from app.repositories.netlist_import_repo import NetlistImportRepo
 from app.repositories.reliability_component_repo import ReliabilityComponentRepo
 from app.repositories.reliability_document_repo import ReliabilityDocumentRepo
 from app.repositories.runner_repo import RunnerRepo
+from app.services.coverage_service import reweight
 from app.services.effective_components import effective_components
 from app.services.executors import AgentExecutor, LocalExecutor
 from app.services.fault_plan_service import FaultPlanService
@@ -605,7 +606,31 @@ async def list_simulations(
     user: Annotated[dict, Depends(verify_supabase_token)],
     db=Depends(get_db),
 ) -> list[dict[str, Any]]:
-    return await FaultRunRepo(db).list_by_document(document_id)
+    """Summaries, each re-weighted against the document's CURRENT lambda (D10).
+
+    A run's stored coverage can be 0/0 -- a campaign may have run before any
+    component had a calculated failure rate. `runs` / `excluded` /
+    `goldenMeasures` never leave this endpoint (a results table only needs the
+    summary), so each summary is re-weighted from a full `get()` of that run
+    and the heavy fields are dropped again afterwards.
+    """
+    repo = FaultRunRepo(db)
+    summaries = await repo.list_by_document(document_id)
+    if not summaries:
+        return []
+    components = await ReliabilityComponentRepo(db).list_by_document(document_id)
+    out: list[dict[str, Any]] = []
+    for summary in summaries:
+        full = await repo.get(summary["id"])
+        if full is None:
+            out.append(summary)
+            continue
+        rw = reweight(full, components)
+        rw.pop("runs", None)
+        rw.pop("excluded", None)
+        rw.pop("goldenMeasures", None)
+        out.append(rw)
+    return out
 
 
 @router.get("/simulations/{run_id}")
@@ -617,7 +642,8 @@ async def get_simulation(
     run = await FaultRunRepo(db).get(run_id)
     if run is None:
         raise HTTPException(404, f"simulation run {run_id} not found")
-    return run
+    components = await ReliabilityComponentRepo(db).list_by_document(run["documentId"])
+    return reweight(run, components)
 
 
 @router.get("/simulations/{run_id}/signals")
