@@ -228,12 +228,19 @@ def save_vectors(signals: Iterable) -> tuple[list[str], dict[str, tuple[str, str
     return ordered, derived
 
 
-def prepare_deck(netlist: str, signals) -> str:
+def prepare_deck(netlist: str, signals, extra: Iterable[str] = (),
+                 save_all: bool = False) -> str:
     """Save the measured signals. The deck's own `.tran` is left alone.
 
     Device lines, models, subcircuits AND the analysis directive are left
     exactly as written -- only `.save` and `.end` are managed. See the module
     docstring for why the `.tran` is no longer rewritten.
+
+    `extra` adds feature 10's operating-point vectors (probe_vectors) to the
+    `.save` line, deduplicated against the detection signals. `save_all`
+    (feature 10, D3): LTspice cannot `.save` a subcircuit pin current by name
+    and writes Ix(card:pin) only when nothing restricts it, so a probe that
+    needs pin currents drops the `.save` line entirely instead.
     """
     if tran_directive(netlist) is None:
         raise MissingAnalysis(
@@ -244,8 +251,10 @@ def prepare_deck(netlist: str, signals) -> str:
             "you set a simulation command on the schematic."
         )
     vectors, _ = save_vectors(signals)
+    seen = {v.lower() for v in vectors}
+    vectors += [v for v in extra if v.lower() not in seen]
     net = _END.sub("", netlist).rstrip("\n")
-    save_line = ".save " + " ".join(vectors) if vectors else ""
+    save_line = "" if save_all else (".save " + " ".join(vectors) if vectors else "")
     return "\n".join(x for x in [net, save_line, ".end"] if x) + "\n"
 
 
@@ -404,6 +413,7 @@ class LTspiceEngine(PerDeckEngine):
         analyses=frozenset({"tran"}),
         exclusive=False,
         headless=False,
+        op_point=True,
     )
 
     def __init__(self, exe: Optional[str] = None):
@@ -421,10 +431,21 @@ class LTspiceEngine(PerDeckEngine):
 
     def run_deck(self, netlist: str, *, tsettle: float, signals, workdir: Path,
             timeout: float = 600.0, capture_waves: bool = True,
-            raw_budget: int = MAX_RAW_BYTES, is_golden: bool = False) -> SimResult:
+            raw_budget: int = MAX_RAW_BYTES, is_golden: bool = False,
+            op_point=None, op_point_save_all: bool = False) -> SimResult:
         """Run one deck. `raw_budget` caps the `.raw` (the caller narrows it from
         the golden run's size); `is_golden` only shapes the runaway message,
-        since a fault-free deck has no fault to blame."""
+        since a fault-free deck has no fault to blame.
+
+        `op_point` (feature 10, D2-D4): probes from `build_probes`, measured on
+        this deck alongside the detection signals and returned as
+        `SimResult.op_point`. `op_point_save_all` (D3) is the fixture-derived
+        flag from `build_probes` when a subcircuit probe needs pin currents.
+        """
+        # Imported here, not at module level: op_point.py imports
+        # measure_signal from this module, so a top-level import would cycle.
+        from app.services.simulators.op_point import probe_vectors, reduce_op_point
+
         if not self.exe:
             raise SimulatorUnavailable(
                 "LTspice was not found. Set LTSPICE_PATH, or run this campaign "
@@ -433,7 +454,10 @@ class LTspiceEngine(PerDeckEngine):
         workdir = Path(workdir)
         workdir.mkdir(parents=True, exist_ok=True)
         deck = workdir / "run.net"
-        deck.write_text(prepare_deck(netlist, signals), encoding="utf-8")
+        extra = probe_vectors(op_point) if op_point else []
+        deck.write_text(
+            prepare_deck(netlist, signals, extra=extra, save_all=op_point_save_all),
+            encoding="utf-8")
         raw, log = deck.with_suffix(".raw"), deck.with_suffix(".log")
 
         started = time.monotonic()
@@ -480,7 +504,7 @@ class LTspiceEngine(PerDeckEngine):
 
         try:
             vectors, derived = save_vectors(signals)
-            data = {k.lower(): v for k, v in parse_raw(raw, vectors).items()}
+            data = {k.lower(): v for k, v in parse_raw(raw, vectors + extra).items()}
         except Exception as exc:                              # noqa: BLE001
             return SimResult("failed", warnings=warns, seconds=elapsed,
                              raw_bytes=raw_size,
@@ -507,8 +531,9 @@ class LTspiceEngine(PerDeckEngine):
                     measures[f"{s.key()}.{p}"] = float(v)
             if capture_waves:
                 waves[s.key()] = decimate(x, arr)
+        op = reduce_op_point(x, data, op_point, tsettle) if op_point else None
         return SimResult("ok", measures=measures, warnings=warns, seconds=elapsed,
-                         raw_bytes=raw_size, waves=waves)
+                         raw_bytes=raw_size, waves=waves, op_point=op)
 
 
 #: The name three call sites and several tests already import.

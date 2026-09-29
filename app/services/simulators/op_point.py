@@ -17,17 +17,31 @@ _STATS = ["dc", "rms", "max", "min"]
 
 
 def probe_vectors(probes: Iterable[OpProbe]) -> list[str]:
+    """Every wave `reduce_op_point` will need to read back for these probes.
+
+    `requests` are what a deck asks for (empty for an IC's pin currents,
+    which LTspice writes only under save-all -- see D3); `currents`/`power`
+    are the wave names the reducer reads regardless of how they were
+    produced. Both must be in the returned list, or a save-all deck's own
+    Ix(card:pin) vectors are silently filtered out of the parsed `.raw`.
+    """
     out: list[str] = []
     seen: set[str] = set()
+
+    def add(vec: str) -> None:
+        if vec.lower() not in seen:
+            seen.add(vec.lower()); out.append(vec)
+
     for p in probes:
         for net in p.nodes.values():
             if net != "0":
-                v = f"V({net})"
-                if v.lower() not in seen:
-                    seen.add(v.lower()); out.append(v)
+                add(f"V({net})")
         for vec in p.requests:
-            if vec.lower() not in seen:
-                seen.add(vec.lower()); out.append(vec)
+            add(vec)
+        for vec in p.currents.values():
+            add(vec)
+        if p.power:
+            add(p.power)
     return out
 
 

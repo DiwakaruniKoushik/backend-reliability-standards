@@ -48,6 +48,7 @@ class PerDeckEngine:
     def run_campaign(self, decks, *, tsettle: float,
                      signals: list[MeasurementSignal], workdir: Path,
                      progress: Optional[Callable[[int, int], None]] = None,
+                     op_point=None, op_point_save_all: bool = False,
                      ) -> dict[int, SimResult]:
         results: dict[int, SimResult] = {}
         total = len(decks)
@@ -63,10 +64,21 @@ class PerDeckEngine:
             timeout = GOLDEN_TIMEOUT if is_golden else fault_timeout
             raw_budget = MAX_RAW_BYTES if is_golden else fault_raw_budget
             try:
-                res = self.run_deck(
-                    deck.netlist, tsettle=tsettle, signals=signals,
-                    workdir=workdir / f"deck_{deck.fault_id:04d}",
-                    timeout=timeout, raw_budget=raw_budget, is_golden=is_golden)
+                # Feature 10 D3: only the golden deck gets the operating-point
+                # probes, and only when there is something to pass -- so a fake
+                # engine in the tests that does not accept these keywords still
+                # works for every campaign that measures no operating point.
+                if is_golden and op_point:
+                    res = self.run_deck(
+                        deck.netlist, tsettle=tsettle, signals=signals,
+                        workdir=workdir / f"deck_{deck.fault_id:04d}",
+                        timeout=timeout, raw_budget=raw_budget, is_golden=is_golden,
+                        op_point=op_point, op_point_save_all=op_point_save_all)
+                else:
+                    res = self.run_deck(
+                        deck.netlist, tsettle=tsettle, signals=signals,
+                        workdir=workdir / f"deck_{deck.fault_id:04d}",
+                        timeout=timeout, raw_budget=raw_budget, is_golden=is_golden)
             except MissingAnalysis as exc:
                 # A deck problem, not an environment one, so it becomes a FAILED
                 # result rather than aborting the campaign. SimulatorUnavailable

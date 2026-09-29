@@ -80,6 +80,10 @@ class SimResult:
     #: signal key -> (t, y), downsampled. Kept so a fault can be plotted against
     #: the golden run; the full .raw is megabytes and is discarded.
     waves: dict[str, tuple[list[float], list[float]]] = field(default_factory=dict)
+    #: Feature 10 D6/D7: the golden deck's per-part operating point, ref ->
+    #: OpResult (as a dict). None when no probes were passed; {} when probes
+    #: were passed but nothing was measured. Always None on a fault deck.
+    op_point: Optional[dict[str, dict]] = None
 
 
 def file_version(exe: str | None) -> str | None:
@@ -123,6 +127,9 @@ class EngineCapabilities:
     #: True if it can run without a desktop session -- i.e. in the container.
     headless: bool = False
     unsupported_reason: dict[str, str] = field(default_factory=dict)
+    #: Feature 10 D7: this engine can measure the golden deck's operating
+    #: point (D2-D5). False for an engine that has not implemented it yet.
+    op_point: bool = False
 
 
 @runtime_checkable
