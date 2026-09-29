@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from app.models.operating_point import OpProbe
-from app.services.simulators.op_point import probe_vectors, reduce_op_point
+from app.services.simulators.op_point import parse_vectors, probe_vectors, reduce_op_point
 
 T = np.linspace(0.0, 1.0, 2001)
 TWO = OpProbe(ref="R1", card="R1", kind="two", nodes={"a": "n1", "b": "n2"}, currents={"a": "I(R1)"},
@@ -13,6 +13,21 @@ def test_vectors_skip_ground_and_deduplicate():
     q1 = OpProbe(ref="Q1", card="Q1", kind="bjt", nodes={"c": "n1", "b": "b", "e": "0"},
                  currents={"c": "Ic(Q1)", "b": "Ib(Q1)"}, requests=["Ic(Q1)", "Ib(Q1)"])
     assert probe_vectors([TWO, q1]) == ["V(n1)", "V(n2)", "I(R1)", "V(b)", "Ic(Q1)", "Ib(Q1)"]
+
+
+def test_probe_vectors_is_requests_only_parse_vectors_adds_the_waves():
+    # Altium-style probe: the REQUEST (`{i(R1)}`, `{R1[p]}`) is spelled
+    # differently from the WAVE that comes back (`i(r1)`, `p(r1)`).
+    # probe_vectors feeds a deck's own output-request builder (`.save` here,
+    # `.PLOT` on Altium, Task 4A) and must carry only requests, or a wave-only
+    # name like `p(r1)` would be injected as a bogus request. parse_vectors is
+    # the wider set `parse_raw` keeps, so it also has to include the waves.
+    r1 = OpProbe(ref="R1", card="R1", kind="two", nodes={"a": "n1", "b": "n2"},
+                requests=["{i(R1)}", "{R1[p]}"], currents={"a": "i(r1)"}, power="p(r1)")
+    assert probe_vectors([r1]) == ["V(n1)", "V(n2)", "{i(R1)}", "{R1[p]}"]
+    pv = parse_vectors([r1])
+    assert pv[:4] == ["V(n1)", "V(n2)", "{i(R1)}", "{R1[p]}"]
+    assert "i(r1)" in pv and "p(r1)" in pv
 
 
 def test_two_terminal_avg_peak_rms_and_power_multiplied_before_averaging():

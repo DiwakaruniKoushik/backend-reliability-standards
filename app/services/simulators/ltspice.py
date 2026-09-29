@@ -444,7 +444,7 @@ class LTspiceEngine(PerDeckEngine):
         """
         # Imported here, not at module level: op_point.py imports
         # measure_signal from this module, so a top-level import would cycle.
-        from app.services.simulators.op_point import probe_vectors, reduce_op_point
+        from app.services.simulators.op_point import parse_vectors, probe_vectors, reduce_op_point
 
         if not self.exe:
             raise SimulatorUnavailable(
@@ -454,7 +454,11 @@ class LTspiceEngine(PerDeckEngine):
         workdir = Path(workdir)
         workdir.mkdir(parents=True, exist_ok=True)
         deck = workdir / "run.net"
+        # `probe_vectors` is what the deck REQUESTS (a `.save` addition here);
+        # `parse_vectors` is the wider set `parse_raw` must keep, including
+        # read-back-only names such as a save-all IC's Ix(card:pin) (D3).
         extra = probe_vectors(op_point) if op_point else []
+        wanted_extra = parse_vectors(op_point) if op_point else []
         deck.write_text(
             prepare_deck(netlist, signals, extra=extra, save_all=op_point_save_all),
             encoding="utf-8")
@@ -504,7 +508,7 @@ class LTspiceEngine(PerDeckEngine):
 
         try:
             vectors, derived = save_vectors(signals)
-            data = {k.lower(): v for k, v in parse_raw(raw, vectors + extra).items()}
+            data = {k.lower(): v for k, v in parse_raw(raw, vectors + wanted_extra).items()}
         except Exception as exc:                              # noqa: BLE001
             return SimResult("failed", warnings=warns, seconds=elapsed,
                              raw_bytes=raw_size,

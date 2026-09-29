@@ -17,27 +17,46 @@ _STATS = ["dc", "rms", "max", "min"]
 
 
 def probe_vectors(probes: Iterable[OpProbe]) -> list[str]:
-    """Every wave `reduce_op_point` will need to read back for these probes.
-
-    `requests` are what a deck asks for (empty for an IC's pin currents,
-    which LTspice writes only under save-all -- see D3); `currents`/`power`
-    are the wave names the reducer reads regardless of how they were
-    produced. Both must be in the returned list, or a save-all deck's own
-    Ix(card:pin) vectors are silently filtered out of the parsed `.raw`.
+    """The output REQUESTS a golden deck must write for these probes: each
+    node voltage plus `p.requests`. Nothing else -- `currents`/`power` are
+    read-back WAVE NAMES, not deck requests, and on Altium they differ from
+    the request in spelling (`R1[p]` requests, `p(r1)` is the wave that comes
+    back). This list is also what `prepare_deck`'s `extra` writes into the
+    deck's `.save` line (LTspice) or a `.PLOT` builder (Altium, Task 4A), so
+    mixing in a wave-only name here would inject a bogus request.
     """
     out: list[str] = []
     seen: set[str] = set()
+    for p in probes:
+        for net in p.nodes.values():
+            if net != "0":
+                v = f"V({net})"
+                if v.lower() not in seen:
+                    seen.add(v.lower()); out.append(v)
+        for vec in p.requests:
+            if vec.lower() not in seen:
+                seen.add(vec.lower()); out.append(vec)
+    return out
+
+
+def parse_vectors(probes: Iterable[OpProbe]) -> list[str]:
+    """Every wave `reduce_op_point` will need to read back for these probes:
+    `probe_vectors` (the requests) plus each probe's `currents`/`power`
+    READ-BACK names. The two lists diverge for an IC's pin currents (D3):
+    LTspice never `.save`-requests `Ix(card:pin)` -- it writes that vector
+    only under save-all, with no request of its own -- so it is absent from
+    `probe_vectors` but still has to survive `parse_raw`'s `wanted` filter or
+    a save-all deck's own currents are silently dropped from the parsed
+    `.raw`.
+    """
+    out = probe_vectors(probes)
+    seen = {v.lower() for v in out}
 
     def add(vec: str) -> None:
         if vec.lower() not in seen:
             seen.add(vec.lower()); out.append(vec)
 
     for p in probes:
-        for net in p.nodes.values():
-            if net != "0":
-                add(f"V({net})")
-        for vec in p.requests:
-            add(vec)
         for vec in p.currents.values():
             add(vec)
         if p.power:

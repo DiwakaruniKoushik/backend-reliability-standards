@@ -68,17 +68,13 @@ class PerDeckEngine:
                 # probes, and only when there is something to pass -- so a fake
                 # engine in the tests that does not accept these keywords still
                 # works for every campaign that measures no operating point.
-                if is_golden and op_point:
-                    res = self.run_deck(
-                        deck.netlist, tsettle=tsettle, signals=signals,
-                        workdir=workdir / f"deck_{deck.fault_id:04d}",
-                        timeout=timeout, raw_budget=raw_budget, is_golden=is_golden,
-                        op_point=op_point, op_point_save_all=op_point_save_all)
-                else:
-                    res = self.run_deck(
-                        deck.netlist, tsettle=tsettle, signals=signals,
-                        workdir=workdir / f"deck_{deck.fault_id:04d}",
-                        timeout=timeout, raw_budget=raw_budget, is_golden=is_golden)
+                op_kwargs = ({"op_point": op_point, "op_point_save_all": op_point_save_all}
+                             if is_golden and op_point else {})
+                res = self.run_deck(
+                    deck.netlist, tsettle=tsettle, signals=signals,
+                    workdir=workdir / f"deck_{deck.fault_id:04d}",
+                    timeout=timeout, raw_budget=raw_budget, is_golden=is_golden,
+                    **op_kwargs)
             except MissingAnalysis as exc:
                 # A deck problem, not an environment one, so it becomes a FAILED
                 # result rather than aborting the campaign. SimulatorUnavailable
