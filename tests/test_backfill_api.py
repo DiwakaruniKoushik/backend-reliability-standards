@@ -23,6 +23,7 @@ R1_ID = "6b2f0d50deffe78f6ae2ad01"
 C1_ID = "6b2f0d50deffe78f6ae2ad02"
 U1_ID = "6b2f0d50deffe78f6ae2ad03"
 K1_ID = "6b2f0d50deffe78f6ae2ad04"
+SRC1_ID = "6b2f0d50deffe78f6ae2ad05"
 
 RESISTOR = {"component_class": "resistor", "technology": "metal_film", "subtype": "standard"}
 CERAMIC = {"component_class": "capacitor", "technology": "ceramic", "subtype": "standard"}
@@ -55,6 +56,16 @@ COMPONENTS = [
         "_id": ObjectId(K1_ID), "documentId": DOC_ID, "projectId": PROJECT_ID,
         "name": "K1", "order": 3, "status": "draft",
         "request": {"component": RELAY},
+        "breakdown": None, "partData": {}, "addedModes": [], "operatingPoint": {},
+        "createdAt": "2026-09-29T00:00:00+00:00", "updatedAt": "2026-09-29T00:00:00+00:00",
+    },
+    {   # SRC1: an imported-analysis "source" row (request.source_kind set) --
+        # not a physical part on THIS circuit, so it must never appear in
+        # either `applied` or `missingFromNetlist` even though it has no
+        # matching probe and even carries a `component` triple of its own.
+        "_id": ObjectId(SRC1_ID), "documentId": DOC_ID, "projectId": PROJECT_ID,
+        "name": "SRC1", "order": 4, "status": "draft",
+        "request": {"component": RESISTOR, "source_kind": "imported_analysis"},
         "breakdown": None, "partData": {}, "addedModes": [], "operatingPoint": {},
         "createdAt": "2026-09-29T00:00:00+00:00", "updatedAt": "2026-09-29T00:00:00+00:00",
     },
@@ -158,6 +169,11 @@ def test_bom_u1_matches_card_xu1_and_missing_rows_are_listed(client):
     body = r.json()
     assert sorted(body["applied"]) == ["C1", "R1", "U1"]
     assert body["missingFromNetlist"] == ["K1"]
+    # SRC1 (request.source_kind set) is a "source" row, not a physical part
+    # on this circuit -- it must be excluded from BOTH lists even though it
+    # has no matching probe.
+    assert "SRC1" not in body["applied"]
+    assert "SRC1" not in body["missingFromNetlist"]
 
     u1 = _get(U1_ID)
     assert u1["operatingPoint"]["uOp"]["value"] == 5.0

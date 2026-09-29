@@ -666,13 +666,27 @@ async def _execute(db, run_id: str, netlist: str, plan: FaultPlan,
         from app.services.backfill_service import apply_run   # local: avoid a
         # module-level import cycle (backfill_service -> reliability_component
         # repo/service, neither of which needs to know about fault simulation).
-        result = await apply_run(
-            db, document_id,
-            {"id": run_id, "opPoint": op_point},
-        )
-        op_warnings = list(result["notes"]) + [
-            f"{name}: not found in the netlist" for name in result["missingFromNetlist"]
-        ]
+        #
+        # UNGUARDED WOULD BE WORSE THAN A MISSED BACKFILL. The campaign itself
+        # already succeeded -- outcome/waves are computed and worth keeping --
+        # so a bug in apply_run (a bad probe ref, a malformed stored request on
+        # some unrelated component) must not leave the run stuck RUNNING
+        # forever with no `repo.finish()` ever reached. Caught broadly
+        # (`Exception`, not a specific type) for the same reason the campaign's
+        # own try/except above is broad: this is a best-effort side step after
+        # the real work is done, not something worth enumerating exception
+        # types for.
+        try:
+            result = await apply_run(
+                db, document_id,
+                {"id": run_id, "opPoint": op_point},
+            )
+            op_warnings = list(result["notes"]) + [
+                f"{name}: not found in the netlist" for name in result["missingFromNetlist"]
+            ]
+        except Exception as exc:                                # noqa: BLE001
+            logger.exception("backfill failed for run %s", run_id)
+            op_warnings = [f"backfill failed: {exc}"]
     await repo.finish(
         run_id,
         state=SimulationState.DONE.value,
