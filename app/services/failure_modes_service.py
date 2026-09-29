@@ -72,8 +72,11 @@ DISCRIMINATORS: tuple[str, ...] = ("package_type", "ceramic_class", "nominal_vol
 #: Where feature 8 keeps each one in partData (D6a). Nominal voltage is the rated voltage.
 _PART_KEY = {"ceramic_class": "ceramicClass", "package_type": "packageType",
              "material": "material", "nominal_voltage_v": "ratedVoltage"}
-_ALLOWED = {"ceramic_class": {"class1", "class2_3"}, "package_type": {"window", "fibre"},
-            "material": {"si", "gaas"}}
+#: The table the modes table itself accepts (D6a's read side AND the PUT
+#: mode-input write side share this ONE table, so the two can never silently
+#: diverge on what counts as a valid value).
+ALLOWED_MODE_VALUES = {"ceramic_class": {"class1", "class2_3"}, "package_type": {"window", "fibre"},
+                       "material": {"si", "gaas"}}
 
 _STATUS_FROM_DETAIL = {"computed": "split", "no_table": "not_tabulated",
                        "no_component": "no_type", "needs_input": "needs_input",
@@ -106,7 +109,7 @@ def effective_failure_mode(request: dict, part_data: Optional[dict]) -> tuple[di
     if key == "nominal_voltage_v":
         ok = isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
     else:
-        ok = isinstance(v, str) and v in _ALLOWED[key]
+        ok = isinstance(v, str) and v in ALLOWED_MODE_VALUES[key]
     if ok:
         fm[key] = float(v) if key == "nominal_voltage_v" else v
         sources[key] = str(f.get("source") or "rule")
