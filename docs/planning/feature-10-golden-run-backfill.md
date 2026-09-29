@@ -1,108 +1,133 @@
 # Feature 10 — Operating-point backfill from the golden run
 
-**Status:** 🔍 Investigation (2026-09-29). Questions in §7 are to be settled before a spec and plan.
-_Started 2026-09-29 · Last updated 2026-09-29 (Q1, Q3, Q4 decided)_
+**Status:** 📝 Planned (2026-09-29). Spec and plan drafted; build on the user's go-ahead, after feature 9.
+_Started 2026-09-29 · Last updated 2026-09-29_
 
-**Follows:** feature 9 (failure modes from the type; the fault simulation now runs before Acceleration). **Origin:** feature 6 §5G and Q28–Q33.
+**Plan:** [`docs/superpowers/plans/2026-09-29-golden-run-backfill.md`](../superpowers/plans/2026-09-29-golden-run-backfill.md)
+**Follows:** feature 9. Its step order runs the fault simulation before Acceleration: Base → [Mapping] → Failure modes → Fault simulation → Acceleration factors → Effects & measures → FMEDA → Metrics.
+**Origin:** feature 6 §5G and Q28–Q33.
 
 ## 1. Intent (what was asked)
 The user, 2026-09-29:
 - "the only fields missing in the acceleration factors are the golden run backfill and user input fields like temp of component and all."
 - "make a list of all the backfill fields, and what do we need from the golden run depending on the component type, see how can we get that information, like what all additions should we make for the netlist to gather those details?"
 - "We dont need high sampling like we do for the graph right?"
+- "So we now can draft the plan for this backfill deature then? Draft it."
 
-## 2. Which inputs a simulation can give, and which it cannot
-The engine's operating inputs fall into four classes (source: `app/models/failure_rate.py`, `app/engine/families/*`, `app/engine/stages/operating/sn29500.py`, `stress_models.yaml`, `lib/acceleration/*Adapter.ts`):
+Decisions the user made (2026-09-29):
+- voltage stress uses the **peak |U|**;
+- R_th (and θ_br) are **user input only**;
+- IC power for θ_j is **in v1 for inline subcircuits**.
+Q2 and Q5–Q9 take the recommendations given in chat, which the user did not change.
+
+**Success:** after one fault-free (golden) run, the Acceleration step already holds each part's operating voltage, LED current and dissipated power, tagged `Golden run`. With the ambient temperature and each part's R_th entered by the user, the part temperature θ₂ / θ_j is derived. The user's own entries are never overwritten.
+
+## 2. As-is (verified in code and against LTspice 26.0.2, 2026-09-29)
+**The four classes of operating input**, from `app/models/failure_rate.py`, `app/engine/families/*`, `stages/operating/sn29500.py`, `stress_models.yaml`, `lib/acceleration/*Adapter.ts`:
 
 | Class | What | Source |
 |---|---|---|
-| A — operating point | voltage across or at the part, current through it, power it dissipates | **golden run (this feature)** |
-| B — the part's own temperature | θ₂ / θ_j: body, surface, winding or junction | derived: θ_U + self-heating. SN 29500-4 §4.2 and SN 29500-3 §4.2 both give θ₂ = θ_U + Δθ, with Δθ = P·R_th |
-| C — ratings | U_max / U_rat, P_rat, I_rat, rated temperature, θ_max, R_th | BOM part data (feature 8), datasheet |
-| D — mission / judgement | ambient θ_U, W and θ₀ (π_W), quality grade, drift sensitivity, relay switching rate S and load type, environment | the user |
+| A — operating point | V, I, P of the part | the golden run |
+| B — the part's temperature | θ₂ / θ_j | θ_U + P·R_th. SN 29500-3 and -4 §4.2; for SN resistors Δθ = (θ_max − θ_br)·P/P_max |
+| C — ratings | U_max / U_rat, P_rat, I_rat, rated temperature | BOM part data (F8); R_th is not a BOM field |
+| D — mission / judgement | ambient θ_U, W / θ₀, quality grade, drift, relay S and load type | the user |
 
-A circuit simulation produces only class A. With the part's R_th (class C) and the ambient temperature (class D), class A also yields class B.
+**θ methods already exist on both norms.** `collapse_theta_op` (`app/standards/inputs.py:14`) serves IEC 61709 **and** SN 29500 (`providers.py:194`). It supports:
+- `direct`;
+- `computed`: θ_amb + P·R_th;
+- `delta_t`;
+- `resistor_computed`: IEC eq. 27, θ_amb + (θ_max − 40)·P/P_rat.
 
-## 3. What each component type needs from the golden run
-| Type | SN 29500 input | IEC 61709 input | Golden-run quantity (terminals) | Statistic (proposed, Q1) | Also needs |
-|---|---|---|---|---|---|
-| Fixed capacitor (ceramic, film, Al / Ta elco) | U / U_max (π_U, eq. 4.4) | U_op / U_rat (π_U) | U = V(a) − V(b) | **peak \|U\|** (DC + ripple) | U_max / U_rat (BOM, F8) |
-| Resistor, resistor network | θ₂ via §4.2: Δθ = P·R_th = (θ_max − θ_br)·P/P_max | θ_op via "resistor_computed" (eq. 27): θ_amb + (θ_max − 40)·P_op/P_rat | P = avg(V·I) | average | P_max / P_rat (BOM), θ_max (BOM rated temp), θ_br (datasheet knee, Q4) |
-| Inductor, transformer | θ₂ = winding temperature | θ_op (Δt method) | I_rms (copper loss I²·R_DC) | rms | R_DC and R_th: not in v1 → ambient, with a warning |
-| Diode (signal, rectifier, Zener, TVS, Schottky) | θ_j,2 = θ_U + P·R_th (no π_U) | θ_op "computed": θ_amb + P·R_th (no π_U) | P = avg(V_AK·I_A) | average | R_th (Q4) |
-| BJT | U / U_max (U = U_CE); θ_j from P | U_op / U_rat (U_CE); θ_op "computed" | U_CE = V(c) − V(e); P = avg(V_CE·I_C + V_BE·I_B) | peak \|U_CE\|; P average | U_CE0,max (F8, AI from MPN), R_th |
-| MOSFET, JFET | as BJT with U_DS | as BJT with U_DS | U_DS = V(d) − V(s); P = avg(V_DS·I_D) | peak; average | U_DS,max, R_th |
-| Digital IC, CMOS B family | U absolute (supply) | U_op absolute (CMOS, U_ref 5 V) | U = V(supply) − V(ground) pins | average | supply-pin identification (Q2) |
-| Analog IC (op-amp, comparator, monitor) | U / U_max (U = total supply V+ − V−) | U_op / U_rat (0.7) | U = V(V+) − V(V−) | average | U_max supply rating (F8, AI) |
-| Voltage regulator | U / U_max (U = input) | U_op / U_rat | U = V(in) − V(gnd) | peak | max input (F8, AI) |
-| Any IC, for θ_j | θ_j,2 = θ_U + P·R_th (Part 2) | θ_op "computed" | P = Σ V_pin·I_pin | average | pin currents need pin names (Q3); R_th |
-| LED, IRED | – (not in SN) | I_op / I_rat (π_I) | I_F through the LED | average | I_rat (F8 `ledCurrent`) |
-| Phototransistor | – | U_op / U_rat | U_CE | peak | U_rat |
-| Lamp | – | U_op / U_rat | U across the lamp | **rms** | U_rat |
-| Relay, switch, connector, fuse, crystal, battery | nothing | nothing (ratings + mission only) | – | – | – |
+SN's resistor form with its own knee θ_br is missing.
 
-So the golden run supplies three kinds of number: a **voltage between two terminals**, a **current through a part**, and a **power** (the average of the instantaneous v·i).
+**The campaign today:**
+- **Decks:** deck 0 is the golden run, then one deck per fault.
+- **Measurement:** only the user's detection signals (`v` / `vdiff` / `i`) are measured. Each is reduced to `dc` / `rms` / `pp` in Python on the full `.raw` over `t ≥ tsettle` (`ltspice.py` `measure_signal`).
+- **Deck edits:** `prepare_deck` appends only `.save` and `.end`. The deck's `.tran` passes through untouched.
+- **The runner** receives the whole campaign as one job (`AgentExecutor`) and returns scalars plus waves already decimated for the charts (about 2 000 buckets). The measures are computed before decimation.
+- **Parts:** `build_inventory` gives each part's designator, card letter and ordered nodes. `subckt_pin_names` reads an inline `.subckt`'s pin names.
 
-## 4. How the golden run gets them (verified in code, 2026-09-29)
-**Today's pipeline** (`app/services/fault_simulation_service.py`, `app/services/simulators/ltspice.py`, `runner/`):
-- **The decks:** deck 0 is the unfaulted netlist (the golden run); decks 1..N are faults.
-- **What is measured:** only the user-selected detection signals (`v`, `vdiff`, `i`), each reduced to `dc` (time-weighted average), `rms` and `pp`. The reduction happens in Python on the full-resolution `.raw` over the settled window `tsettle` (`measure_signal`, `ltspice.py:299`).
-- **Deck edits:** `prepare_deck` appends only `.save <vectors>` and `.end`. The user's own `.tran` is passed through verbatim. `.op` and `.meas` are stripped from the stored netlist.
-- **The runner:** it gets the whole campaign as one job and returns per-deck scalars plus waves already decimated to about 2 000 buckets (`WAVE_BUCKETS`) for the charts. The measures are computed **before** decimation.
-- **Parts:** the netlist inventory (`build_inventory`) knows every top-level part's designator, card letter (R/C/L/D/Q/M/J/X…) and ordered nodes. `subckt_pin_names` reads the pin names of an inline `.subckt`. Nothing maps an IC's pins to supply or ground (only a name hint list, `_RAIL_HINTS`).
-- **What does not exist yet:** per-part power, `.meas`, `.op` and log parsing.
+**LTspice check (2026-09-29, throwaway circuit in the session scratchpad):**
+- `.save` of `I(R1) I(C1) I(D1) Ic(Q1) Ib(Q1) Ie(Q1) Id(M1)` works.
+- The signs are "current into the terminal".
+- The power checks out:
+  - P_R1 = avg((V(vcc) − V(c))·I(R1));
+  - P_Q1 = avg(V(c)·Ic + V(b)·Ib);
+  - P_M1 = avg(V_DS·Id).
+- **A subcircuit pin current cannot be `.save`d by name.** `Ix(XU1:VCC)`, `Ix(U1:VCC)`, `Ix(XU1:*)` and the lower-case forms all yield nothing. LTspice writes `Ix(xu1:vcc)` only when the deck has **no** `.save` line, which means save-all. With that, Σ V_pin·Ix(pin) = 0.144 W for a 12 V / 1 kΩ load, exactly as expected, and Σ Ix = 0.
 
-**The additions needed.** Nothing in the circuit changes: no B-sources, no `.op`, no `.meas`, and the user's `.tran` stays as it is.
-1. **An operating-point signal set per part**, built from the inventory:
+## 3. Decisions
+| # | Decision | Why |
+|---|---|---|
+| D1 | **What is backfilled:**<br>- the part's stress voltage **U_op**;<br>- the LED forward current **I_op**;<br>- the dissipated power **P_op**.<br>θ₂ / θ_j is **derived** from the user's ambient θ_U and R_th (or θ_br) plus the golden P, never measured. Class D stays with the user. | The simulation produces only class A (§2). |
+| D2 | **The operating-point probes are built on the server from the netlist inventory, by card letter:**<br>- two-terminal R / C / L / D: `V(n1)`, `V(n2)`, `I(card)`;<br>- BJT `Q`: c / b / e with `Ic`, `Ib`;<br>- MOSFET `M` and JFET `J`: d / g / s with `Id`;<br>- subcircuit `X`: every pin voltage, plus pin currents when the `.subckt` is inline.<br>Sources and other letters are skipped. Node `0` is 0 V. | The inventory already knows every part's nodes. No type knowledge is needed to measure, so measurement stays generic. |
+| D3 | **Measured on the golden deck only.** Deck 0 `.save`s exactly the probe vectors plus the detection signals. When any subcircuit probe needs pin currents, deck 0 has **no `.save` line** (save-all), because LTspice cannot `.save` a pin current (§2). Fault decks are unchanged. The circuit and its `.tran` are never modified: no B-sources, `.op` or `.meas`. | Keeps fault decks small and the circuit exactly as the user drew it. |
+| D4 | **The reduction is shared Python, `app/services/simulators/op_point.py`,** on the full-resolution data over `t ≥ tsettle`.<br>- Per voltage pair: `avg`, `peak` (max \|·\|) and `rms`.<br>- Per current: `avg` and `rms`.<br>- `p` = avg of Σ vₖ·iₖ, taken before averaging.<br>Result per part: `{kind, q: {name: value}, pair?, pairBy?, notes[]}`. | The same arithmetic as the detection measures. avg(v)·avg(i) is wrong for anything that switches. |
+| D5 | **IC supply pair:**<br>- by pin names from an inline `.subckt`: positive `VCC, VDD, V+, VS+, VCC1, AVDD, DVDD, VIN, IN, VBAT`; negative `GND, VSS, VEE, V-, VS-, AGND, DGND, 0`;<br>- otherwise the pins with the highest and lowest average voltage, recorded as `pairBy: "extremes"` and shown as "check". | User-approved recommendation (Q2). |
+| D6 | **Runner protocol:**<br>- `JobRequest.opPoint` carries the probes (deck 0 only), and `DeckResult.opPoint` returns the per-part results, with no waves for probe vectors;<br>- `RUNNER_VERSION` becomes `1.2.0`;<br>- an older runner ignores `opPoint`, and the run then records `opPointStatus: "runner_outdated"` with an update message. | Only scalars cross the wire (§6). Additive keys keep old runners working. |
+| D7 | **LTspice only in v1.** An engine declares `supports_op_point`; `LTspiceEngine` sets it, and the Altium engine is **not modified**. An Altium campaign records `opPointStatus: "unsupported_simulator"`. | Altium's current probes are unverified (Q5). Also, `altium/engine.py` has uncommitted edits in the user's main checkout. |
+| D8 | **"Golden run only"** is `SimulationRequest.golden_only`. It runs deck 0 alone: no faults, no detection signals required, no coverage. Every normal campaign also collects the operating point on its deck 0. | The backfill must not require choosing faults or measures first (§5G). |
+| D9 | **Stored on the run:** `opPoint` (per designator), `opPointStatus` (`ok` / `runner_outdated` / `unsupported_simulator` / `none`) and `opPointWarnings`. | The run is the evidence; the numbers are traceable to it. |
+| D10 | **A new envelope field `operatingPoint` on each component,** like feature 8's `partData`:<br>- `{field: {value, source: "golden" \| "user", runId?, stat?, evidence}}`;<br>- golden fields: `uOp` (V), `iOp` (A), `pOp` (W);<br>- user fields: `thetaAmb` (°C), `rTh` (K/W), `thetaBr` (°C);<br>- patched through `PATCH /components/{id}` (`operatingPoint`), where a value becomes source `user`. | Outside `request`, so no compute drops it. Provenance per field (Q7). |
+| D11 | **When a run finishes with `opPointStatus: ok`, the server applies it to every matched row:**<br>- golden fields are replaced; `user` fields are never touched;<br>- rows are matched by `name == RefDes` (Altium card names via the dialect, as the fault plan does);<br>- BOM rows missing from the netlist get nothing and are listed in the run's `opPointWarnings`.<br>`POST /reliability-standards/{id}/backfill {runId?}` re-applies the latest or a chosen run. | Q6, Q7. |
+| D12 | **Which measured quantity fills which field** (`backfill_policy.py`), by the row's IEC 61709 pivot class (`request.component`):<br>- **`uOp`:**<br>&nbsp;&nbsp;- capacitor: `u.peak`;<br>&nbsp;&nbsp;- transistor, and an opto_receiver phototransistor: `uce.peak` / `uds.peak`;<br>&nbsp;&nbsp;- analog regulator subtypes: `supply.peak`;<br>&nbsp;&nbsp;- analog, logic, memory, microprocessor, asic*, analog_hf: `supply.avg`;<br>&nbsp;&nbsp;- lamp: `u.rms`.<br>- **`iOp`:** opto_emitter led / ired / display_led: `i.avg`.<br>- **`pOp`:** every probe with `p`.<br>A card kind that does not fit the class (for example a capacitor row on an `X` card) fills nothing, with a note. | User: peak for voltage stress (Q1); averages for supply, current and power; rms for lamps. |
+| D13 | **A new θ method `derating`** `{theta_amb, theta_max, theta_br, p_op, p_rat}` → θ = θ_amb + (θ_max − θ_br)·P_op/P_rat, added to `collapse_theta_op` and the models. IEC keeps `resistor_computed` (its fixed 40 °C). | SN 29500-4 §4.2's resistor formula uses the datasheet's own derating knee θ_br. |
+| D14 | **The Acceleration adapters default from `operatingPoint`,** as feature 8's partData does:<br>- a `golden` field is the form's value, tagged **Golden run**, even when an older value is saved;<br>- the row then reads "changed since compute" with a note "updated from the golden run (was …)";<br>- a `user` field or a typed edit wins; a save sends an `operatingPoint` override patch;<br>- **θ:** with `thetaAmb` present the form derives θ:<br>&nbsp;&nbsp;- SN: `computed` (P·R_th), or `derating` for resistors with θ_br;<br>&nbsp;&nbsp;- IEC: `computed` / `resistor_computed` / `delta_t` with ΔT = P·R_th;<br>&nbsp;&nbsp;- without R_th (or θ_br): `direct` θ = θ_U, with a visible "ambient used — add R_th for self-heating" note. | Re-runs refresh the inputs the user did not type (Q7). The golden values reach the compute. |
+| D15 | **Bulk edit in Table (all)** gains ambient **θ_U** and **R_th**, which set the user fields on the ticked rows. Selecting all gives a document-wide ambient. | Q9: once per document, per-row override. |
+| D16 | **UI:**<br>- **Fault simulation:** a *Golden run only* button and one summary line: "Operating point: N parts measured · M BOM parts not in the netlist · K ICs with power", plus the outdated-runner or Altium message.<br>- **Acceleration:** a header line naming the golden run applied, with a *Re-apply* button.<br>- The "golden run · planned" badges are replaced by the real `Golden run` tag.<br>- The page refreshes the components when a run finishes. | The user must see where each number came from. |
+| D17 | **One golden run per document**; the latest applied run wins. | Q8. |
+| D18 | **Testing:**<br>- unit tests for the probes, the reducer (synthetic arrays), the policy, the writer (user fields kept), `derating`, the runner protocol and the golden-only path;<br>- an **LTspice integration test**, skipped without LTspice, on a committed fixture netlist, asserting the §2 numbers;<br>- frontend adapter tests plus tsc and eslint;<br>- a live check on a scratch document "F10 golden e2e" with the fixture netlist and a matching BOM, deleted afterwards;<br>- a Chrome check if the servers are up. | As features 8 and 9. |
 
-   | Part | Terminal voltages | Currents |
-   |---|---|---|
-   | Two-terminal R / C / L / D | `V(n1)`, `V(n2)` | `I(X)` |
-   | BJT | `V(c)`, `V(b)`, `V(e)` | `Ic(Q)`, `Ib(Q)` |
-   | MOSFET, JFET | `V(d)`, `V(g)`, `V(s)` | `Id(M)` |
-   | Subcircuit | every pin voltage | `Ix(U:pin)` only when pin names are known |
-2. **`.save` those vectors, on the golden deck only.** The fault decks keep saving just the detection signals, so their `.raw` files stay small.
-3. **New derived quantities, computed in the same Python reduction** (shared by LTspice and Altium):
-   - the voltage difference: average, peak |·| and rms;
-   - the current: average and rms;
-   - the **power**: the average of v(t)·i(t). It must be multiplied before averaging, because avg(v)·avg(i) is wrong for anything that switches.
-4. **No waves for these signals.** The runner returns only the scalars, about 2 to 6 numbers per part. Today it returns decimated waves for every saved signal; with about 3 vectors × 300 parts that would be about 900 traces × 4 000 points, too heavy for the payload.
-5. **Back on the server,** join the scalars to BOM rows by `name == RefDes` (the Altium card-name mapping as in `fault_plan_service`). Write them into the Acceleration inputs with provenance `golden` (Q7).
+## 4. Field reference: what each type gets
+| Type | U_op (D12) | P_op | Derived θ | Also needs |
+|---|---|---|---|---|
+| Fixed capacitor | peak \|U\| across | avg v·i (≈ 0 unless ESR is modelled) | θ_U + P·R_th (usually θ_U) | U_max / U_rat (F8) |
+| Resistor, network | – | avg v·i | SN `derating` (θ_max, θ_br, P_rat) or `computed` (R_th); IEC `resistor_computed` | P_rat, θ_max (F8), θ_br or R_th (user) |
+| Inductor, transformer | – | avg v·i | `delta_t` = P·R_th, else θ_U | R_th (user) |
+| Diode (all kinds) | – | avg V_AK·I_A | `computed` | R_th (user) |
+| BJT | peak \|U_CE\| | avg (V_CE·I_C + V_BE·I_B) | `computed` | U_CE0,max (F8 AI), R_th |
+| MOSFET, JFET | peak \|U_DS\| | avg V_DS·I_D | `computed` | U_DS,max, R_th |
+| CMOS-B / digital IC | avg supply (absolute U) | Σ V·I (inline subckt) | `computed` | R_th |
+| Analog IC | avg supply | Σ V·I (inline subckt) | `computed` | max supply (F8 AI), R_th |
+| Regulator | peak input − gnd | Σ V·I (inline subckt) | `computed` | max input (F8 AI), R_th |
+| LED, IRED (IEC) | I_op = avg I_F | avg v·i | `computed` | I_rat (F8), R_th |
+| Phototransistor (IEC) | peak \|U_CE\| | avg | `computed` | U_rat |
+| Lamp (IEC) | rms U | – | – | U_rat |
+| Relay, switch, connector, fuse, crystal, battery | – | – | – | ratings and mission only |
 
-Items 2 to 4 change the runner job and its result contract (`app/models/runner.py`, `runner/jobrunner.py`, `app/services/executors.py`). That means a **new runner release**. The main backend checkout has an uncommitted `RUNNER_VERSION` bump from another session (`runner/__init__.py`), so this must be coordinated with it.
+## 5. Architecture
+**Backend:**
+- `app/standards/inputs.py`, `app/models/failure_rate.py`: the `derating` θ method (D13).
+- `app/models/operating_point.py`, new:
+  - `OpProbe` and `OpResult`;
+  - `OP_FIELD_KEYS`, `GOLDEN_KEYS`, `USER_KEYS`;
+  - `apply_op_patch` and `merge_golden`.
+- `app/services/operating_point/probes.py`, new: `build_probes(netlist, dialect) -> (probes, needs_save_all)` (D2, D3, D5).
+- `app/services/simulators/op_point.py`, new: `probe_vectors(probes)` and `reduce_op_point(x, data, probes, tsettle)` (D4).
+- `app/services/simulators/ltspice.py`: `supports_op_point`; `prepare_deck(..., extra=, save_all=)`; `run_deck(..., op_point=)`.
+- `per_deck.py`, `executors.py`, `base.py` (`SimResult.op_point`), `runner/jobrunner.py`, `app/models/runner.py`, `runner/__init__.py` (`1.2.0`): D6, D7.
+- `app/models/fault_simulation.py` (`golden_only`, run fields), `app/services/fault_simulation_service.py`, `app/api/v1/fault_simulation.py`: D8, D9, D11.
+- `app/services/backfill_policy.py` and `app/services/backfill_service.py`, new: D11, D12.
+- `app/api/v1/backfill.py`, new: `POST .../backfill`.
+- Component model, repo and the `PATCH` body: `operatingPoint` (D10).
 
-## 5. Sampling ("we don't need high sampling like the graph, right?")
-Right, and the two are separate:
-- **The graph's resolution does not matter.** Its ~2 000-bucket decimation is applied *after* measuring, for display only. Every measure is computed on every time point the simulator produced.
-- **No waveform is needed at all.** The backfill needs only scalars (averages, peaks, rms) per part, so nothing waveform-sized is stored or sent for it.
-- **What sets the accuracy** is the simulator's own time step, bounded by the `.tran` maximum timestep the user's deck already carries, plus the settled window:
-  - a **peak** needs the step to resolve the ripple;
-  - an **average or rms** of a switching circuit should span whole cycles (window ≫ period);
-  - a DC-only circuit settles within the first steps.
-- **Consequence:** no extra simulation time, no denser sampling, one extra `.save` list on the golden deck.
+**Frontend:**
+- Types and API: `OpField`, `operatingPoint`, `backfill`, `goldenOnly`, and the run's `opPoint*` fields.
+- `lib/acceleration/operatingPoint.ts`, new: read helpers and `opOverridePatch`.
+- `specAdapter.ts` / `iecAdapter.ts`: defaults, tags and θ derivation (D14); `bulk.ts` / `types.ts`: `thetaAmb` and `rTh` bulk fields (D15).
+- `SpecSectionInputs.tsx` / `IecSectionInputs.tsx`, `AccelerationStep.tsx`, `Phase4Simulation.tsx` (minimal) and the page: D16.
 
-## 6. Where the golden run executes
-The golden deck already runs as deck 0 of every campaign, and feature 9 places the simulation before Acceleration. Proposal: **deck 0 carries the operating-point signal set** (§4). Add a **"golden run only"** start: a campaign with zero faults and no detection signals required. A user who only wants the backfill then doesn't have to choose faults or measures first. One mechanism, not two.
+## 6. Sampling ("we don't need high sampling like the graph, right?")
+Right:
+- **The graph doesn't matter.** Its ~2 000-bucket decimation happens after measuring, for display.
+- **Measurements use every simulator point.** The backfill needs no waveform: only 2–6 numbers per part cross the wire.
+- **What sets the accuracy** is the deck's own `.tran` maximum timestep (for peaks) and the settled window (averages over whole cycles).
+- **No extra simulation time.** The only additions are one `.save` list (or save-all) on the golden deck.
 
-## 7. Questions to settle
-- ~~**Q1. The statistic per quantity.**~~ → **Decided 2026-09-29: peak |U|** for voltage stress (user: "Peak |U|"). Averages stay for IC supply, LED current and power; lamps use rms. Original question:
-  - Voltage stress (capacitors, transistors, regulators): peak |U| (conservative; it includes the ripple peak) or average? _Recommendation: peak._
-  - IC supply, LED current and power: average.
-  - Lamp voltage: rms.
-- **Q2. IC supply pins.** Take pin names from an inline `.subckt` (VCC / VDD / V+ / VS+ against GND / VSS / VEE / V−). Otherwise use the highest minus the lowest pin average, flagged "check". _Recommendation: that order, with the user able to pick._
-- ~~**Q3. IC power, for θ_j**~~ → **Decided 2026-09-29: yes, in v1, for inline subcircuits** (LTspice, pin names known). Otherwise θ_j stays manual with a note. Original question: IC power (Σ V_pin·I_pin). This needs pin names, available for inline subcircuits in LTspice. In v1, or later? _Recommendation: v1 for inline subcircuits; otherwise θ_j stays manual._
-- ~~**Q4. The thermal data behind θ₂ = θ_U + P·R_th.**~~ → **Decided 2026-09-29: user input only** (user: "User input only"). R_th (and θ_br for SN resistors) are typed per part, with bulk edit. Without them, θ₂ = θ_U and a warning. No new BOM fields and no AI estimate. Original question: R_th (and θ_br for SN resistors) are not BOM fields today. Options:
-  - (a) add `thermalResistance` and `deratingKnee` to part data: a BOM column, plus Claude from package and MPN, tagged `ai`;
-  - (b) user-only.
-  With neither, θ₂ = θ_U and a warning (as §5G proposed). _Recommendation: (a)._
-- **Q5. Altium netlists.** Are device currents available through `.PROBE`? This needs verifying against a real Altium export. _Recommendation: LTspice first; Altium gets voltages only until verified._
-- **Q6** (was Q31). BOM parts missing from the netlist stay manual and carry a warning. Confirm.
-- **Q7** (was Q32). Each backfilled value records source `golden` and the run id. A re-run never overwrites a value the user edited. Confirm.
-- **Q8** (was Q33). One golden run per document, or one per mission-profile mode (which would also feed π_W)? _Recommendation: one per document in v1._
-- **Q9.** The ambient θ_U is set once per document, with a per-row override through the existing bulk edit. Confirm.
-
-## 8. Out of scope (proposed)
+## 7. Out of scope
 - Inductor winding temperature from I²·R_DC.
 - Capacitor ripple self-heating.
 - Datasheet PDF parsing.
-- One golden run per mission mode.
+- One golden run per mission mode (π_W).
+- The operating point on Altium netlists.
+- R_th from the BOM or AI.

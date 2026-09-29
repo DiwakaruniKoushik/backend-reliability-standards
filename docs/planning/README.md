@@ -14,6 +14,7 @@ _Last updated: 2026-09-29_
 - **Envelope + separate components:** the `Document` (`app/models/reliability_document.py`) is an envelope `{name, baseNorm, operatingNorm, modesNorm, environment, status, version}`. Component rows live in a **separate** Mongo collection `reliability_components` keyed by `documentId`. Effects, the FMEDA sheet, and simulation runs are further data attached to the document. **Any snapshot of an SB-FMEDA must capture document + components + effects + sheet + (optionally) sim runs.**
 - **Taxonomy:** parts are classified by **IEC 61709** (operating) + **IEC 62380** (base/data-book) or **Custom** — _not_ MIL-HDBK-217F.
 - **Phase flow (Mantine Stepper):** Base → [Mapping — 62380 only] → Acceleration factors (operating) → Failure-modes review → Effects & measures → Fault simulation → FMEDA sheet → Metrics.
+  _Planned by feature 9:_ Base → [Mapping] → Failure modes → [Fault simulation] → Acceleration factors → Effects & measures → FMEDA → Metrics.
 - **Topology boundary:** components carry no node/topology. Phase-4 SPICE injection derives topology from an uploaded netlist, joined to components by `name == RefDes`. A parts list alone (BOM) drives the standards path but not simulation.
 - **Runner:** heavy SPICE runs on a paired local desktop runner (LTspice); the server computes detection/coverage.
 
@@ -29,7 +30,7 @@ _Last updated: 2026-09-29_
 | 7 | Acceleration factors step: one accordion per factor | 🟢 Implemented (backend + frontend) | [feature-07-acceleration-factors-redesign.md](feature-07-acceleration-factors-redesign.md) |
 | 8 | BOM upload pre-fills everything up to the failure modes | 🟢 Implemented (backend + frontend) | [feature-08-bom-prefill.md](feature-08-bom-prefill.md) |
 | 9 | Failure modes from the part type, before λ (new step order) | 📝 Planned | [feature-09-modes-from-type.md](feature-09-modes-from-type.md) |
-| 10 | Operating-point backfill from the golden run | 🔍 Investigation | [feature-10-golden-run-backfill.md](feature-10-golden-run-backfill.md) |
+| 10 | Operating-point backfill from the golden run | 📝 Planned (after 9) | [feature-10-golden-run-backfill.md](feature-10-golden-run-backfill.md) |
 
 ### Implementation notes (what landed where)
 - **Feature 3 (Excel):** `app/services/fmeda_export.py` + `GET .../fmeda/export`; frontend `exportSheet` in `lib/api/fmedaSheet.ts`, Export menu on `FmedaSheetPhase.tsx`, Export button on `FmedaMetricsPhase.tsx`. Tests: `tests/test_fmeda_export.py`.

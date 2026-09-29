@@ -9,7 +9,7 @@ _Started 2026-09-29 · Last updated 2026-09-29_
 ## 1. Intent (what was asked)
 The user, 2026-09-29:
 - "can we not get the failure modes only from the type and subtype already? Like do we need to do the acceleration factors fill? Because right now thats what the flow looks like."
-- Step order chosen: "λ after the simulation". Base → Mapping → Failure modes → Effects & measures → Fault simulation → Acceleration → FMEDA → Metrics.
+- Step order chosen: "λ after the simulation", then refined (2026-09-29): "Base failure rate -> mapping -> failure modes -> fault simulation -> acceleration factors -> effects and measures -> FMEDA -> metrics".
 - "Perfect, this flow looks good now."
 
 Success:
@@ -36,7 +36,7 @@ Success:
 ## 3. Decisions
 | # | Decision | Why |
 |---|---|---|
-| D1 | **Step order:**<br>- simulation documents: Base → [Mapping] → **Failure modes** → Effects & measures → Fault simulation → **Acceleration factors** → FMEDA → Metrics;<br>- standards documents: Base → [Mapping] → Failure modes → Effects & measures → Acceleration factors → FMEDA → Metrics.<br>Step indices stay derived. Next stays gated on unconfirmed mappings. | User choice "λ after the simulation". Each step then needs only what came before it, and the golden run exists before Acceleration (feature 10). |
+| D1 | **Step order:**<br>- simulation documents: Base → [Mapping] → **Failure modes** → **Fault simulation** → **Acceleration factors** → Effects & measures → FMEDA → Metrics;<br>- standards documents: Base → [Mapping] → Failure modes → Acceleration factors → Effects & measures → FMEDA → Metrics.<br>Step indices stay derived. Next stays gated on unconfirmed mappings. | The user's order (§1). Each step needs only what came before it:<br>- the simulation needs the modes and no λ;<br>- Acceleration reads the golden run (feature 10);<br>- FMEDA needs the system effects, which still precede it.<br>Verified: the simulation step reads no effects or measures; the old "effects before simulation" order was only a comment's guidance. |
 | D2 | **One server-side view of a row's modes** (`FailureModesService.view`):<br>- a computed row returns its stored `breakdown.modes`;<br>- a draft returns the shares from its IEC 61709 type, mode-only input and document environment, with λ_mode = null, plus its added modes (D7).<br>Status is one of `split`, `needs_input` (naming the input), `not_tabulated`, `no_type`, `no_split` (Custom modes norm).<br>It is derived on every read, never stored, so a type change can never leave stale modes. | A single source for the modes step, the fault plan and the sheet. |
 | D3 | **New read-only endpoint** `GET /reliability-standards/{document_id}/failure-modes` returns every row's view, in `order`. | The modes step needs drafts' modes; the component list stays unchanged. |
 | D4 | **A missing mode-only input no longer blocks λ.** `attach` catches the discriminator's `MissingRequiredInput`: λ_op is kept, `modes = []`, `modes_detail.status = "needs_input"` with `input`, and one per-component warning (D37 style). A missing environment, an unsupported modes norm and a table defect stay hard errors. | λ_op does not use the input. The row stays visibly unsplit, so nothing is hidden. |

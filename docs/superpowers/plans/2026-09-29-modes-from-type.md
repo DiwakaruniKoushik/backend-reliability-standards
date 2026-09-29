@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Every row's failure modes and shares are available from its IEC 61709 type before any acceleration factor is filled. The step order becomes Base → Mapping → Failure modes → Effects & measures → Fault simulation → Acceleration → FMEDA → Metrics, and the fault simulation runs before λ exists.
+**Goal:** Every row's failure modes and shares are available from its IEC 61709 type before any acceleration factor is filled. The step order becomes Base → Mapping → Failure modes → Fault simulation → Acceleration → Effects & measures → FMEDA → Metrics, and the fault simulation runs before λ exists.
 
 **Architecture:**
 - **Server-side view.** One function (`FailureModesService.view`) derives a row's modes from its type, its effective mode input and the document environment on every read, and returns the stored split for computed rows. It feeds a new read endpoint, the fault planner and the Failure-modes step.
@@ -1127,13 +1127,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { phaseIndices } from "./phases";
 
-test("simulation document with mapping: modes right after mapping, acceleration after simulation", () => {
+test("simulation document with mapping: modes, simulation, acceleration, then effects", () => {
     assert.deepEqual(phaseIndices(true, true),
-        { base: 0, mapping: 1, modes: 2, effects: 3, simulation: 4, acceleration: 5, fmeda: 6, metrics: 7, last: 7 });
+        { base: 0, mapping: 1, modes: 2, simulation: 3, acceleration: 4, effects: 5, fmeda: 6, metrics: 7, last: 7 });
 });
 test("standards document without mapping: no simulation step", () => {
     assert.deepEqual(phaseIndices(false, false),
-        { base: 0, mapping: -1, modes: 1, effects: 2, simulation: -1, acceleration: 3, fmeda: 4, metrics: 5, last: 5 });
+        { base: 0, mapping: -1, modes: 1, simulation: -1, acceleration: 2, effects: 3, fmeda: 4, metrics: 5, last: 5 });
 });
 ```
 
@@ -1169,18 +1169,18 @@ test("FIT shows a dash until lambda exists", () => {
 ```ts
 // lib/modes/phases.ts
 /** Stepper indices for feature 9's order (spec D1): Base → [Mapping] →
- *  Failure modes → Effects → [Fault simulation] → Acceleration → FMEDA → Metrics.
- *  Derived, never hardcoded: an absent step is -1. */
+ *  Failure modes → [Fault simulation] → Acceleration → Effects & measures →
+ *  FMEDA → Metrics. Derived, never hardcoded: an absent step is -1. */
 export function phaseIndices(hasMapping: boolean, hasSimulation: boolean) {
     const base = 0;
     const mapping = hasMapping ? 1 : -1;
     const modes = hasMapping ? 2 : 1;
-    const effects = modes + 1;
-    const simulation = hasSimulation ? effects + 1 : -1;
-    const acceleration = (hasSimulation ? simulation : effects) + 1;
-    const fmeda = acceleration + 1;
+    const simulation = hasSimulation ? modes + 1 : -1;
+    const acceleration = (hasSimulation ? simulation : modes) + 1;
+    const effects = acceleration + 1;
+    const fmeda = effects + 1;
     const metrics = fmeda + 1;
-    return { base, mapping, modes, effects, simulation, acceleration, fmeda, metrics, last: metrics };
+    return { base, mapping, modes, simulation, acceleration, effects, fmeda, metrics, last: metrics };
 }
 ```
 
@@ -1272,9 +1272,10 @@ Requirements, all from spec D8:
 - [ ] **Step 2: Reorder the stepper in `page.tsx`**
 
 Replace the hand-derived `PHASE_*` constants with `const P = phaseIndices(!!hasMappingStep, hasSimulationStep);`. Keep the header comments' reasoning and update them to the new order.
-- Children order: Base, [Mapping], **Failure modes** (`FailureModesStep`), Effects & measures, [Fault simulation], **Acceleration factors** (`AccelerationStep`), FMEDA, Metrics.
+- Children order: Base, [Mapping], **Failure modes** (`FailureModesStep`), [Fault simulation], **Acceleration factors** (`AccelerationStep`), Effects & measures, FMEDA, Metrics.
+- Rewrite the old comment "Effects come BEFORE simulation on purpose…". The simulation step reads no effects or measures; Effects now sits after Acceleration and before FMEDA, which needs the system effects.
 - `blockedByMapping` uses `P.mapping`, `fullBleed` uses `P.fmeda` / `P.metrics`, and `onGoToEffects` uses `P.effects`. Previous/Next use `P.base` / `P.last`.
-- Update the file's top docstring to list the new order and the reason ("modes come from the type; λ is needed only from Acceleration on, after the golden run").
+- Update the file's top docstring to list the new order and the reason ("modes come from the type; the simulation needs no λ; Acceleration reads the golden run; FMEDA needs the effects").
 
 - [ ] **Step 3: Run `npx tsc --noEmit`, eslint on the two files and `npm run test:unit`; expect a pass**
 
@@ -1283,7 +1284,7 @@ Replace the hand-derived `PHASE_*` constants with `const P = phaseIndices(!!hasM
 ```bash
 git add components/reliability-standards/FailureModesStep.tsx "app/(main)/projects/[projectId]/reliability-standards/[documentId]/page.tsx"
 git rm components/reliability-standards/Phase3Review.tsx
-git commit -m "Show failure modes from the type right after Base, and move Acceleration after the simulation"
+git commit -m "Show failure modes from the type right after Base; simulation, then Acceleration, then Effects"
 ```
 
 ---
