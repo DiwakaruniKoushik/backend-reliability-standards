@@ -605,7 +605,12 @@ async def add_failure_mode(
         "custom": is_custom,
     }
     breakdown["modes"] = list(breakdown.get("modes") or []) + [new_mode]
-    await ReliabilityComponentRepo(db).update(component_id, breakdown=breakdown)
+    # Feature 9, D7: also record the mode on the envelope's addedModes, so it
+    # survives a later recompute or draft edit that would otherwise overwrite
+    # or clear this stored breakdown outright.
+    added = list(comp.get("addedModes") or []) + [
+        {k: new_mode[k] for k in ("mode", "label", "percent", "description", "custom")}]
+    await ReliabilityComponentRepo(db).update(component_id, breakdown=breakdown, added_modes=added)
 
     # Rebuild from the stored sheet: drop THIS component's placeholder rows (it
     # is analysed now), keep every real row and its residual judgement.

@@ -323,5 +323,8 @@ class Component(BaseModel):
     # source, evidence, confidence, note?, conflict?}}. On the envelope, not in
     # `request`, so a compute never drops it. {} for rows with no BOM prefill.
     part_data: dict[str, Any] = Field(default_factory=dict, alias="partData")
+    #: Modes the user added (Add failure mode), kept off the breakdown so a
+    #: recompute or a draft edit never drops them (feature 9, D7).
+    added_modes: list[dict[str, Any]] = Field(default_factory=list, alias="addedModes")
     created_at: str = Field(..., alias="createdAt")
     updated_at: str = Field(..., alias="updatedAt")

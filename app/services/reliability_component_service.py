@@ -110,6 +110,7 @@ from app.repositories.gerber_import_repo import GerberImportRepo
 from app.repositories.netlist_import_repo import NetlistImportRepo
 from app.repositories.reliability_component_repo import ReliabilityComponentRepo
 from app.repositories.reliability_document_repo import ReliabilityDocumentRepo
+from app.services.failure_modes_service import effective_failure_mode, merge_added
 from app.services.failure_rate_service import FailureRateService
 
 
@@ -246,6 +247,14 @@ class ReliabilityComponentService:
 
         # Norms come from the document, not the client.
         request = self._stamp_norms(request, parent)
+
+        # Feature 9, D6a: fill a missing mode-only discriminator (ceramic class,
+        # package type, ...) from part data before computing. A brand-new row
+        # has no partData of its own yet, so this is a no-op today; the fill is
+        # applied here anyway so both compute sites share the same rule.
+        fm, _src = effective_failure_mode(request.model_dump(mode="json"), None)
+        if fm:
+            request = FailureRateRequest.model_validate({**request.model_dump(), "failure_mode": fm})
 
         # Compute FIRST -- if this raises, we never touch the DB (decision 1a).
         response = self._calculator.calculate(request)
@@ -920,6 +929,7 @@ class ReliabilityComponentService:
             quantity=int(source.get("quantity") or 1),
             manufacturer=source.get("manufacturer"),
             mpn=source.get("mpn"),
+            added_modes=source.get("addedModes") or [],
         )
         return Component.model_validate(created)
 
@@ -1141,14 +1151,30 @@ class ReliabilityComponentService:
             # stale key survive into a computed row.
             if parent is not None:
                 request = self._stamp_norms(request, parent)
+            # Feature 9, D6a: fill a missing mode-only discriminator from the
+            # row's stored part data before computing, so a BOM's ceramic
+            # class / package type / material / rated voltage is used even
+            # though only the Acceleration form used to read it.
+            fm, _src = effective_failure_mode(
+                request.model_dump(mode="json"), (existing or {}).get("partData"))
+            if fm:
+                request = FailureRateRequest.model_validate(
+                    {**request.model_dump(), "failure_mode": fm})
             # Compute FIRST; a rejection aborts the whole update.
             response = self._calculator.calculate(request)
+            # Feature 9, D7: a mode the user added (Add failure mode) lives on
+            # the envelope, not in the stored breakdown, so it is re-merged
+            # into every fresh split here -- otherwise a recompute (or the
+            # draft-edit path below) would silently drop it.
+            bd = response.breakdown.model_dump(mode="json")
+            bd["modes"] = merge_added(bd["modes"], (existing or {}).get("addedModes") or [],
+                                      bd["lambda_op"])
             updated = await self._components.update(
                 component_id,
                 name=name,
                 order=order,
                 request=request.model_dump(mode="json"),
-                breakdown=response.breakdown.model_dump(mode="json"),
+                breakdown=bd,
                 status="computed",
                 value_model=value_model,
                 mapping_confirmed=mapping_confirmed,

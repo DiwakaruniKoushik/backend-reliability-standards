@@ -167,6 +167,7 @@ class ReliabilityComponentRepo:
         manufacturer: Optional[str] = None,
         mpn: Optional[str] = None,
         part_data: Optional[dict[str, Any]] = None,
+        added_modes: Optional[list[dict[str, Any]]] = None,
     ) -> dict[str, Any]:
         """Insert a component row. request/breakdown are stored verbatim.
         A draft passes breakdown=None, status='draft'; a computed row passes the
@@ -181,7 +182,10 @@ class ReliabilityComponentRepo:
         metadata as value_model (display/aggregation only, never engine input).
         quantity is normalised to at least 1 -- a component row always
         represents at least one physical part; manufacturer/mpn blank ->
-        None, same reasoning as value_model."""
+        None, same reasoning as value_model.
+
+        added_modes carries over the user-added failure modes (feature 9, D7)
+        when a row is copied (reuse); a fresh row has none, so absent -> []."""
         now = datetime.now(timezone.utc)
         to_insert = {
             "documentId": document_id,
@@ -197,6 +201,7 @@ class ReliabilityComponentRepo:
             "request": request,
             "breakdown": breakdown,
             "partData": part_data or {},
+            "addedModes": added_modes or [],
             "createdAt": now,
             "updatedAt": now,
         }
@@ -240,6 +245,7 @@ class ReliabilityComponentRepo:
                 "request": d.get("request") or {},
                 "breakdown": d.get("breakdown"),
                 "partData": d.get("part_data") or {},
+                "addedModes": d.get("added_modes") or [],
                 "createdAt": now,
                 "updatedAt": now,
             })
@@ -299,6 +305,7 @@ class ReliabilityComponentRepo:
         manufacturer: Optional[str] = None,
         mpn: Optional[str] = None,
         part_data: Optional[dict[str, Any]] = None,
+        added_modes: Optional[list[dict[str, Any]]] = None,
     ) -> Optional[dict[str, Any]]:
         """Partial update. When the service recomputes (request changed), it
         passes BOTH request and the fresh breakdown (and status='computed') so
@@ -320,7 +327,11 @@ class ReliabilityComponentRepo:
 
         quantity has no empty state (a row is always at least one physical
         part), so it follows order's simpler convention: None = leave alone,
-        any other value sets it (floored at 1)."""
+        any other value sets it (floored at 1).
+
+        added_modes (feature 9, D7): None = leave alone; any other value
+        (including []) REPLACES the stored list -- the service always hands
+        down the full merged/updated list, never a delta."""
         oid = self._oid(component_id)
         if oid is None:
             return None
@@ -353,6 +364,8 @@ class ReliabilityComponentRepo:
         # The service has already merged the patch; this writes the result.
         if part_data is not None:
             set_fields["partData"] = part_data
+        if added_modes is not None:
+            set_fields["addedModes"] = added_modes
 
         result = await self._col.update_one({"_id": oid}, {"$set": set_fields})
         if result.matched_count == 0:
