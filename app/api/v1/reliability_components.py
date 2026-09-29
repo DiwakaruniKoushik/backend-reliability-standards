@@ -1054,9 +1054,20 @@ async def update_component(
                 {k: (p.model_dump() if p is not None else None) for k, p in body.part_data.items()}
                 if body.part_data is not None else None
             ),
+            # Feature 10 (D10): a field-level patch of the operating-point
+            # envelope's USER fields (thetaAmb/rTh/thetaBr) -- golden fields
+            # are never set through this path (see backfill.py).
+            operating_point=body.operating_point,
         )
     except (TaxonomyMiss, MissingRequiredInput, ReferenceConditionMismatch, UnsupportedNorm) as exc:
         raise _map_engine_error(exc)
+    except ValueError as exc:
+        # apply_op_patch's rejection of an unknown operatingPoint field or an
+        # out-of-range value (feature 10, D10) -- same posture as an engine
+        # rejection: nothing persisted, 422 with the reason.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        )
     if comp is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Component not found"

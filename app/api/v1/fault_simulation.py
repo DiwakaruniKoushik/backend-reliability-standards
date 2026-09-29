@@ -539,7 +539,7 @@ async def start_simulation(
     )
     background.add_task(_execute, db, run["id"], netlist, plan, request,
                         runner_id, str(user.get("id", "")), resolved_simulator,
-                        op_probes, op_save_all)
+                        op_probes, op_save_all, document_id)
     return {
         "id": run["id"],
         "state": run["state"],
@@ -594,7 +594,8 @@ async def _execute(db, run_id: str, netlist: str, plan: FaultPlan,
                    user_id: str = "",
                    simulator_name: str = DEFAULT_SIMULATOR,
                    op_probes: Optional[list[OpProbe]] = None,
-                   op_save_all: bool = False) -> None:
+                   op_save_all: bool = False,
+                   document_id: str = "") -> None:
     op_probes = op_probes or []
     repo = FaultRunRepo(db)
     loop = asyncio.get_running_loop()
@@ -642,6 +643,27 @@ async def _execute(db, run_id: str, netlist: str, plan: FaultPlan,
     # resolved on, rather than threaded through as a bool -- one source, the
     # controller notes' own "reachable without instantiating" seam.
     capability = _spec(simulator_name).engine.capabilities.op_point
+    op_point = outcome.op_point or {}
+    op_status = op_point_status(op_probes, capability, outcome)
+    # D11: apply the golden run to the document's components AS SOON AS it
+    # finishes "ok" -- the whole point of collecting an operating point is
+    # that Acceleration sees it without a separate manual step. Any other
+    # status (none / unsupported_simulator / runner_outdated) has no usable
+    # `opPoint` to apply. `missingFromNetlist`/`notes` are recorded on THIS
+    # run as `opPointWarnings` -- the automatic apply's own warnings, not
+    # backfill.py's job to fill (that endpoint's response carries its own).
+    op_warnings: list[str] = []
+    if op_status == "ok" and document_id:
+        from app.services.backfill_service import apply_run   # local: avoid a
+        # module-level import cycle (backfill_service -> reliability_component
+        # repo/service, neither of which needs to know about fault simulation).
+        result = await apply_run(
+            db, document_id,
+            {"id": run_id, "opPoint": op_point},
+        )
+        op_warnings = list(result["notes"]) + [
+            f"{name}: not found in the netlist" for name in result["missingFromNetlist"]
+        ]
     await repo.finish(
         run_id,
         state=SimulationState.DONE.value,
@@ -657,11 +679,11 @@ async def _execute(db, run_id: str, netlist: str, plan: FaultPlan,
         # computed it, not just to the document.
         executedOn=getattr(executor, "provenance", {"ranOn": "server"}),
         progress={"done": len(outcome.runs) + 1, "total": len(outcome.runs) + 1},
-        # D9: the golden deck's operating point and how it got there. Task 7
-        # applies it to the document's components; `opPointWarnings` is that
-        # step's to fill, not this one's.
-        opPoint=outcome.op_point or {},
-        opPointStatus=op_point_status(op_probes, capability, outcome),
+        # D9: the golden deck's operating point and how it got there.
+        opPoint=op_point,
+        opPointStatus=op_status,
+        # D11: filled above when the apply actually ran; empty otherwise.
+        opPointWarnings=op_warnings,
     )
 
 

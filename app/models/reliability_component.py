@@ -74,6 +74,7 @@ from typing import Any, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.models.failure_rate import FailureRateBreakdown, FailureRateRequest
+from app.models.operating_point import OP_FIELD_KEYS
 from app.models.part_data import PART_FIELD_KEYS, PartFieldPatch
 
 
@@ -238,6 +239,18 @@ class ComponentUpdate(BaseModel):
                     "the user's own (source 'user'); {field: null} deletes it; an "
                     "absent field is left alone. Orthogonal to request/draft_request.",
     )
+    operating_point: Optional[dict[str, Optional[dict]]] = Field(
+        None,
+        alias="operatingPoint",
+        description="field-level patch of the operating-point envelope "
+                    "(feature 10, D10): {field: {value}} sets the field as the "
+                    "user's own (source 'user'), {field: null} deletes it, and an "
+                    "absent field is left alone. Applied via "
+                    "app.models.operating_point.apply_op_patch, which raises "
+                    "ValueError on an unknown field or an out-of-range value (the "
+                    "route maps that to 422). Orthogonal to request/draft_request "
+                    "and to part_data.",
+    )
 
     @field_validator("part_data")
     @classmethod
@@ -247,6 +260,21 @@ class ComponentUpdate(BaseModel):
         unknown = sorted(set(v) - set(PART_FIELD_KEYS))
         if unknown:
             raise ValueError(f"unknown partData field(s): {unknown}")
+        return v
+
+    @field_validator("operating_point")
+    @classmethod
+    def _known_op_fields(cls, v):
+        # Shape only -- the real validation (range, unknown key) is
+        # apply_op_patch's job in the service, so its ValueError (mapped to 422
+        # by the route) is the single source of truth for that message. This
+        # validator only screens obviously-unknown keys early so a typo cannot
+        # be MERGED into the stored dict by anything other than that path.
+        if v is None:
+            return None
+        unknown = sorted(set(v) - set(OP_FIELD_KEYS))
+        if unknown:
+            raise ValueError(f"unknown operatingPoint field(s): {unknown}")
         return v
 
     @field_validator("name")
@@ -326,5 +354,11 @@ class Component(BaseModel):
     #: Modes the user added (Add failure mode), kept off the breakdown so a
     #: recompute or a draft edit never drops them (feature 9, D7).
     added_modes: list[dict[str, Any]] = Field(default_factory=list, alias="addedModes")
+    #: The part's operating point (feature 10, D10): {field: {value, source,
+    #: runId?, stat?, evidence}}. Golden fields (uOp/iOp/pOp) come from a
+    #: finished run's backfill; user fields (thetaAmb/rTh/thetaBr) come from a
+    #: PATCH. On the envelope, not in `request`, so a compute never drops it.
+    #: {} for rows never backfilled or edited.
+    operating_point: dict[str, Any] = Field(default_factory=dict, alias="operatingPoint")
     created_at: str = Field(..., alias="createdAt")
     updated_at: str = Field(..., alias="updatedAt")

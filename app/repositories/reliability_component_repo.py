@@ -134,6 +134,9 @@ class ReliabilityComponentRepo:
             "partData": doc.get("partData") or {},
             # User-added failure modes (feature 9, D7); [] for rows that never had any.
             "addedModes": doc.get("addedModes") or [],
+            # Operating-point envelope (feature 10, D10); {} for rows never
+            # backfilled or edited.
+            "operatingPoint": doc.get("operatingPoint") or {},
             "createdAt": _iso(doc.get("createdAt")),
             "updatedAt": _iso(doc.get("updatedAt")),
         }
@@ -168,6 +171,7 @@ class ReliabilityComponentRepo:
         mpn: Optional[str] = None,
         part_data: Optional[dict[str, Any]] = None,
         added_modes: Optional[list[dict[str, Any]]] = None,
+        operating_point: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         """Insert a component row. request/breakdown are stored verbatim.
         A draft passes breakdown=None, status='draft'; a computed row passes the
@@ -202,6 +206,7 @@ class ReliabilityComponentRepo:
             "breakdown": breakdown,
             "partData": part_data or {},
             "addedModes": added_modes or [],
+            "operatingPoint": operating_point or {},
             "createdAt": now,
             "updatedAt": now,
         }
@@ -246,6 +251,7 @@ class ReliabilityComponentRepo:
                 "breakdown": d.get("breakdown"),
                 "partData": d.get("part_data") or {},
                 "addedModes": d.get("added_modes") or [],
+                "operatingPoint": d.get("operating_point") or {},
                 "createdAt": now,
                 "updatedAt": now,
             })
@@ -306,6 +312,7 @@ class ReliabilityComponentRepo:
         mpn: Optional[str] = None,
         part_data: Optional[dict[str, Any]] = None,
         added_modes: Optional[list[dict[str, Any]]] = None,
+        operating_point: Optional[dict[str, Any]] = None,
     ) -> Optional[dict[str, Any]]:
         """Partial update. When the service recomputes (request changed), it
         passes BOTH request and the fresh breakdown (and status='computed') so
@@ -366,6 +373,11 @@ class ReliabilityComponentRepo:
             set_fields["partData"] = part_data
         if added_modes is not None:
             set_fields["addedModes"] = added_modes
+        # The service has already applied the patch or merged the golden
+        # fields (apply_op_patch / merge_golden); this writes the result
+        # verbatim, exactly like partData above.
+        if operating_point is not None:
+            set_fields["operatingPoint"] = operating_point
 
         result = await self._col.update_one({"_id": oid}, {"$set": set_fields})
         if result.matched_count == 0:

@@ -102,6 +102,7 @@ from app.models.bom_import import BomImport
 from app.models.failure_rate import FailureRateRequest
 from app.models.gerber_import import GerberImport
 from app.models.netlist_import import NetlistImport, NetlistImportListItem
+from app.models.operating_point import apply_op_patch
 from app.models.part_data import apply_user_patch, preserve_user_fields
 from app.models.reliability_component import Component
 from app.repositories.bom_import_repo import BomImportRepo
@@ -930,6 +931,11 @@ class ReliabilityComponentService:
             manufacturer=source.get("manufacturer"),
             mpn=source.get("mpn"),
             added_modes=source.get("addedModes") or [],
+            # Feature 10 (D10): a reused row keeps the source's operating
+            # point (golden AND user fields) exactly like partData above --
+            # it was measured/entered against the same computed breakdown
+            # this copy re-persists verbatim.
+            operating_point=source.get("operatingPoint") or {},
         )
         return Component.model_validate(created)
 
@@ -1103,6 +1109,7 @@ class ReliabilityComponentService:
         value_model: Optional[str] = None,
         mapping_confirmed: Optional[bool] = None,
         part_data: Optional[dict[str, Optional[dict[str, Any]]]] = None,
+        operating_point: Optional[dict[str, Optional[dict[str, Any]]]] = None,
     ) -> Optional[Component]:
         """Partial update with three input modes (at most one of request /
         draft_request):
@@ -1131,7 +1138,8 @@ class ReliabilityComponentService:
         # paths to stamp document context, so bind both up front.
         existing = None
         parent = None
-        if request is not None or draft_request is not None or part_data is not None:
+        if (request is not None or draft_request is not None
+                or part_data is not None or operating_point is not None):
             existing = await self._components.get(component_id)
             if existing is not None and (request is not None or draft_request is not None):
                 parent = await self._docs.get(existing["documentId"])
@@ -1144,6 +1152,19 @@ class ReliabilityComponentService:
             if existing is None:
                 return None
             merged_part_data = apply_user_patch(existing.get("partData"), part_data)
+
+        # operatingPoint (feature 10, D10) is likewise orthogonal to the three
+        # modes below: a field-level patch of the user fields (thetaAmb/rTh/
+        # thetaBr) on the stored envelope -- apply_op_patch raises ValueError on
+        # an unknown or out-of-range key, which the route maps to 422 (the same
+        # posture as an engine rejection). Golden fields (uOp/iOp/pOp) are never
+        # written through this path; only the backfill service writes those,
+        # via merge_golden.
+        merged_op_point = None
+        if operating_point is not None:
+            if existing is None:
+                return None
+            merged_op_point = apply_op_patch(existing.get("operatingPoint"), operating_point)
 
         if request is not None:
             # Finalize / recompute path. REPLACE is correct here: `request` is a
@@ -1179,6 +1200,7 @@ class ReliabilityComponentService:
                 value_model=value_model,
                 mapping_confirmed=mapping_confirmed,
                 part_data=merged_part_data,
+                operating_point=merged_op_point,
             )
         elif draft_request is not None:
             # Draft-edit path: MERGE partial input into the stored request, stay a
@@ -1222,6 +1244,7 @@ class ReliabilityComponentService:
                 value_model=value_model,
                 mapping_confirmed=mapping_confirmed,
                 part_data=merged_part_data,
+                operating_point=merged_op_point,
             )
         else:
             # Metadata-only update: leave breakdown/status/request untouched.
@@ -1232,6 +1255,7 @@ class ReliabilityComponentService:
                 value_model=value_model,
                 mapping_confirmed=mapping_confirmed,
                 part_data=merged_part_data,
+                operating_point=merged_op_point,
             )
 
         return Component.model_validate(updated) if updated else None

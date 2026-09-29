@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1 import (
+    backfill,
     effects,
     failure_modes,
     failure_rate,
@@ -65,6 +66,10 @@ app.include_router(fmeda_sheet.router, prefix="/api/v1",
 # Feature 9: the Failure-modes step -- every row's modes before lambda, and
 # setting a mode-only input (a draft merge, or a computed row's re-split).
 app.include_router(failure_modes.router, prefix="/api/v1", tags=["reliability-standards"])
+# Feature 10: re-apply a finished golden run's operating point to a
+# document's components on demand (the automatic apply lives in
+# fault_simulation._execute; this is the manual re-apply, D11/D17).
+app.include_router(backfill.router, prefix="/api/v1", tags=["reliability-standards"])
 
 
 @app.get("/")
