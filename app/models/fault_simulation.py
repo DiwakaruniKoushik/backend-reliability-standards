@@ -168,6 +168,17 @@ class SimulationRun(BaseModel):
                                               alias="goldenMeasures")
     golden_warnings: list[str] = Field(default_factory=list, alias="goldenWarnings")
 
+    #: Feature 10 (D9): the golden deck's per-part operating point, keyed by
+    #: designator, plus how it got there. `opPointStatus` is `"none"` when no
+    #: probes were sent, `"unsupported_simulator"` when the resolved engine
+    #: cannot measure one, `"runner_outdated"` when probes were sent but no
+    #: value came back (an older runner ignored them), and `"ok"` otherwise.
+    #: `opPointWarnings` is filled by the backfill step (Task 7), not here --
+    #: it lists BOM rows the golden run could not match.
+    op_point: dict[str, dict] = Field(default_factory=dict, alias="opPoint")
+    op_point_status: str = Field("none", alias="opPointStatus")
+    op_point_warnings: list[str] = Field(default_factory=list, alias="opPointWarnings")
+
     runs: list[FaultRunResult] = Field(default_factory=list)
     excluded: list[ExcludedFault] = Field(default_factory=list)
 
@@ -221,7 +232,12 @@ class SimulationRequest(BaseModel):
     #: `tsettle` stays, because it is not a deck setting: it selects the window
     #: that is MEASURED once the simulation has run.
     tsettle: float = Field(0.0, ge=0)
-    signals: list[MeasurementSignal] = Field(..., min_length=1)
+    #: "Golden run only" (feature 10, D8): deck 0 alone, no faults, no
+    #: detection signals required, no coverage. Every fault campaign STILL
+    #: collects the operating point on its own golden deck regardless of
+    #: this flag -- this only controls whether faults are injected at all.
+    golden_only: bool = Field(False, alias="goldenOnly")
+    signals: list[MeasurementSignal] = Field(default_factory=list)
     supply_net: Optional[str] = Field(None, alias="supplyNet")
     #: Require human confirmation of the taxonomy mapping before simulating.
     #: Default on: an LLM-derived classification selects the Annex A table, and
@@ -242,6 +258,20 @@ class SimulationRequest(BaseModel):
     #: would rise every time the user ran fewer faults.
     faults: Optional[list[str]] = None
     thresholds: dict[str, float] = Field(default_factory=dict)
+
+    @field_validator("signals")
+    @classmethod
+    def _signals_required_unless_golden_only(
+            cls, v: list[MeasurementSignal], info) -> list[MeasurementSignal]:
+        """A normal campaign needs at least one signal to detect a fault
+        against; a golden-only run injects nothing, so there is nothing to
+        detect and none are required (D8). `golden_only` is declared earlier
+        in this model, so it is already validated and present in `info.data`
+        by the time this runs."""
+        if not v and not info.data.get("golden_only", False):
+            raise ValueError(
+                "at least one signal is required unless goldenOnly is set")
+        return v
 
     @field_validator("simulator")
     @classmethod

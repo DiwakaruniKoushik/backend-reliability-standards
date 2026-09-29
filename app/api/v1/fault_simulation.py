@@ -41,6 +41,7 @@ from app.models.fault_simulation import (
     SimulationRequest,
     SimulationState,
 )
+from app.models.operating_point import OpProbe
 from app.repositories.fault_run_repo import FaultRunRepo
 from app.repositories.netlist_import_repo import NetlistImportRepo
 from app.repositories.reliability_component_repo import ReliabilityComponentRepo
@@ -51,9 +52,11 @@ from app.services.effective_components import effective_components
 from app.services.executors import AgentExecutor, LocalExecutor
 from app.services.fault_plan_service import FaultPlanService
 from app.services.fault_simulation_service import (
+    CampaignOutcome,
     FaultSimulationService,
     GoldenFailed,
 )
+from app.services.operating_point.probes import build_probes
 from app.services.simulators import SimulatorUnavailable, UnmeasurableSignal
 from app.services.simulators.base import check_signals
 from app.services.simulators.ltspice import can_measure_current, tran_directive
@@ -89,6 +92,29 @@ async def _load_context(db, document_id: str) -> tuple[dict, str, str]:
     if not content:
         raise HTTPException(409, "the stored netlist import has no content")
     return doc, content, str(latest.get("id") or latest.get("_id"))
+
+
+def op_point_status(probes: list[OpProbe], capability: bool,
+                    outcome: CampaignOutcome) -> str:
+    """Where the golden run's operating point stands (feature 10, D9).
+
+    A pure function of three things -- were there probes to send, can the
+    resolved engine measure one, did a value come back -- kept separate from
+    the route body so the decision table is unit-testable without a campaign:
+
+        no probes at all                         -> "none"
+        the engine cannot measure one             -> "unsupported_simulator"
+        probes were sent but nothing came back    -> "runner_outdated"
+          (an older runner/fake ignored `op_point`)
+        otherwise                                 -> "ok"
+    """
+    if not probes:
+        return "none"
+    if not capability:
+        return "unsupported_simulator"
+    if outcome.op_point is None:
+        return "runner_outdated"
+    return "ok"
 
 
 def _discover_locally(spec) -> Optional[str]:
@@ -409,31 +435,42 @@ async def start_simulation(
     use_runner = settings.PREFER_RUNNER or _discover_locally(resolved_spec) is None
     runner_id = await _choose_runner(db, user, resolved_spec) if use_runner else None
 
-    components, pending = effective_components(
-        await ReliabilityComponentRepo(db).list_by_document(document_id),
-        environment=doc.get("environment"), modes_norm=doc.get("modesNorm", "Custom"))
-    plan = _PLANNER.build(
-        document_id=document_id, components=components, netlist_text=netlist,
-        netlist_import_id=import_id, supply_net=request.supply_net,
-        require_confirmed=request.require_confirmed,
-    )
-    plan.pending_modes = pending
-    if not plan.faults:
-        raise HTTPException(
-            409,
-            "no failure mode in this document can be injected into its netlist. "
-            f"{len(plan.excluded)} mode(s) were excluded -- see the plan endpoint "
-            "for the reason against each.",
+    if request.golden_only:
+        # D8: deck 0 alone, purely to collect the operating point. Skipping
+        # the plan-has-faults checks below is the point -- this campaign
+        # never intends to inject anything, so an empty plan is not an
+        # error. Its coverage fields are 0 for the same reason `FaultPlan`'s
+        # own defaults are 0: nothing was tabulated for it.
+        plan = FaultPlan(document_id=document_id, netlist_import_id=import_id)
+    else:
+        components, pending = effective_components(
+            await ReliabilityComponentRepo(db).list_by_document(document_id),
+            environment=doc.get("environment"), modes_norm=doc.get("modesNorm", "Custom"))
+        plan = _PLANNER.build(
+            document_id=document_id, components=components, netlist_text=netlist,
+            netlist_import_id=import_id, supply_net=request.supply_net,
+            require_confirmed=request.require_confirmed,
         )
+        plan.pending_modes = pending
+        if not plan.faults:
+            raise HTTPException(
+                409,
+                "no failure mode in this document can be injected into its netlist. "
+                f"{len(plan.excluded)} mode(s) were excluded -- see the plan endpoint "
+                "for the reason against each.",
+            )
 
-    # Narrow to the user's chosen faults. Anything left out becomes an explicit
-    # exclusion rather than vanishing, so the denominator is unchanged.
-    plan = _PLANNER.restrict_to(plan, request.faults)
-    if not plan.faults:
-        raise HTTPException(
-            422, "none of the selected faults are injectable for this document")
+        # Narrow to the user's chosen faults. Anything left out becomes an
+        # explicit exclusion rather than vanishing, so the denominator is
+        # unchanged.
+        plan = _PLANNER.restrict_to(plan, request.faults)
+        if not plan.faults:
+            raise HTTPException(
+                422, "none of the selected faults are injectable for this document")
 
     # Reject an unmeasurable request now, rather than after the golden run.
+    # A golden-only request carries no signals at all, so there is nothing
+    # here to reject.
     try:
         from app.services.simulators.ltspice import save_vectors
         save_vectors(request.signals)
@@ -445,7 +482,8 @@ async def start_simulation(
     # starts, runs the golden deck and only then discovers there is nothing to
     # simulate. Checked against the STRIPPED text, because a `tran` written
     # inside a `.control` block is an ngspice idiom that does not survive.
-    tran = tran_directive(strip_simulation_directives(netlist)[0])
+    stripped_netlist, _ = strip_simulation_directives(netlist)
+    tran = tran_directive(stripped_netlist)
     if tran is None:
         raise HTTPException(
             422,
@@ -454,6 +492,15 @@ async def start_simulation(
             "a line such as '.tran 0 200u 0 1n' (the fourth field is the "
             "maximum timestep) and re-upload it.",
         )
+
+    # Every campaign collects the golden deck's operating point, independent
+    # of golden_only -- which only controls whether faults are injected.
+    # Only when the resolved engine has declared it can measure one (feature
+    # 10, D6/D8): an engine without the capability must never be asked.
+    op_probes: list[OpProbe] = []
+    op_save_all = False
+    if resolved_spec.engine.capabilities.op_point:
+        op_probes, op_save_all = build_probes(stripped_netlist, resolved_spec.dialect)
 
     repo = FaultRunRepo(db)
     run = await repo.create(
@@ -484,10 +531,15 @@ async def start_simulation(
             "simulator": request.simulator,
             "resolvedSimulator": resolved_simulator,
             "simulatorMismatch": mismatch,
+            #: D8: whether this campaign injected any faults at all. A
+            #: restored page needs this to show "golden run only" rather
+            #: than a campaign that happened to find nothing to inject.
+            "goldenOnly": request.golden_only,
         },
     )
     background.add_task(_execute, db, run["id"], netlist, plan, request,
-                        runner_id, str(user.get("id", "")), resolved_simulator)
+                        runner_id, str(user.get("id", "")), resolved_simulator,
+                        op_probes, op_save_all)
     return {
         "id": run["id"],
         "state": run["state"],
@@ -540,7 +592,10 @@ async def _execute(db, run_id: str, netlist: str, plan: FaultPlan,
                    request: SimulationRequest,
                    runner_id: Optional[str] = None,
                    user_id: str = "",
-                   simulator_name: str = DEFAULT_SIMULATOR) -> None:
+                   simulator_name: str = DEFAULT_SIMULATOR,
+                   op_probes: Optional[list[OpProbe]] = None,
+                   op_save_all: bool = False) -> None:
+    op_probes = op_probes or []
     repo = FaultRunRepo(db)
     loop = asyncio.get_running_loop()
 
@@ -569,6 +624,7 @@ async def _execute(db, run_id: str, netlist: str, plan: FaultPlan,
             # neither dialect claims, and the engine would then run decks whose
             # output directives the other dialect had stripped.
             dialect=_spec(simulator_name).dialect,
+            op_probes=op_probes, op_save_all=op_save_all,
         )
     except GoldenFailed as exc:
         await repo.fail(run_id, str(exc))
@@ -582,6 +638,10 @@ async def _execute(db, run_id: str, netlist: str, plan: FaultPlan,
         return
 
     await repo.save_waves(run_id, outcome.waves)
+    # D9: capability is re-derived from the same registry entry the route
+    # resolved on, rather than threaded through as a bool -- one source, the
+    # controller notes' own "reachable without instantiating" seam.
+    capability = _spec(simulator_name).engine.capabilities.op_point
     await repo.finish(
         run_id,
         state=SimulationState.DONE.value,
@@ -597,6 +657,11 @@ async def _execute(db, run_id: str, netlist: str, plan: FaultPlan,
         # computed it, not just to the document.
         executedOn=getattr(executor, "provenance", {"ranOn": "server"}),
         progress={"done": len(outcome.runs) + 1, "total": len(outcome.runs) + 1},
+        # D9: the golden deck's operating point and how it got there. Task 7
+        # applies it to the document's components; `opPointWarnings` is that
+        # step's to fill, not this one's.
+        opPoint=outcome.op_point or {},
+        opPointStatus=op_point_status(op_probes, capability, outcome),
     )
 
 

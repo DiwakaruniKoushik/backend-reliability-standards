@@ -41,6 +41,7 @@ from app.models.fault_simulation import (
     RunStatus,
     SimulationRequest,
 )
+from app.models.operating_point import OpProbe
 from app.services.executors import (
     FAULT_TIMEOUT_FACTOR,
     FAULT_TIMEOUT_FLOOR,
@@ -98,6 +99,12 @@ class CampaignOutcome:
     #: carry every waveform it is not showing.
     waves: dict[tuple[int, str], tuple[list[float], list[float]]] = field(
         default_factory=dict)
+    #: Feature 10 (D9): the golden deck's per-part operating point, straight
+    #: from `golden.op_point`. None when no probes were sent or the engine
+    #: cannot measure one; {} when probes were sent but nothing came back
+    #: (an old runner); the measured dict otherwise. The route maps this,
+    #: together with what was asked for, to `opPointStatus`.
+    op_point: Optional[dict] = None
 
     @property
     def coverage(self) -> float:
@@ -165,7 +172,9 @@ class FaultSimulationService:
                      request: SimulationRequest,
                      workdir: Optional[Path] = None,
                      progress=None,
-                     dialect: Optional[Dialect] = None) -> CampaignOutcome:
+                     dialect: Optional[Dialect] = None,
+                     op_probes: Optional[list[OpProbe]] = None,
+                     op_save_all: bool = False) -> CampaignOutcome:
         # Resolve the dialect from the deck itself unless the caller already
         # knows it (e.g. the route detected it once already). Stripping
         # `.PROBE` is right for LTspice and wrong for Altium, where it is the
@@ -197,13 +206,16 @@ class FaultSimulationService:
             tmp = tempfile.TemporaryDirectory()
             workdir = Path(tmp.name)
         try:
-            return self._run(netlist, plan, request, Path(workdir), progress, dialect)
+            return self._run(netlist, plan, request, Path(workdir), progress, dialect,
+                             op_probes, op_save_all)
         finally:
             if tmp is not None:
                 tmp.cleanup()
 
     def _run(self, netlist: str, plan: FaultPlan, request: SimulationRequest,
-             workdir: Path, progress, dialect: Dialect) -> CampaignOutcome:
+             workdir: Path, progress, dialect: Dialect,
+             op_probes: Optional[list[OpProbe]] = None,
+             op_save_all: bool = False) -> CampaignOutcome:
         # Inject everything FIRST, then execute. Building the decks here keeps
         # injection on this side of the wire whichever executor runs them -- a
         # remote machine is handed finished netlists, never the rules that made
@@ -224,9 +236,15 @@ class FaultSimulationService:
                 supply_net=plan.supply_net, params=dict(planned.params))
             decks.append(Deck(i, planned.label, apply_fault(netlist, spec)))
 
+        # Additive keyword arguments only when there is something to pass
+        # (feature 10, D6/D7): an executor -- or a fake in an older test --
+        # that does not accept `op_point` must never be handed it.
+        op_kwargs: dict[str, object] = {}
+        if op_probes:
+            op_kwargs = {"op_point": op_probes, "op_point_save_all": op_save_all}
         results = self.executor.execute(
             decks, tsettle=request.tsettle, signals=request.signals,
-            workdir=workdir, progress=progress)
+            workdir=workdir, progress=progress, **op_kwargs)
 
         golden = results.get(0)
         if golden is None or golden.status != "ok":
@@ -234,7 +252,11 @@ class FaultSimulationService:
                 "The fault-free circuit did not simulate, so no fault result "
                 f"could be interpreted. {golden.error if golden else 'no result'}"
             )
-        if not golden.measures:
+        # A golden-only run (D8) asks for no detection signals at all, so an
+        # empty `measures` is expected, not a failure -- the gate below only
+        # matters when the campaign actually needs something to compare
+        # faults against.
+        if request.signals and not golden.measures:
             raise GoldenFailed(
                 "The fault-free circuit simulated but produced none of the "
                 "requested measurements. Check the measured node and device "
@@ -291,6 +313,7 @@ class FaultSimulationService:
 
         outcome = self._tally(plan, runs, golden)
         outcome.waves = waves
+        outcome.op_point = golden.op_point
         return outcome
 
     @staticmethod
