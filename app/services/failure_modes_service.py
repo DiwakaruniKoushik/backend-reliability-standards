@@ -37,26 +37,81 @@ FAILURE POLICY (the important part)
                       table.
       no_table      : the norm ran but the standard does not tabulate this
                       component type (set by the norm, with its own flag).
+    A fourth non-fatal outcome (feature 9, D4):
+      needs_input   : the norm ran but a required mode-only discriminator
+                      (package type, ceramic class, nominal voltage, material)
+                      is missing. This is raised by the norm as
+                      MissingRequiredInput at the point the requirement becomes
+                      known, then caught HERE and turned into modes_detail
+                      status "needs_input" plus an advisory warning: the split
+                      waits for the Failure-modes step, but lambda_op is
+                      unaffected and must never be discarded for it.
+
     Hard errors are reserved for genuinely unanswerable questions or our own
     data defects:
       - an unsupported modes norm            -> UnsupportedNorm
       - modes norm needs the environment,
         and none was supplied                -> MissingRequiredInput
-      - a required mode-only discriminator
-        is missing (package type, ceramic
-        class, nominal voltage, material)    -> MissingRequiredInput, raised by
-                                                the norm at the point the
-                                                requirement becomes known
 """
 
 from __future__ import annotations
 
-from typing import Callable
+from typing import Any, Callable, Optional
 
 from app.engine.exceptions import MissingRequiredInput, UnsupportedNorm
-from app.engine.stages.modes.iec61709_failuremode import compute_failure_modes
+from app.engine.stages.modes.iec61709_failuremode import (
+    compute_failure_modes, required_mode_input,
+)
 from app.engine.types import Breakdown
+from app.models.failure_modes_view import ModeInputState, ModeRow, ModesView
 from app.models.failure_rate import FailureRateRequest
+
+#: The mode-only inputs (FailureModeInput). A missing one never blocks lambda_op (D4).
+DISCRIMINATORS: tuple[str, ...] = ("package_type", "ceramic_class", "nominal_voltage_v", "material")
+
+#: Where feature 8 keeps each one in partData (D6a). Nominal voltage is the rated voltage.
+_PART_KEY = {"ceramic_class": "ceramicClass", "package_type": "packageType",
+             "material": "material", "nominal_voltage_v": "ratedVoltage"}
+_ALLOWED = {"ceramic_class": {"class1", "class2_3"}, "package_type": {"window", "fibre"},
+            "material": {"si", "gaas"}}
+
+_STATUS_FROM_DETAIL = {"computed": "split", "no_table": "not_tabulated",
+                       "no_component": "no_type", "needs_input": "needs_input",
+                       "no_modes_norm": "no_split"}
+
+
+def component_triple(request: dict) -> Optional[tuple[str, str, str]]:
+    """The IEC 61709 triple on a stored request, or None (a source, a direct lambda_op)."""
+    c = (request or {}).get("component") or {}
+    cc, tech, sub = c.get("component_class"), c.get("technology"), c.get("subtype")
+    return (str(cc), str(tech), str(sub)) if cc and tech and sub else None
+
+
+def effective_failure_mode(request: dict, part_data: Optional[dict]) -> tuple[dict, dict]:
+    """The mode-only input in effect, and where each key came from (D6a).
+
+    A value stored on the request wins. Only the ONE key the row's type requires
+    is filled from part data, and only with a value the modes table accepts.
+    """
+    fm = {k: v for k, v in ((request or {}).get("failure_mode") or {}).items() if v is not None}
+    sources = {k: "request" for k in fm}
+    triple = component_triple(request)
+    key = required_mode_input(*triple) if triple else None
+    if key is None or key in fm:
+        return fm, sources
+    f = (part_data or {}).get(_PART_KEY[key])
+    if not isinstance(f, dict):
+        return fm, sources
+    v = f.get("value")
+    if key == "nominal_voltage_v":
+        ok = isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
+    else:
+        ok = isinstance(v, str) and v in _ALLOWED[key]
+    if ok:
+        fm[key] = float(v) if key == "nominal_voltage_v" else v
+        sources[key] = str(f.get("source") or "rule")
+    return fm, sources
+
 
 _NO_COMPONENT_FLAG = (
     "No failure-mode split: a mode split is selected by the component's type, and "
@@ -148,18 +203,99 @@ class FailureModesService:
 
         norm = self._NORMS[modes_norm]
         fm_in = req.failure_mode
-        result = norm(
-            component_class=comp.component_class,
-            technology=comp.technology,
-            subtype=comp.subtype,
-            lambda_op=breakdown.lambda_op,
-            environment=req.environment,
-            package_type=fm_in.package_type if fm_in else None,
-            ceramic_class=fm_in.ceramic_class if fm_in else None,
-            nominal_voltage_v=fm_in.nominal_voltage_v if fm_in else None,
-            material=fm_in.material if fm_in else None,
-        )
+        try:
+            result = norm(
+                component_class=comp.component_class,
+                technology=comp.technology,
+                subtype=comp.subtype,
+                lambda_op=breakdown.lambda_op,
+                environment=req.environment,
+                package_type=fm_in.package_type if fm_in else None,
+                ceramic_class=fm_in.ceramic_class if fm_in else None,
+                nominal_voltage_v=fm_in.nominal_voltage_v if fm_in else None,
+                material=fm_in.material if fm_in else None,
+            )
+        except MissingRequiredInput as exc:
+            # Feature 9, D4: lambda_op does not use a mode-only input, so its
+            # absence leaves the row visibly unsplit instead of blocking lambda.
+            if exc.field_name not in DISCRIMINATORS:
+                raise
+            breakdown.modes = []
+            breakdown.modes_detail = {
+                "status": "needs_input", "input": exc.field_name,
+                "modes_norm": modes_norm,
+                "component": [comp.component_class, comp.technology, comp.subtype],
+                "environment": req.environment, "reason": exc.reason,
+            }
+            breakdown.warnings.append(
+                f"No failure-mode split yet: {exc.reason} λ_op is unaffected; "
+                "set it on the Failure-modes step.")
+            return
 
         breakdown.modes = list(result.modes)
         breakdown.modes_detail = {**result.detail, "modes_norm": modes_norm}
         breakdown.flags.extend(result.flags)
+
+    def view(self, comp: dict[str, Any], *, environment: Optional[str],
+             modes_norm: str) -> ModesView:
+        """One row's modes for the Failure-modes step (feature 9, D2)."""
+        request = comp.get("request") or {}
+        computed = comp.get("status") == "computed" and bool(comp.get("breakdown"))
+        added_rows = [m for m in (comp.get("addedModes") or []) if m.get("mode")]
+        added_keys = {str(m["mode"]) for m in added_rows}
+        head = dict(component_id=str(comp.get("id", "")), name=comp.get("name") or "",
+                    value_model=comp.get("valueModel"), order=int(comp.get("order") or 0),
+                    computed=computed, mapping_confirmed=bool(comp.get("mappingConfirmed")))
+        triple = component_triple(request)
+        fm, sources = effective_failure_mode(request, comp.get("partData"))
+        key = required_mode_input(*triple) if triple else None
+        mode_input = (ModeInputState(key=key, value=fm.get(key), source=sources.get(key))
+                      if key else None)
+
+        if modes_norm in self._NO_SPLIT_NORMS or not self.supports(modes_norm):
+            bd = comp.get("breakdown") or {}
+            return ModesView(**head, status="no_split",
+                             lambda_op=float(bd["lambda_op"]) if computed else None,
+                             reason="this document's modes standard performs no split")
+
+        if computed:
+            bd = comp["breakdown"]
+            detail = bd.get("modes_detail") or {}
+            rows = [ModeRow(mode=str(m["mode"]), label=str(m.get("label") or m["mode"]),
+                            percent=float(m.get("percent") or 0.0),
+                            lambda_mode=float(m.get("lambda_mode") or 0.0),
+                            added=str(m["mode"]) in added_keys)
+                    for m in (bd.get("modes") or [])]
+            tabulated = [r for r in rows if not r.added]
+            status = _STATUS_FROM_DETAIL.get(detail.get("status"),
+                                             "split" if tabulated else "not_tabulated")
+            return ModesView(**head, status=status, lambda_op=float(bd.get("lambda_op") or 0.0),
+                             modes=rows, mode_group=detail.get("mode_group"),
+                             mode_input=mode_input, reason=detail.get("reason"))
+
+        extra = [ModeRow(mode=str(m["mode"]), label=str(m.get("label") or m["mode"]),
+                         percent=float(m.get("percent") or 0.0), lambda_mode=None, added=True)
+                 for m in added_rows]
+        if triple is None:
+            return ModesView(**head, status="no_type", modes=extra,
+                             reason="a split is selected by the component type; this row has none")
+        if environment is None:
+            return ModesView(**head, status="no_split", modes=extra,
+                             reason="the document has no environment (IEC 61709 Table 1)")
+        try:
+            res = compute_failure_modes(
+                component_class=triple[0], technology=triple[1], subtype=triple[2],
+                lambda_op=0.0, environment=environment,
+                **{k: fm.get(k) for k in DISCRIMINATORS})
+        except MissingRequiredInput as exc:
+            if exc.field_name not in DISCRIMINATORS:
+                raise
+            return ModesView(**head, status="needs_input", modes=extra,
+                             mode_input=mode_input, reason=exc.reason)
+        rows = [ModeRow(mode=m.mode, label=m.label, percent=m.percent, lambda_mode=None)
+                for m in res.modes]
+        have = {r.mode for r in rows}
+        return ModesView(**head, status="split" if res.modes else "not_tabulated",
+                         modes=rows + [a for a in extra if a.mode not in have],
+                         mode_group=res.detail.get("mode_group"), mode_input=mode_input,
+                         reason=res.detail.get("reason"))
