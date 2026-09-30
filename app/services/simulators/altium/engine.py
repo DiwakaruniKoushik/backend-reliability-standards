@@ -297,6 +297,7 @@ class AltiumEngine:
                     else 0)
 
         op = None
+        warnings: list[str] = []
         if op_point:
             # Imported here, not at module level: op_point.py imports
             # measure_signal from ltspice.py, so a top-level import would
@@ -311,21 +312,30 @@ class AltiumEngine:
             # `x` differs in length (a rare Altium quirk) is resampled onto
             # the first wave's axis rather than dropped, so it still
             # contributes to the reduction instead of silently vanishing.
-            names = data.signal_names
-            first = data.require(names[0])
-            x_op = np.asarray(first.x, dtype=np.float64)
-            op_data: dict[str, np.ndarray] = {}
-            for name in names:
-                wave = data.require(name)
-                y = np.asarray(wave.y, dtype=np.float64)
-                if len(wave.x) != len(x_op):
-                    wave_x = np.asarray(wave.x, dtype=np.float64)
-                    y = np.interp(x_op, wave_x, y)
-                op_data[name] = y
-            op = reduce_op_point(x_op, op_data, op_point, tsettle)
+            #
+            # A side measurement on deck 0: a bug here costs only the
+            # operating point (an empty result and a warning), never the
+            # golden deck the whole campaign depends on.
+            try:
+                names = data.signal_names
+                first = data.require(names[0])
+                x_op = np.asarray(first.x, dtype=np.float64)
+                op_data: dict[str, np.ndarray] = {}
+                for name in names:
+                    wave = data.require(name)
+                    y = np.asarray(wave.y, dtype=np.float64)
+                    if len(wave.x) != len(x_op):
+                        wave_x = np.asarray(wave.x, dtype=np.float64)
+                        y = np.interp(x_op, wave_x, y)
+                    op_data[name] = y
+                op = reduce_op_point(x_op, op_data, op_point, tsettle)
+            except Exception as exc:                          # noqa: BLE001
+                op = {}
+                warnings.append(f"operating point not measured: {type(exc).__name__}: {exc}")
 
-        return SimResult("ok", measures=measures, seconds=deck_result.seconds,
-                         raw_bytes=raw_bytes, waves=waves, op_point=op)
+        return SimResult("ok", measures=measures, warnings=warnings,
+                         seconds=deck_result.seconds, raw_bytes=raw_bytes,
+                         waves=waves, op_point=op)
 
     def close(self) -> None:
         """End the Altium session this engine started; release its handles.

@@ -32,6 +32,9 @@ WHY IT SHARES THE SERVER'S CODE
 # is 4000 MB (was 40 MB). A 1.0.2 runner wrote ASCII and killed any large-but-
 # healthy circuit as a "runaway" at 40 MB, failing the golden run; every paired
 # machine must move off 1.0.2 for large circuits to simulate.
+# 1.1.2: an Altium deck whose .sdf has no data points (the analysis stopped
+# before its first timestep) raised out of run_campaign and failed the whole
+# campaign. It now fails only that deck; a 1.1.1 runner loses every result.
 # 1.2.0: measures each part's operating point on the golden deck (feature 10);
 # an older runner ignores opPoint and the run reads runner_outdated.
 RUNNER_VERSION = "1.2.0"

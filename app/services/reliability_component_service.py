@@ -1154,11 +1154,12 @@ class ReliabilityComponentService:
             merged_part_data = apply_user_patch(existing.get("partData"), part_data)
 
         # operatingPoint (feature 10, D10) is likewise orthogonal to the three
-        # modes below: a field-level patch of the user fields (thetaAmb/rTh/
-        # thetaBr) on the stored envelope -- apply_op_patch raises ValueError on
-        # an unknown or out-of-range key, which the route maps to 422 (the same
-        # posture as an engine rejection). Golden fields (uOp/iOp/pOp) are never
-        # written through this path; only the backfill service writes those,
+        # modes below: a field-level patch of the stored envelope, where every
+        # field set becomes source "user" -- the ambient/R_th/θ_br, and a
+        # golden uOp/iOp/pOp the user corrected. apply_op_patch raises
+        # ValueError on an unknown key, a malformed field or an out-of-range
+        # value, which the route maps to 422 (the same posture as an engine
+        # rejection). Source "golden" is written only by the backfill service,
         # via merge_golden.
         merged_op_point = None
         if operating_point is not None:

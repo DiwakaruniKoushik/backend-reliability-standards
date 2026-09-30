@@ -51,3 +51,13 @@ def test_altium_probes_use_schematic_names_its_power_wave_and_skip_ic_currents()
     assert by["U1"].kind == "ic" and by["U1"].currents == {} and by["U1"].power is None
     assert by["U1"].supply == ["vcc", "gnd"]          # pin names still come from the inline .SUBCKT
     assert save_all is False
+
+
+def test_altium_parts_whose_designator_lacks_the_spice_letter_are_probed_by_schematic_name():
+    net = ("opspike\n.options MixedSimGenerated\nVV1 VCC 0 12\nRR1 VCC A 1K\n"
+           "DLED1 A 0 DX\nQTR1 VCC B 0 QN\nRR2 VCC B 100K\n.MODEL DX D\n"
+           ".MODEL QN NPN(BF=100)\n.TRAN 1E-5 1E-3\n.END\n")
+    by = {p.ref: p for p in build_probes(net, get("altium").dialect)[0]}
+    assert by["LED1"].card == "DLED1" and by["LED1"].requests == ["LED1[id]", "LED1[p]"]
+    assert by["LED1"].currents == {"a": "id(led1)"}
+    assert by["TR1"].card == "QTR1" and by["TR1"].requests == ["TR1[ic]", "TR1[ib]", "TR1[p]"]

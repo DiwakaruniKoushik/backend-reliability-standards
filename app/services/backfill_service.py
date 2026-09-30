@@ -15,6 +15,16 @@ MATCHING (controller notes)
     stripped -- so a BOM row's plain name matches the netlist's subcircuit
     call without the BOM having to know LTspice's `X` convention.
 
+    LTspice also writes `D§LED1` when an instance name (LED1) does not start
+    with its SPICE letter; spicelib's refdes drops the `§`, so the probe ref
+    is `DLED1`. `with_instance_names` stamps the name after the `§` onto that
+    result (`instName`) when the run finishes, and it is indexed as another
+    alias. Aliases are registered only after EVERY exact key, so a probe
+    literally named `C1` always owns `c1`, even next to an `XC1`.
+
+    (Altium's own prefixing -- RR1, DLED1, XU1 -- never reaches this module:
+    its probe refs are already schematic names, via `to_schematic`.)
+
 WHAT COUNTS AS "MISSING FROM THE NETLIST"
     Only component rows that are actually PARTS the netlist could have probed:
     a row with no `component` triple yet (never classified) was never going to
@@ -46,22 +56,41 @@ def _match_key(name: str) -> str:
     return normalize_designator(name or "").lower()
 
 
+def with_instance_names(op_point: dict[str, Any], probes) -> dict[str, Any]:
+    """The run's `opPoint`, each result whose netlist card carries LTspice's
+    `§` (`D§LED1`) stamped with the instance name after it (`instName:
+    "LED1"`), for `_probe_index` to match a BOM row by. Results for any
+    other card are returned untouched, so a run with no `§` card stores
+    exactly what the simulator reported."""
+    inst = {p.ref: p.card.split("§", 1)[1] for p in probes or []
+            if "§" in p.card and p.card.split("§", 1)[1]}
+    return {ref: ({**result, "instName": inst[ref]}
+                  if ref in inst and isinstance(result, dict) else result)
+            for ref, result in (op_point or {}).items()}
+
+
 def _probe_index(op_point: dict[str, Any]) -> dict[str, tuple[str, dict]]:
     """probe match-key -> (ref, result), for every entry in a run's `opPoint`.
 
-    A ref that starts with `x` (LTspice's subcircuit-card convention) is
-    ALSO indexed under its key with the leading `x` stripped, so `XU1`
-    matches a BOM row named `U1` without the BOM ever mentioning LTspice.
-    The `x`-prefixed key is registered first and never overwritten by the
-    stripped alias, so a genuine part literally named `XU1` (unlikely, but
-    not this module's business to assume) still matches on its own name too.
+    Two passes: every ref's own key first, then the aliases -- a ref that
+    starts with `x` (LTspice's subcircuit-card convention) with the `x`
+    stripped, so `XU1` matches a BOM row named `U1`, and a result's
+    `instName` (see `with_instance_names`). An alias never takes a key some
+    ref already owns, whatever order the run lists them in: a part
+    literally named `C1` still matches `C1` next to an `XC1`, and a genuine
+    `XU1` still matches on its own name.
     """
+    entries = list((op_point or {}).items())
     index: dict[str, tuple[str, dict]] = {}
-    for ref, result in (op_point or {}).items():
+    for ref, result in entries:
+        index.setdefault(_match_key(ref), (ref, result))
+    for ref, result in entries:
         key = _match_key(ref)
-        index.setdefault(key, (ref, result))
         if key.startswith("x"):
             index.setdefault(key[1:], (ref, result))
+        inst = result.get("instName") if isinstance(result, dict) else None
+        if inst:
+            index.setdefault(_match_key(inst), (ref, result))
     return index
 
 

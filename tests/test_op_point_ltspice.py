@@ -68,3 +68,21 @@ def test_save_all_still_parses_only_the_wanted_vectors(tmp_path, monkeypatch):
     LT.run_deck(NET, tsettle=0.0, signals=[], workdir=tmp_path, op_point=probes,
                 op_point_save_all=True, is_golden=True)
     assert asked["wanted"] is not None and "Ix(xu1:vcc)" in asked["wanted"]
+
+
+@pytest.mark.skipif(not LT.exe, reason="LTspice is not installed")
+def test_a_failing_op_point_reduction_never_fails_the_golden_deck(tmp_path, monkeypatch):
+    """The reduction is a side step on deck 0: a bug in it costs only the
+    operating point (an empty result plus a warning), never the deck."""
+    import app.services.simulators.op_point as op_mod
+
+    def boom(*args, **kwargs):
+        raise ValueError("bad probe")
+
+    monkeypatch.setattr(op_mod, "reduce_op_point", boom)
+    probes, save_all = build_probes(NET, get("ltspice").dialect)
+    res = LT.run_deck(NET, tsettle=1e-3, signals=[], workdir=tmp_path, op_point=probes,
+                      op_point_save_all=save_all, is_golden=True)
+    assert res.status == "ok", res.error
+    assert res.op_point == {}
+    assert any("operating point" in w and "bad probe" in w for w in res.warnings)

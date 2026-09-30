@@ -1,8 +1,9 @@
 # tests/test_backfill_api.py
 """Feature 10, D11/D17: POST .../backfill applies a finished run's golden
 operating point to a document's components over HTTP, and the PATCH
-.../components/{id} endpoint sets the envelope's USER fields (fixture
-pattern mirrors tests/test_failure_modes_api.py)."""
+.../components/{id} endpoint sets envelope fields as source "user" -- the
+ambient/R_th/θ_br, or a golden value the user corrected (fixture pattern
+mirrors tests/test_failure_modes_api.py)."""
 from __future__ import annotations
 
 import os
@@ -217,6 +218,15 @@ def test_patch_rejects_an_unknown_or_out_of_range_field(client):
 
     r = client.patch(f"/api/v1/components/{R1_ID}", json={"operatingPoint": {"rTh": {"value": -1}}})
     assert r.status_code == 422
+
+
+@pytest.mark.parametrize("field", [{}, {"value": None}, {"value": "warm"}, {"value": True}])
+def test_patch_rejects_a_malformed_field_with_422_not_500(client, field):
+    """A field is `{value: <number>}` or null (clear it). Anything else is the
+    caller's mistake and must say so, never surface as a server error."""
+    r = client.patch(f"/api/v1/components/{R1_ID}", json={"operatingPoint": {"rTh": field}})
+    assert r.status_code == 422, r.text
+    assert "rTh" in r.text
 
 
 def test_no_ok_run_is_409(client):

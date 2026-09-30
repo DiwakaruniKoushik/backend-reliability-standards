@@ -40,7 +40,14 @@ class OpResult(BaseModel):
 
 def apply_op_patch(stored: Optional[dict[str, Any]],
                    patch: dict[str, Optional[dict[str, Any]]]) -> dict[str, Any]:
-    """A user's edit: key -> None deletes, key -> {value} sets it as source 'user'."""
+    """A user's edit: key -> None deletes, key -> {value} sets it as source 'user'.
+
+    Any key may be set -- a golden field (uOp/iOp/pOp) the user corrects
+    becomes theirs, and a later golden run leaves it alone (merge_golden).
+    Every rejection is a ValueError naming the field, which the PATCH route
+    maps to 422: an unknown key, a field that is not `{value: <number>}`
+    (`{}`, a null, a string or a boolean value), or a value out of range.
+    """
     out = {k: dict(v) for k, v in (stored or {}).items() if isinstance(v, dict)}
     for key, p in patch.items():
         if key not in OP_FIELD_KEYS:
@@ -48,7 +55,11 @@ def apply_op_patch(stored: Optional[dict[str, Any]],
         if p is None:
             out.pop(key, None)
             continue
-        v = float(p["value"])
+        raw = p.get("value") if isinstance(p, dict) else None
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise ValueError(f"{key} needs a numeric value ({{\"value\": <number>}}), "
+                             f"or null to clear it; got {p!r}")
+        v = float(raw)
         lo, hi = OP_RANGES[key]
         if not (lo <= v <= hi):
             raise ValueError(f"{key}={v} is outside {lo}..{hi}")

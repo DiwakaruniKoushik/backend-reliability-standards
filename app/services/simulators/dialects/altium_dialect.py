@@ -123,9 +123,9 @@ def _signal_expr(signal, to_schematic) -> str:
     reads `.PROBE {i(R1)} =PLOT(1) =AXIS(2) =UNITS(A)`. `signal.device` (or
     `.a` when `device` is unset) may be either spelling -- a BOM-built plan
     already carries the schematic name, but a caller reading the netlist
-    directly may pass the card name -- so it is normalised through
-    `to_schematic` unconditionally; that call is a no-op on a name that is
-    already the schematic form (see `AltiumDialect.to_schematic`). The
+    directly may pass the card name -- so it is normalised through the
+    `to_schematic` the caller passes, which resolves the name against the
+    netlist's real cards first (see `AltiumDialect.request_outputs`). The
     lower-case `i(...)` (as opposed to voltage's upper-case `V(...)`) matches
     the case Altium's own exporter writes for a current probe -- cosmetic
     only, since `.sdf` wave names are lower-cased on the way in regardless
@@ -210,17 +210,21 @@ class AltiumDialect:
     def to_schematic(self, card_name: str) -> str:
         """Netlist refdes -> the designator on the schematic.
 
-        Ported from afsp/parse.py's `display_designator`. Altium doubles the
-        device letter when it generates a netlist (R1 -> RR1) and prefixes an
-        `X` onto a subcircuit instance's own designator (IC -> XIC, U1 ->
-        XU1) -- but a bare `X1` is an ordinary SPICE name, not Altium's doing,
-        and is left alone.
+        Ported from afsp/parse.py's `display_designator`. Altium prefixes the
+        SPICE device letter onto every designator when it generates a
+        netlist: doubled when the designator already starts with it (R1 ->
+        RR1), and just as well when it does not (LED1 -> DLED1, TR1 -> QTR1,
+        U1 -> XU1, IC -> XIC). So the letter is dropped whenever what is left
+        starts with a letter. A bare `R1` or `X1` is an ordinary SPICE name,
+        not Altium's doing, and is left alone.
+
+        Meant for CARD names. It is not a no-op on every schematic name (LED1
+        would lose its L), so a caller holding a name that may already be the
+        schematic form resolves it through `to_card` first -- see
+        `request_outputs`.
         """
         name = normalize_designator(card_name)
-        if (len(name) >= 2 and name[0].upper() == name[1].upper()
-                and name[0].upper() in _DEVICE_LETTERS and not name[1].isdigit()):
-            return name[1:]
-        if len(name) >= 2 and name[0].upper() == "X" and name[1].isalpha():
+        if len(name) >= 2 and name[0].upper() in _DEVICE_LETTERS and name[1].isalpha():
             return name[1:]
         return name
 
@@ -251,8 +255,12 @@ class AltiumDialect:
         return schematic_name
 
     def request_outputs(self, netlist: str, signals) -> str:
+        # A signal's device may be spelled either way (see _signal_expr), so
+        # it is first resolved to its real card, then mapped to the schematic
+        # name -- to_schematic alone would strip a schematic name like LED1.
         return _ensure_probed(
-            netlist, [_signal_expr(s, self.to_schematic) for s in signals])
+            netlist, [_signal_expr(s, lambda n: self.to_schematic(self.to_card(n, netlist)))
+                      for s in signals])
 
     def strip_analyses(self, netlist: str) -> tuple[str, list[str]]:
         """Remove what injection requires removing; keep what Altium needs.
@@ -292,7 +300,10 @@ class AltiumDialect:
         sch = self.to_schematic(card)
         low = sch.lower()
         if kind == "two":
-            if sch[:1].upper() == "D":     # a diode's current is its [id] parameter: i(D1) is not written
+            # A diode's current is its [id] parameter: i(D1) is not written.
+            # Recognised by the CARD's SPICE letter -- an LED designated LED1
+            # (card DLED1) has no D in its schematic name.
+            if card[:1].upper() == "D":
                 return {"requests": [f"{sch}[id]", f"{sch}[p]"],
                         "currents": {"a": f"id({low})"}, "power": f"p({low})"}
             return {"requests": [f"i({sch})", f"{sch}[p]"],

@@ -235,3 +235,30 @@ def test_one_deck_without_data_does_not_stop_the_campaign(tmp_path, monkeypatch)
     assert results[1].status == "failed"
     assert "no data points" in results[1].error
     assert results[2].status == "ok"
+
+
+def test_a_failing_op_point_reduction_never_fails_the_golden_deck(tmp_path, monkeypatch):
+    """Feature 10: the operating point is a side measurement on deck 0. A bug
+    in reducing it must cost only the operating point (an empty result plus a
+    warning), never the golden deck's detection measures."""
+    from app.models.operating_point import OpProbe
+    from app.services.simulators import op_point as op_mod
+    from app.services.simulators.altium.batch import DeckResult
+    from app.services.simulators.altium.engine import AltiumEngine as _Eng
+
+    def boom(*args, **kwargs):
+        raise ValueError("bad probe")
+
+    monkeypatch.setattr(op_mod, "reduce_op_point", boom)
+    sdf_path = tmp_path / "deck.sdf"
+    _write_sdf(sdf_path, {"i(r1)": ([0.0, 1e-3], [0.0, 0.5])})
+    probe = OpProbe(ref="R1", card="RR1", kind="two", nodes={"a": "a", "b": "0"})
+
+    result = _Eng(exe="X:/fake/X2.exe")._measure(
+        DeckResult(ran=True, status="ok", sdf_path=sdf_path),
+        [MeasurementSignal(kind="i", a="R1", device="R1")], tsettle=0.0, op_point=[probe])
+
+    assert result.status == "ok", result.error
+    assert "i(R1).dc" in result.measures
+    assert result.op_point == {}
+    assert any("operating point" in w and "bad probe" in w for w in result.warnings)

@@ -652,7 +652,12 @@ async def _execute(db, run_id: str, netlist: str, plan: FaultPlan,
     # resolved on, rather than threaded through as a bool -- one source, the
     # controller notes' own "reachable without instantiating" seam.
     capability = _spec(simulator_name).engine.capabilities.op_point
-    op_point = outcome.op_point or {}
+    # Local for the same import-cycle reason as apply_run below. A `D§LED1`
+    # card's result carries its instance name (LED1), which is what a BOM
+    # calls the part -- stored with the run, so a later re-apply
+    # (POST .../backfill) matches it the same way.
+    from app.services.backfill_service import with_instance_names
+    op_point = with_instance_names(outcome.op_point or {}, op_probes)
     op_status = op_point_status(op_probes, capability, outcome)
     # D11: apply the golden run to the document's components AS SOON AS it
     # finishes "ok" -- the whole point of collecting an operating point is
@@ -662,7 +667,10 @@ async def _execute(db, run_id: str, netlist: str, plan: FaultPlan,
     # run as `opPointWarnings` -- the automatic apply's own warnings, not
     # backfill.py's job to fill (that endpoint's response carries its own).
     op_warnings: list[str] = []
-    if op_status == "ok" and document_id:
+    # An EMPTY operating point (the engine's reduction failed and said so in
+    # the golden warnings) has nothing to apply -- applying it anyway would
+    # report every BOM part as "not found in the netlist".
+    if op_status == "ok" and op_point and document_id:
         from app.services.backfill_service import apply_run   # local: avoid a
         # module-level import cycle (backfill_service -> reliability_component
         # repo/service, neither of which needs to know about fault simulation).

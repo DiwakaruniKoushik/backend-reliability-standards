@@ -1054,9 +1054,11 @@ async def update_component(
                 {k: (p.model_dump() if p is not None else None) for k, p in body.part_data.items()}
                 if body.part_data is not None else None
             ),
-            # Feature 10 (D10): a field-level patch of the operating-point
-            # envelope's USER fields (thetaAmb/rTh/thetaBr) -- golden fields
-            # are never set through this path (see backfill.py).
+            # Feature 10 (D10, D14): a field-level patch of the operating-point
+            # envelope. Every field it sets becomes source "user" -- the
+            # ambient/R_th/θ_br, and a golden uOp/iOp/pOp the user corrected
+            # (which a later golden run then leaves alone). Only the backfill
+            # (backfill.py) writes source "golden".
             operating_point=body.operating_point,
         )
     except (TaxonomyMiss, MissingRequiredInput, ReferenceConditionMismatch, UnsupportedNorm) as exc:

@@ -535,7 +535,16 @@ class LTspiceEngine(PerDeckEngine):
                     measures[f"{s.key()}.{p}"] = float(v)
             if capture_waves:
                 waves[s.key()] = decimate(x, arr)
-        op = reduce_op_point(x, data, op_point, tsettle) if op_point else None
+        op = None
+        if op_point:
+            # A side measurement on deck 0 (feature 10): a bug in reducing it
+            # costs only the operating point -- an empty result and a warning
+            # -- never the golden deck the whole campaign depends on.
+            try:
+                op = reduce_op_point(x, data, op_point, tsettle)
+            except Exception as exc:                          # noqa: BLE001
+                op = {}
+                warns = [*warns, f"operating point not measured: {type(exc).__name__}: {exc}"]
         return SimResult("ok", measures=measures, warnings=warns, seconds=elapsed,
                          raw_bytes=raw_size, waves=waves, op_point=op)
 

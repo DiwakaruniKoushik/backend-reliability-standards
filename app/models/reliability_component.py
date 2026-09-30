@@ -355,9 +355,10 @@ class Component(BaseModel):
     #: recompute or a draft edit never drops them (feature 9, D7).
     added_modes: list[dict[str, Any]] = Field(default_factory=list, alias="addedModes")
     #: The part's operating point (feature 10, D10): {field: {value, source,
-    #: runId?, stat?, evidence}}. Golden fields (uOp/iOp/pOp) come from a
-    #: finished run's backfill; user fields (thetaAmb/rTh/thetaBr) come from a
-    #: PATCH. On the envelope, not in `request`, so a compute never drops it.
+    #: runId?, stat?, evidence}}. Source "golden" (uOp/iOp/pOp) comes from a
+    #: finished run's backfill; source "user" from a PATCH -- the ambient,
+    #: R_th and θ_br, or a golden value the user corrected. On the envelope,
+    #: not in `request`, so a compute never drops it.
     #: {} for rows never backfilled or edited.
     operating_point: dict[str, Any] = Field(default_factory=dict, alias="operatingPoint")
     created_at: str = Field(..., alias="createdAt")

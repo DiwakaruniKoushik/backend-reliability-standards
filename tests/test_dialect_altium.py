@@ -115,3 +115,32 @@ def test_plot_directives_survive_stripping():
     assert ".PLOT {V(MID)}" in kept
     assert ".PLOT {V(IN)}" in kept
     assert not any(".plot" in r.lower() for r in removed)
+
+
+def test_a_designator_that_does_not_start_with_its_spice_letter_maps_back():
+    """Altium prefixes the SPICE device letter onto EVERY designator, not
+    only a doubled one: an LED designated LED1 is the card DLED1, a
+    transistor TR1 is QTR1. The letter is dropped whenever what is left
+    starts with a letter -- the same rule as XU1 -> U1 -- and to_card is its
+    inverse against the real cards."""
+    d = AltiumDialect()
+    assert d.to_schematic("DLED1") == "LED1"
+    assert d.to_schematic("QTR1") == "TR1"
+    assert d.to_schematic("R1") == "R1"          # a bare SPICE name is untouched
+    net = "* t\nDLED1 A 0 DX\nQTR1 C B 0 QN\n.END\n"
+    assert d.to_card("LED1", net) == "DLED1"
+    assert d.to_card("TR1", net) == "QTR1"
+
+
+def test_op_point_names_use_the_schematic_name_and_find_a_diode_by_its_card():
+    """The .PLOT expressions name the SCHEMATIC designator (spec §2), and a
+    diode is recognised by its card's SPICE letter -- an LED1 has no D in its
+    schematic name, so testing that name would ask for i(LED1), which Altium
+    never writes."""
+    d = AltiumDialect()
+    led = d.op_point_names("two", "DLED1", ["a", "b"], False)
+    assert led == {"requests": ["LED1[id]", "LED1[p]"],
+                   "currents": {"a": "id(led1)"}, "power": "p(led1)"}
+    tr = d.op_point_names("bjt", "QTR1", ["c", "b", "e"], False)
+    assert tr["requests"] == ["TR1[ic]", "TR1[ib]", "TR1[p]"]
+    assert tr["currents"] == {"c": "ic(tr1)", "b": "ib(tr1)"} and tr["power"] == "p(tr1)"

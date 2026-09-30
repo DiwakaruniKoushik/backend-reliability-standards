@@ -3,7 +3,8 @@
 
 The keys are additive (`opPoint`, `opPointSaveAll`): an old runner that does
 not read them still completes a campaign, and an engine without op_point
-support (Altium, still) must never be handed them.
+support (the fake `NoOp` below; LTspice and Altium both have it) must never
+be handed them.
 """
 from __future__ import annotations
 
