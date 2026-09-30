@@ -72,6 +72,24 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+def _is_fault_campaign(run: dict[str, Any]) -> bool:
+    """A finished run that actually injected faults -- the only kind a sheet
+    can take its detection evidence from.
+
+    A golden-run-only campaign (feature 10, D8) runs deck 0 alone to measure
+    the operating point: its `runs` is empty, so taking it as "the campaign"
+    would mark every mode "not simulated". It is recognised by the recorded
+    `settings.goldenOnly` flag, or by `runCount == 0` -- a normal campaign
+    always has at least one fault (the route refuses an empty plan), so this
+    also covers a run stored before the flag existed.
+    """
+    if run.get("state") != "done":
+        return False
+    if (run.get("settings") or {}).get("goldenOnly"):
+        return False
+    return (run.get("runCount") or 0) > 0
+
+
 async def _require_document(document_id: str, db: AsyncIOMotorDatabase) -> str:
     """404 a document_id that is malformed OR simply matches nothing.
 
@@ -233,7 +251,7 @@ async def generate_sheet(
     components = await ReliabilityComponentRepo(db).list_by_document(document_id)
     if simulated:
         runs = await FaultRunRepo(db).list_by_document(document_id)
-        newest = next((r for r in runs if r.get("state") == "done"), None)
+        newest = next((r for r in runs if _is_fault_campaign(r)), None)
         run = await FaultRunRepo(db).get(newest["id"]) if newest else None
     else:
         # No lookup at all for a standards-only document -- a completed run

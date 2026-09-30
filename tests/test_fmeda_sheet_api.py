@@ -490,6 +490,46 @@ def test_a_save_cannot_erase_the_sheets_generation_record(client, mongo_url):
     assert saved["simulationRunId"] == "run-42"
 
 
+def test_a_newer_golden_only_run_does_not_replace_the_fault_campaign(
+        client, mongo_url):
+    """Feature 10 (D8): a golden-run-only campaign injects nothing -- `runs`
+    is empty and `runCount` is 0 -- so taking it as "the campaign" would
+    mark every mode "not simulated". The sheet must keep reading the newest
+    run that actually simulated faults, even when a golden-only run is newer."""
+    import asyncio
+
+    def run_doc(created: str, *, golden_only: bool) -> dict:
+        return {
+            "documentId": DOC_ID, "projectId": PROJECT_ID, "state": "done",
+            "settings": {"goldenOnly": golden_only},
+            "runCount": 0 if golden_only else 1,
+            "runs": [] if golden_only else [{
+                "faultId": 1, "componentId": "c1", "designator": "D1",
+                "mode": "open_circuit", "status": "ok", "detected": True,
+                "label": "D1 open"}],
+            "createdAt": created, "updatedAt": created,
+        }
+
+    async def seed() -> tuple[str, str]:
+        db = AsyncIOMotorClient(mongo_url)[TEST_DB]
+        campaign = await db.fault_simulation_runs.insert_one(
+            run_doc("2026-09-29T00:00:00+00:00", golden_only=False))
+        golden = await db.fault_simulation_runs.insert_one(
+            run_doc("2026-09-30T00:00:00+00:00", golden_only=True))
+        return str(campaign.inserted_id), str(golden.inserted_id)
+
+    async def clear() -> None:
+        await AsyncIOMotorClient(mongo_url)[TEST_DB].fault_simulation_runs.delete_many({})
+
+    campaign_id, _golden_id = asyncio.new_event_loop().run_until_complete(seed())
+    try:
+        r = client.post(f"{BASE}/fmeda/generate")
+        assert r.status_code == 200, r.text
+        assert r.json()["simulationRunId"] == campaign_id
+    finally:
+        asyncio.new_event_loop().run_until_complete(clear())
+
+
 def test_a_row_the_stored_sheet_does_not_have_is_refused(client):
     """A row id the server never generated is a row whose component, failure
     rate and system effect cannot be checked against anything -- accepting it
