@@ -89,6 +89,7 @@ class AltiumEngine:
         #: (see the module docstring). Kept, not deleted: the mechanism is
         #: still how a future unsupported kind would explain itself.
         unsupported_reason={},
+        op_point=True,
     )
 
     def __init__(self, exe: Optional[str] = None, work_root: Optional[Path] = None,
@@ -124,7 +125,18 @@ class AltiumEngine:
     def run_campaign(self, decks, *, tsettle: float,
                      signals: list[MeasurementSignal], workdir: Path,
                      progress: Optional[Callable[[int, int], None]] = None,
+                     op_point=None, op_point_save_all: bool = False,
                      ) -> dict[int, SimResult]:
+        """`op_point_save_all` (D3) is accepted for parity with LTspice's
+        `run_deck` but ignored here -- Altium's `.PLOT` mechanism has no
+        save-all mode to toggle; every requested expression is probed
+        explicitly regardless.
+        """
+        # Imported here, not at module level: op_point.py imports
+        # measure_signal from ltspice.py, so a top-level import would risk
+        # the same cycle Task 4 avoided there.
+        from app.services.simulators.op_point import probe_vectors
+
         if not self.exe:
             raise SimulatorUnavailable(
                 "Altium Designer (X2.EXE) was not found. Install it, or run "
@@ -152,6 +164,14 @@ class AltiumEngine:
             deck_dir.mkdir(parents=True, exist_ok=True)
             path = deck_dir / f"deck_{deck.fault_id:04d}.nsx"
             netlist = self._dialect.request_outputs(deck.netlist, signals)
+            # Feature 10, D7: the operating-point probes go on the golden
+            # deck (fault_id 0) only -- a fault deck's circuit is perturbed,
+            # so its operating point is not the golden one this feature
+            # backfills. The plan's own probes and reducer expect exactly
+            # this deck-0-only split (task brief, Step 3).
+            if op_point and deck.fault_id == 0:
+                netlist = self._dialect.request_expressions(
+                    netlist, probe_vectors(op_point))
             path.write_text(netlist, encoding="utf-8")
             netlists[deck.fault_id] = path
 
@@ -168,8 +188,9 @@ class AltiumEngine:
 
         batch = simulate_batch(self._driver, netlists, progress=_on_deck)
 
-        return {deck.fault_id: self._measure(batch.get(deck.fault_id),
-                                             signals, tsettle)
+        return {deck.fault_id: self._measure(
+                    batch.get(deck.fault_id), signals, tsettle,
+                    op_point=op_point if deck.fault_id == 0 else None)
                 for deck in decks}
 
     def _current_key(self, data, s: MeasurementSignal) -> str:
@@ -194,7 +215,8 @@ class AltiumEngine:
         return s.key()
 
     def _measure(self, deck_result: Optional[DeckResult],
-                signals: list[MeasurementSignal], tsettle: float) -> SimResult:
+                signals: list[MeasurementSignal], tsettle: float,
+                op_point=None) -> SimResult:
         """One deck's `.sdf` -> `SimResult`, or an explicit failure.
 
         Never returns "ok" with an empty `measures`: a deck that produced no
@@ -207,6 +229,10 @@ class AltiumEngine:
         session has run, so an exception here would discard the results of
         every deck Altium already simulated -- one unreadable file must cost
         its own deck, not the campaign.
+
+        `op_point` (feature 10, D2/D7) is non-None only for the golden deck
+        (fault_id 0, see `run_campaign`) -- a fault deck's operating point is
+        not the golden one this feature backfills.
         """
         if deck_result is None or not deck_result.ok:
             error = (deck_result.error if deck_result and deck_result.error
@@ -215,7 +241,7 @@ class AltiumEngine:
             return SimResult("failed", error=error, seconds=seconds)
 
         try:
-            return self._measure_sdf(deck_result, signals, tsettle)
+            return self._measure_sdf(deck_result, signals, tsettle, op_point)
         except Exception as exc:                                  # noqa: BLE001
             return SimResult(
                 "failed", seconds=deck_result.seconds,
@@ -224,7 +250,7 @@ class AltiumEngine:
 
     def _measure_sdf(self, deck_result: DeckResult,
                      signals: list[MeasurementSignal],
-                     tsettle: float) -> SimResult:
+                     tsettle: float, op_point=None) -> SimResult:
         try:
             data = read_sdf(deck_result.sdf_path)
         except SdfError as exc:
@@ -269,8 +295,37 @@ class AltiumEngine:
         raw_bytes = (deck_result.sdf_path.stat().st_size
                     if deck_result.sdf_path and deck_result.sdf_path.exists()
                     else 0)
+
+        op = None
+        if op_point:
+            # Imported here, not at module level: op_point.py imports
+            # measure_signal from ltspice.py, so a top-level import would
+            # risk the same cycle Task 4 avoided there.
+            from app.services.simulators.op_point import reduce_op_point
+
+            # Every wave the .sdf carries becomes a lookup `reduce_op_point`
+            # can use -- unlike `measures` above, which only covers the
+            # caller's detection `signals`, the reducer needs arbitrary node
+            # voltages and device currents/power that were never in that
+            # list. All waves share one time axis in practice; a wave whose
+            # `x` differs in length (a rare Altium quirk) is resampled onto
+            # the first wave's axis rather than dropped, so it still
+            # contributes to the reduction instead of silently vanishing.
+            names = data.signal_names
+            first = data.require(names[0])
+            x_op = np.asarray(first.x, dtype=np.float64)
+            op_data: dict[str, np.ndarray] = {}
+            for name in names:
+                wave = data.require(name)
+                y = np.asarray(wave.y, dtype=np.float64)
+                if len(wave.x) != len(x_op):
+                    wave_x = np.asarray(wave.x, dtype=np.float64)
+                    y = np.interp(x_op, wave_x, y)
+                op_data[name] = y
+            op = reduce_op_point(x_op, op_data, op_point, tsettle)
+
         return SimResult("ok", measures=measures, seconds=deck_result.seconds,
-                         raw_bytes=raw_bytes, waves=waves)
+                         raw_bytes=raw_bytes, waves=waves, op_point=op)
 
     def close(self) -> None:
         """End the Altium session this engine started; release its handles.
