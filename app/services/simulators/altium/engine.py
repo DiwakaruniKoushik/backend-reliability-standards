@@ -193,7 +193,8 @@ class AltiumEngine:
                     op_point=op_point if deck.fault_id == 0 else None)
                 for deck in decks}
 
-    def _current_key(self, data, s: MeasurementSignal) -> str:
+    def _current_key(self, data, s: MeasurementSignal,
+                     netlist: str = "") -> str:
         """Which `.sdf` wave name answers a current signal.
 
         `request_outputs` (altium_dialect.py) always probes a current under
@@ -201,15 +202,29 @@ class AltiumEngine:
         accepts -- so that is the name the `.sdf` actually carries (Altium
         lower-cases it: `i(r1)`). A signal built from the BOM already names
         the device that way, but one built by reading the netlist directly
-        may instead carry the CARD name (`RR1`), so the schematic form is
-        tried first and the card form is the fallback -- resolving either
-        spelling a caller might pass. If neither wave exists, `s.key()` (the
-        name as the caller wrote it) is returned unchanged so `data.require`
-        raises with an explicit, honest error rather than this method
-        guessing a wave that was never written.
+        may instead carry the CARD name (`RR1`).
+
+        `to_schematic` is NOT a no-op on a name that is already a schematic
+        designator: it strips a device letter followed by a letter, so
+        called directly on `LED1` (not a card) it wrongly returns `ED1`,
+        and on `IC1` it wrongly returns `C1` -- silently colliding with a
+        different device's wave if one happens to be probed in the same
+        deck. `request_outputs` avoids this by resolving through `to_card`
+        first (altium_dialect.py); this does the same: `device` is resolved
+        to its real netlist card via `to_card` (a no-op if it is not
+        actually a card), and only THAT is passed to `to_schematic`. If
+        `netlist` is not available, `device` is used as-is -- the same
+        idempotent resolution `request_outputs` performs, minus the lookup
+        this caller cannot do without the netlist text.
+
+        If the resulting wave does not exist, `s.key()` (the name as the
+        caller wrote it) is returned unchanged so `data.require` raises with
+        an explicit, honest error rather than this method guessing a wave
+        that was never written.
         """
         device = s.device or s.a
-        schematic_key = f"i({self._dialect.to_schematic(device)})"
+        card = self._dialect.to_card(device, netlist) if netlist else device
+        schematic_key = f"i({self._dialect.to_schematic(card)})"
         if data.get(schematic_key) is not None:
             return schematic_key
         return s.key()
@@ -257,12 +272,24 @@ class AltiumEngine:
             return SimResult("failed", error=str(exc),
                              seconds=deck_result.seconds)
 
+        # The staged deck's own netlist, read back so a current signal can
+        # be resolved through its real card (see _current_key). Best-effort:
+        # a deck result carrying no netlist path, or one that vanished, just
+        # falls back to _current_key's device-as-is behavior.
+        netlist_text = ""
+        if deck_result.netlist is not None:
+            try:
+                netlist_text = deck_result.netlist.read_text(encoding="utf-8")
+            except OSError:
+                netlist_text = ""
+
         measures: dict[str, float] = {}
         waves: dict[str, tuple[list[float], list[float]]] = {}
         empty: list[str] = []
         for s in signals:
             try:
-                key = self._current_key(data, s) if s.kind == "i" else s.key()
+                key = (self._current_key(data, s, netlist_text)
+                       if s.kind == "i" else s.key())
                 wave = data.require(key)
             except SdfError as exc:
                 return SimResult("failed", error=str(exc),
