@@ -289,6 +289,8 @@ With specs, SN 29500 is data plus two tiny forms. With copied modules, every sta
 - Reference conditions are **optimistic** for hot or high-voltage parts, which is exactly why they are flagged.
 
 ## 5G. Operating-point backfill: bulk temperature plus a golden run (discussion 2026-09-24, follow-on to D28)
+**Implemented as feature 10** ([feature-10-golden-run-backfill.md](feature-10-golden-run-backfill.md), 🟢). The discussion below is kept for its context; the decisions and verified build live in that doc.
+
 **Direction (user):** the user supplies temperature, with a **bulk edit** that sets one value on many components at once. The operating voltage U_op comes from a **golden (fault-free) run** and is backfilled into the acceleration step, since simulating the nominal circuit needs no failure rates.
 
 **What the type lookup does and does not give.** The SN data gives the *reference* ratio U_ref/U_max (for example 0.5 for film capacitors and 0.8 for non-solid aluminium), the curve constants C₂ and C₃, and U_ref = 5 V for CMOS B. It does **not** give the part's own maximum voltage U_max. That is a rating of the specific part: 63 V for C1, V_CEO for a transistor, the maximum supply for an op-amp. So the ratio U/U_max needs U_op from the golden run **and** U_max from part data (source C in §5F): parsed from the BOM description where present (the test BOM carries "63V", "25V", "50V"), otherwise a rated-voltage column that can be bulk-edited. CMOS B uses the absolute U and needs no U_max.

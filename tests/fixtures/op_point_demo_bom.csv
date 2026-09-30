@@ -1,0 +1,10 @@
+RefDes,Value,Part Type,Description,Manufacturer,MPN,Quantity
+R1,1k,Resistor,Film resistor,,,1
+R2,10k,Resistor,Film resistor,,,1
+R3,100,Resistor,Film resistor,,,1
+R4,2k,Resistor,Film resistor,,,1
+C1,10uF,Capacitor,10uF 25V,,,1
+Q1,QN,Transistor,NPN small-signal transistor,,,1
+M1,NM,Transistor,N-channel MOSFET,,,1
+D1,DX,Diode,Silicon switching diode,,,1
+U1,LOAD,IC,CMOS logic IC,,,1

@@ -1,7 +1,7 @@
 # Feature 10 — Operating-point backfill from the golden run
 
-**Status:** 📝 Planned (2026-09-29). Spec and plan drafted; build on the user's go-ahead, after feature 9.
-_Started 2026-09-29 · Last updated 2026-09-29_
+**Status:** 🟢 Implemented (backend + frontend), verified against real LTspice and real Altium Designer runs on a scratch document.
+_Started 2026-09-29 · Last updated 2026-09-30_
 
 **Plan:** [`docs/superpowers/plans/2026-09-29-golden-run-backfill.md`](../superpowers/plans/2026-09-29-golden-run-backfill.md)
 **Follows:** feature 9. Its step order runs the fault simulation before Acceleration: Base → [Mapping] → Failure modes → Fault simulation → Acceleration factors → Effects & measures → FMEDA → Metrics.
@@ -156,3 +156,19 @@ Right:
 - One golden run per mission mode (π_W).
 - IC (subcircuit) power on Altium: Altium exposes nothing for a subcircuit instance (§2).
 - R_th from the BOM or AI.
+
+## 8. Verification (2026-09-30)
+Built task-by-task with subagent-driven SDD (`.superpowers/sdd/2026-09-29-golden-run-backfill/`), each task's own RED/GREEN tests plus a review pass; see `progress.md` in that folder for the full ledger of rulings (G-R1..G-R6) and per-task review findings.
+
+**Backend** (`backend-reliability-standards`, branch `feature/golden-backfill`, stacked on feature 9 at `64fd601`): 11 commits, `3540fa4`..`43ec52a` --
+`3540fa4` derating θ method, `664fbf9` probe builder, `b084340` op_point reducer, `6a1325f`+`c48309b` LTspice measurement (probe/parse split fix), `38a8faa` runner protocol 1.2.0, `3199054`+`752dd83` golden-only campaigns + op_point_status fix, `a2cb9e6`+`37a40bc` backfill apply + stuck-run guard, `43ec52a` Altium measurement (Task 4A, after the user's Altium commit landed). Plus this task's docs + fixture commit.
+14 new/changed test files, ~1020 lines. Full suite: `4088 passed, 41 skipped, 14 failed` -- the 14 failures are exactly the pre-existing baseline in `global-constraints.md` (taxonomy-count tests unrelated to this feature); no new failures.
+
+**Frontend** (`slikworks-frontend`, branch `feature/golden-backfill`, stacked on feature 9 at `1a59e23`): 5 commits, `ef33e08`..`6913099` --
+`ef33e08` operating-point types/API/read helpers, `8ce4eee` Acceleration defaults from the golden run + derived θ, `e16b2ba` keep hand-typed θ inputs / save comparison, `c9745f6` golden-run values in Acceleration UI + golden-only runs in the simulation step, `6913099` review fix round (not-found wording, `opPointSummary` extracted to a tested module, SN θ_U clear-to-direct). `npm run test:unit`: 109/109 passing. `npx tsc --noEmit`: clean.
+
+**Live check, LTspice** (2026-09-30, scratch document "F10 golden e2e", deleted after): imported `tests/fixtures/op_point_demo_bom.csv` then `tests/fixtures/op_point_demo.net` through the real API (Supabase auth overridden), ran a real local LTspice `goldenOnly: true` campaign end to end. Result: `opPointStatus: "ok"`; backfilled onto the components -- R1 pOp 0.0897 W, U1 (`XU1`) uOp 12.0 V / pOp 0.144 W, C1 uOp 12.0 V (after classifying C1 in the Base step, as the real step order requires, so its IEC 61709 pivot exists for the U_op policy). A follow-up PATCH of C1's ambient (40 °C) and R_th (5 K/W) onto R1's `theta_op` (`method: "computed"`) recomputed with `theta_op_method: "computed"` in one call, confirming the golden P_op feeds the θ derivation end to end.
+
+**Live check, Altium** (2026-09-30, second scratch document, deleted after): same flow with `tests/fixtures/altium/op_point_demo.nsx` (accepted directly by `parse-netlist` -- `.nsx` is a registered dialect extension, not a GUI file pick). Altium Designer opened on the desktop and ran the golden deck. Result: `opPointStatus: "ok"`, matching the Task 4A numbers exactly -- R1 pOp 0.1246 W, U1 supply 12.0 V with **no** pOp (Altium exposes no subcircuit power, per D7/§2) and a note "IC power not measured: this simulator or netlist gives no pin currents", C1 uOp 12.0 V.
+
+**Chrome check:** skipped. No dev servers were running for either the frontend or a reliability-standards backend at verification time, and per the controller's instruction they were not started for this task.
