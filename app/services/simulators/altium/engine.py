@@ -63,7 +63,7 @@ from app.services.simulators.base import (
     SimulatorUnavailable,
     file_version,
 )
-from app.services.simulators.dialects.altium_dialect import AltiumDialect
+from app.services.simulators.dialects.altium_dialect import AltiumDialect, current_names
 from app.services.simulators.ltspice import decimate, measure_signal
 
 #: Same measurement params LTspice reports -- kept in sync by hand rather than
@@ -200,7 +200,8 @@ class AltiumEngine:
         `request_outputs` (altium_dialect.py) always probes a current under
         the SCHEMATIC designator -- that is the only name Altium's `.PROBE`
         accepts -- so that is the name the `.sdf` actually carries (Altium
-        lower-cases it: `i(r1)`). A signal built from the BOM already names
+        lower-cases it: `i(r1)`; a diode's is `id(d1)`, see
+        `current_names`). A signal built from the BOM already names
         the device that way, but one built by reading the netlist directly
         may instead carry the CARD name (`RR1`).
 
@@ -224,9 +225,9 @@ class AltiumEngine:
         """
         device = s.device or s.a
         card = self._dialect.to_card(device, netlist) if netlist else device
-        schematic_key = f"i({self._dialect.to_schematic(card)})"
-        if data.get(schematic_key) is not None:
-            return schematic_key
+        _, wave = current_names(card, self._dialect.to_schematic(card))
+        if data.get(wave) is not None:
+            return wave
         return s.key()
 
     def _measure(self, deck_result: Optional[DeckResult],

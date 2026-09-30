@@ -95,6 +95,27 @@ def test_request_outputs_probes_a_current_under_the_schematic_designator():
     assert "i(RR1)" not in out
 
 
+def test_request_outputs_probes_a_diode_current_as_its_id_parameter():
+    """Altium writes no `i(D1)` for a diode, even when a `.PROBE {i(D1)}`
+    asks for it: a diode's current is its `[id]` parameter, read back as
+    `id(d1)` (verified on a real Altium install, 2026-09-29). Probing `i(D1)`
+    left the golden deck without the wave and stopped the whole campaign."""
+    deck = ALTIUM.replace("VV W 0", "DD1 X Y DX\nVV W 0")
+    out = AltiumDialect().request_outputs(
+        deck, [MeasurementSignal(kind="i", a="D1", device="D1")])
+    assert "{D1[id]}" in out
+    assert "i(D1)" not in out
+
+
+def test_an_led_is_recognised_as_a_diode_by_its_card_letter():
+    """An LED designated LED1 is the card DLED1: its schematic name has no D,
+    so the diode is recognised by the card's SPICE letter."""
+    deck = ALTIUM.replace("VV W 0", "DLED1 X Y DX\nVV W 0")
+    out = AltiumDialect().request_outputs(
+        deck, [MeasurementSignal(kind="i", a="LED1", device="LED1")])
+    assert "{LED1[id]}" in out
+
+
 def test_plot_directives_survive_stripping():
     """Altium writes EITHER `.PROBE` or `.PLOT` depending on version and
     configuration -- both are output requests, and both must survive

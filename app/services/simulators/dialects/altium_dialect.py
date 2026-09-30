@@ -112,7 +112,23 @@ def _plotted(line: str) -> set[str]:
             for e in _PLOT_EXPR.findall(line)}
 
 
-def _signal_expr(signal, to_schematic) -> str:
+def current_names(card: str, schematic: str) -> tuple[str, str]:
+    """How Altium is asked for a device's current, and the `.sdf` wave it
+    writes back: `(probe expression, wave name)`.
+
+    Most devices answer `i(R1)` with the wave `i(r1)`. A diode does not: it
+    writes no `i(D1)` even when a `.PROBE` asks for it, only its `[id]`
+    parameter, read back as `id(d1)` (verified on a real Altium install,
+    2026-09-29). The diode is recognised by the CARD's SPICE letter -- an LED
+    designated LED1 (card DLED1) has no D in its schematic name.
+    """
+    low = schematic.lower()
+    if card[:1].upper() == "D":
+        return f"{schematic}[id]", f"id({low})"
+    return f"i({schematic})", f"i({low})"
+
+
+def _signal_expr(signal, to_card, to_schematic) -> str:
     """A MeasurementSignal as the SPICE expression Altium plots/probes.
 
     A current probe takes the SCHEMATIC designator, never the netlist card
@@ -123,19 +139,21 @@ def _signal_expr(signal, to_schematic) -> str:
     reads `.PROBE {i(R1)} =PLOT(1) =AXIS(2) =UNITS(A)`. `signal.device` (or
     `.a` when `device` is unset) may be either spelling -- a BOM-built plan
     already carries the schematic name, but a caller reading the netlist
-    directly may pass the card name -- so it is normalised through the
-    `to_schematic` the caller passes, which resolves the name against the
-    netlist's real cards first (see `AltiumDialect.request_outputs`). The
-    lower-case `i(...)` (as opposed to voltage's upper-case `V(...)`) matches
-    the case Altium's own exporter writes for a current probe -- cosmetic
-    only, since `.sdf` wave names are lower-cased on the way in regardless
-    (see altium/sdf.py), but matching it keeps a written-out deck readable
-    against a real Altium export.
+    directly may pass the card name -- so it is resolved to its real card
+    with the `to_card` the caller passes, then named through `to_schematic`
+    (see `AltiumDialect.request_outputs`). The card also says whether the
+    device is a diode, whose current is probed differently (see
+    `current_names`). The lower-case `i(...)` (as opposed to voltage's
+    upper-case `V(...)`) matches the case Altium's own exporter writes for a
+    current probe -- cosmetic only, since `.sdf` wave names are lower-cased
+    on the way in regardless (see altium/sdf.py), but matching it keeps a
+    written-out deck readable against a real Altium export.
     """
     if signal.kind == "vdiff":
         return f"V({signal.a},{signal.b})"
     if signal.kind == "i":
-        return f"i({to_schematic(signal.device or signal.a)})"
+        card = to_card(signal.device or signal.a)
+        return current_names(card, to_schematic(card))[0]
     return f"V({signal.a})"
 
 
@@ -259,7 +277,7 @@ class AltiumDialect:
         # it is first resolved to its real card, then mapped to the schematic
         # name -- to_schematic alone would strip a schematic name like LED1.
         return _ensure_probed(
-            netlist, [_signal_expr(s, lambda n: self.to_schematic(self.to_card(n, netlist)))
+            netlist, [_signal_expr(s, lambda n: self.to_card(n, netlist), self.to_schematic)
                       for s in signals])
 
     def strip_analyses(self, netlist: str) -> tuple[str, list[str]]:
@@ -300,14 +318,10 @@ class AltiumDialect:
         sch = self.to_schematic(card)
         low = sch.lower()
         if kind == "two":
-            # A diode's current is its [id] parameter: i(D1) is not written.
-            # Recognised by the CARD's SPICE letter -- an LED designated LED1
-            # (card DLED1) has no D in its schematic name.
-            if card[:1].upper() == "D":
-                return {"requests": [f"{sch}[id]", f"{sch}[p]"],
-                        "currents": {"a": f"id({low})"}, "power": f"p({low})"}
-            return {"requests": [f"i({sch})", f"{sch}[p]"],
-                    "currents": {"a": f"i({low})"}, "power": f"p({low})"}
+            # A diode's current is its [id] parameter (see current_names).
+            request, wave = current_names(card, sch)
+            return {"requests": [request, f"{sch}[p]"],
+                    "currents": {"a": wave}, "power": f"p({low})"}
         if kind == "bjt":
             return {"requests": [f"{sch}[ic]", f"{sch}[ib]", f"{sch}[p]"],
                     "currents": {"c": f"ic({low})", "b": f"ib({low})"}, "power": f"p({low})"}
