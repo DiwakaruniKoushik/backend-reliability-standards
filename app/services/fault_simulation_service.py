@@ -296,6 +296,7 @@ class FaultSimulationService:
                 runs.append(FaultRunResult(
                     faultId=i, label=planned.label, designator=planned.designator,
                     mode=planned.mode, lambdaMode=planned.lambda_mode,
+                    pin=planned.pin, pinCount=planned.pin_count,
                     status=RunStatus.FAILED, detected=False,
                     reasons=[res.error or "the simulator produced no result"],
                     warnings=res.warnings))
@@ -307,6 +308,7 @@ class FaultSimulationService:
                 runs.append(FaultRunResult(
                     faultId=i, label=planned.label, designator=planned.designator,
                     mode=planned.mode, lambdaMode=planned.lambda_mode,
+                    pin=planned.pin, pinCount=planned.pin_count,
                     status=RunStatus.OK, measures=res.measures, deltas=deltas,
                     detected=detected, reasons=reasons, warnings=res.warnings))
                 for sig, series in res.waves.items():

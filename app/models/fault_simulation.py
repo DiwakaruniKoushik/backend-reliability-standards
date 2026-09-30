@@ -131,6 +131,11 @@ class FaultRunResult(BaseModel):
     designator: str
     mode: str
     lambda_mode: float = Field(0.0, alias="lambdaMode")
+    #: The pin this fault was injected at, and the mode's pin count, carried
+    #: from PlannedFault (feature 11) so a stored run can be reweighted per
+    #: pin without re-deriving them from the label.
+    pin: Optional[int] = None
+    pin_count: Optional[int] = Field(None, alias="pinCount")
     status: RunStatus = RunStatus.OK
     measures: dict[str, float] = Field(default_factory=dict)
     deltas: dict[str, float] = Field(default_factory=dict)

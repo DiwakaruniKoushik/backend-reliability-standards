@@ -225,6 +225,65 @@ def test_a_mode_detected_on_only_some_of_its_pins_is_credited_for_their_share():
     assert out.detected_lambda == 4.5
 
 
+def test_a_campaign_run_records_carry_the_pin(tmp_path):
+    """Feature 11, B2: a campaign over a per-pin fault stores `pin` and
+    `pinCount` on its run entries, on both the OK and the FAILED path -- a
+    fake executor stands in so this does not need LTspice."""
+    from app.models.fault_simulation import FaultPlan, PlannedFault, SimulationRequest
+    from app.services.fault_simulation_service import FaultSimulationService
+    from app.services.simulators.ltspice import SimResult
+
+    # An IC netlist (borrowed from test_fault_plan.py) with a real XU1 to
+    # inject against, so the decks build without diverging from a real plan.
+    ic_net = """* demo
+VCC vcc 0 DC 5
+VIN vin 0 PULSE(0 5 0 10n 10n 2u 4u)
+R1 vcc nout 10k
+D1 nout 0 DLED
+XU1 vin nout vcc 0 BUF
+.model DLED D(IS=1e-20 N=2 RS=5)
+.subckt BUF a y vdd vss
+Rin a vss 100Meg
+Rout a y 100
+.ends
+.tran 1u 1m
+.backanno
+.end
+"""
+
+    class _FakeExecutor:
+        """Answers fault 1 OK and fault 2 FAILED, so both paths of the run
+        construction (fault_simulation_service.py ~295-310) are exercised."""
+
+        def execute(self, decks, *, tsettle, signals, workdir, progress=None,
+                    op_point=None, op_point_save_all=False):
+            out = {0: SimResult("ok", measures={"v(nout).dc": 1.0})}
+            for d in decks:
+                if d.fault_id == 1:
+                    out[1] = SimResult("ok", measures={"v(nout).dc": 0.0})
+                elif d.fault_id == 2:
+                    out[2] = SimResult("failed", error="boom")
+            return out
+
+    faults = [
+        PlannedFault(componentId="c1", designator="XU1", mode="fixed_to_0",
+                    label="XU1:pin0_fixed_to_0", pin=0, pinCount=2, lambdaMode=4.5),
+        PlannedFault(componentId="c1", designator="XU1", mode="fixed_to_0",
+                    label="XU1:pin1_fixed_to_0", pin=1, pinCount=2, lambdaMode=4.5),
+    ]
+    plan = FaultPlan(documentId="d", totalLambda=9.0, faults=faults)
+    request = SimulationRequest.model_validate(
+        {"tsettle": 0.0, "signals": [{"kind": "v", "a": "nout"}]})
+
+    outcome = FaultSimulationService(executor=_FakeExecutor()).run_campaign(
+        netlist_text=ic_net, plan=plan, request=request, workdir=tmp_path)
+
+    ok_run = next(r for r in outcome.runs if r.status is RunStatus.OK)
+    failed_run = next(r for r in outcome.runs if r.status is RunStatus.FAILED)
+    assert ok_run.pin == 0 and ok_run.pin_count == 2
+    assert failed_run.pin == 1 and failed_run.pin_count == 2
+
+
 def test_classify_flags_a_dc_shift_beyond_the_threshold():
     detected, reasons = classify({"v(a).dc": 1.0}, {"v(a).dc": 3.0}, {})
     assert detected and "DC shift" in reasons[0]

@@ -2,7 +2,9 @@
 
 Detection verdicts do not depend on lambda, so a campaign run before the
 Acceleration step still has valid verdicts; only the weights were unknown.
-Each (designator, mode) pair counts once, as FaultSimulationService._tally does.
+Each pin counts its share, as FaultSimulationService._tally does (feature 11):
+a stuck-at mode detected on some pins and not others is credited only for
+the pins that were, each weighted by 1/pinCount of the mode's lambda.
 
 The stored figures on the run document are never rewritten here -- this
 produces a fresh copy of the run with the coverage fields recomputed from
@@ -10,7 +12,12 @@ whatever the components' failure rate is RIGHT NOW, for READS only.
 """
 from __future__ import annotations
 
-from typing import Any
+import re
+from typing import Any, Optional
+
+#: How an older run (stored before B1 added `pin`/`pinCount` fields) still
+#: carries its pin: baked into the label, e.g. "XU1:pin2_fixed_to_0".
+_PIN_IN_LABEL = re.compile(r":pin(\d+)_")
 
 
 def _lambda_index(components: list[dict[str, Any]]) -> dict[tuple[str, str], float]:
@@ -30,34 +37,82 @@ def _lambda_index(components: list[dict[str, Any]]) -> dict[tuple[str, str], flo
     return idx
 
 
+def _entry_pin(entry: dict[str, Any]) -> Optional[int]:
+    """The pin an entry (a run or an exclusion) was injected at: the `pin`
+    field when present, else parsed from the label, else None for a
+    part-level mode that never had one."""
+    pin = entry.get("pin")
+    if pin is not None:
+        return int(pin)
+    m = _PIN_IN_LABEL.search(str(entry.get("label") or ""))
+    return int(m.group(1)) if m else None
+
+
+def _pair_key(entry: dict[str, Any]) -> tuple[str, str]:
+    return (str(entry.get("designator", "")).strip().lower(), str(entry.get("mode", "")))
+
+
 def reweight(run: dict[str, Any], components: list[dict[str, Any]]) -> dict[str, Any]:
     """A copy of `run` with totalLambda/detectedLambda/excludedLambda/coverage/
     pendingModes recomputed from `components`' current lambda.
 
-    Matching is by (designator, mode), case-insensitive on the designator --
-    the same key `fmeda_sheet_service._index_simulation` and
-    `FaultSimulationService._tally` use -- and each pair is counted once even
-    where `runs` has it more than once (e.g. one entry per pin).
+    Matching is by (designator, mode, pin), case-insensitive on the
+    designator -- the same (designator, mode) key `fmeda_sheet_service.
+    _index_simulation` and `FaultSimulationService._tally` use, refined by
+    pin (feature 11). A triple with a pin is credited 1/pinCount of the
+    mode's lambda; a part-level entry with no pin (pin is None) still gets
+    the mode's full lambda, unsplit. `pinCount` comes from the entry's own
+    field, else from the number of distinct pins recorded for that
+    (designator, mode) across both `runs` and `excluded` -- the only way an
+    older run (stored before B1) can be reweighted at all.
     """
     idx = _lambda_index(components)
     computed_names = {(c.get("name") or "").strip().lower()
                        for c in components if c.get("status") == "computed"}
-    detected: dict[tuple[str, str], bool] = {}
+
+    all_entries = list(run.get("runs") or []) + list(run.get("excluded") or [])
+    pins_by_pair: dict[tuple[str, str], set[int]] = {}
+    pin_count_field: dict[tuple[str, str], int] = {}
+    for e in all_entries:
+        key = _pair_key(e)
+        pin = _entry_pin(e)
+        if pin is not None:
+            pins_by_pair.setdefault(key, set()).add(pin)
+        count = e.get("pinCount")
+        if count is not None:
+            pin_count_field[key] = int(count)
+
+    def pin_count_of(key: tuple[str, str]) -> Optional[int]:
+        if key in pin_count_field:
+            return pin_count_field[key]
+        pins = pins_by_pair.get(key)
+        return len(pins) if pins else None
+
+    def triple_lambda(key: tuple[str, str], pin: Optional[int]) -> float:
+        base = idx.get(key, 0.0)
+        if pin is None:
+            return base
+        count = pin_count_of(key)
+        return base / count if count else base
+
+    detected: dict[tuple[str, str, Optional[int]], bool] = {}
     for r in run.get("runs") or []:
-        key = (str(r.get("designator", "")).strip().lower(), str(r.get("mode", "")))
+        key = _pair_key(r)
+        triple = (key[0], key[1], _entry_pin(r))
         ok = r.get("status", "ok") == "ok"
-        detected[key] = detected.get(key, False) or (ok and bool(r.get("detected")))
-    excluded = {(str(e.get("designator", "")).strip().lower(), str(e.get("mode", "")))
-                for e in run.get("excluded") or []}
-    pairs = set(detected) | excluded
-    # A pair is pending only while its designator has no computed row at all --
-    # a computed row's own exclusions (a V/I source, a no-split/untabulated type,
-    # recorded with the "-" placeholder mode) already have their answer: no
-    # lambda to weight, not "lambda not known yet".
+        detected[triple] = detected.get(triple, False) or (ok and bool(r.get("detected")))
+    excluded = {(*_pair_key(e), _entry_pin(e)) for e in run.get("excluded") or []}
+    triples = set(detected) | excluded
+    # A pair (not a pin) is pending only while its designator has no computed
+    # row at all -- a computed row's own exclusions (a V/I source, a
+    # no-split/untabulated type, recorded with the "-" placeholder mode)
+    # already have their answer: no lambda to weight, not "lambda not known
+    # yet". pendingModes counts distinct (designator, mode) pairs, not pins.
+    pairs = {(d, m) for (d, m, _pin) in triples}
     pending = sum(1 for (d, m) in pairs if d not in computed_names)
-    det = sum(idx.get(k, 0.0) for k, d in detected.items() if d)
-    exc = sum(idx.get(k, 0.0) for k in excluded - set(detected))
-    total = sum(idx.get(k, 0.0) for k in pairs)
+    det = sum(triple_lambda((d, m), p) for (d, m, p), is_det in detected.items() if is_det)
+    exc = sum(triple_lambda((d, m), p) for (d, m, p) in excluded - set(detected))
+    total = sum(triple_lambda((d, m), p) for (d, m, p) in triples)
     out = dict(run)
     out.update(totalLambda=round(total, 12), detectedLambda=round(det, 12),
                excludedLambda=round(exc, 12), coverage=(det / total) if total else 0.0,
