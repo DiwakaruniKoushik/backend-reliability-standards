@@ -37,31 +37,39 @@ from app.engine.injection import (
     build_inventory,
     mechanism,
 )
-from app.engine.injection.netlist import Inventory
-from app.engine.injection.recipes import PIN_ROLES, RULE_OPEN_TERMINAL
+from app.engine.injection.netlist import Inventory, parse_cards
 from app.models.fault_simulation import (
     ExcludedFault,
     ExclusionReason,
     FaultPlan,
     PlannedFault,
 )
+from app.services.pin_targets import PinTarget, pin_targets, positive_rail, supply_rails
 from app.services.simulators.base import Dialect
 from app.services.simulators.registry import DEFAULT_SIMULATOR, detect_dialect, get
 
 logger = logging.getLogger(__name__)
 
-#: Pins of a subcircuit that are supply/ground rather than signal. Annex A's
-#: stuck-at modes are "input/output fixed to 0/1"; on a rail pin they are
-#: either degenerate (holding a rail at itself) or a different failure
-#: entirely (a supply shorted to ground through the part), so per-pin
-#: expansion skips them. The document's own supply net counts as a rail too
-#: (see `_is_rail`).
-_RAIL_HINTS = {"0", "gnd", "vss", "vee", "agnd", "dgnd", "vcc", "vdd"}
 
+def _find_element(inventory: Inventory, designator: str, dialect: Dialect,
+                  netlist: str):
+    """The netlist element for a BOM row's designator.
 
-def _is_rail(node: str, supply_net: Optional[str]) -> bool:
-    low = node.lower()
-    return low in _RAIL_HINTS or (bool(supply_net) and low == supply_net.lower())
+    `designator` is the schematic name the BOM row carries (e.g. "R1"), but for
+    a dialect that mangles the card (Altium: "RR1") the netlist inventory is
+    keyed by the CARD name. Try the schematic name first -- correct for
+    LTspice and for a bare card Altium leaves alone -- and only fall back to
+    the dialect's resolved card name when that misses, so a genuinely absent
+    designator still fails the lookup honestly.
+    """
+    if not designator:
+        return None
+    element = inventory.by_designator(designator)
+    if element is None:
+        card_name = dialect.to_card(designator, netlist)
+        if card_name != designator:
+            element = inventory.by_designator(card_name)
+    return element
 
 
 def _resolve_dialect(netlist_text: str, dialect: Optional[Dialect]) -> Dialect:
@@ -90,15 +98,18 @@ def _describe_for_user(detail: str, card_name: str, schematic_name: str) -> str:
 
 
 def _lambda_by_mode(items) -> float:
-    """Sum failure rate over distinct (component, mode) pairs.
+    """Sum failure rate over distinct (component, mode, pin) triples.
 
-    Per-pin expansion produces several faults from ONE tabulated mode. Annex A
-    gives that mode a single failure rate for the part, so counting it per fault
-    would multiply it by the pin count.
+    Per-pin expansion produces several faults from ONE tabulated mode, and each
+    now carries its own SHARE of that mode's failure rate (lambda_mode /
+    pin_count), rather than the full rate. A plain sum per distinct fault is
+    therefore exact: there is no longer a need to collapse pins of the same
+    mode into one, because summing their shares already reconstructs the
+    part's tabulated rate without multiplying it.
     """
-    seen: dict[tuple[str, str], float] = {}
+    seen: dict[tuple[str, str, Optional[int]], float] = {}
     for it in items:
-        seen[(it.component_id, it.mode)] = it.lambda_mode
+        seen[(it.component_id, it.mode, it.pin)] = it.lambda_mode
     return sum(seen.values())
 
 
@@ -120,6 +131,7 @@ class FaultPlanService:
         resolved_dialect = _resolve_dialect(netlist_text, dialect)
         netlist, removed = resolved_dialect.strip_analyses(netlist_text)
         inventory = build_inventory(netlist)
+        rails = supply_rails(parse_cards(netlist), supply_net)
 
         plan = FaultPlan(
             documentId=document_id,
@@ -134,7 +146,7 @@ class FaultPlanService:
 
         for comp in components:
             self._plan_component(
-                plan, comp, netlist, inventory, resolved_dialect,
+                plan, comp, netlist, inventory, resolved_dialect, rails,
                 supply_net=supply_net, require_confirmed=require_confirmed,
             )
 
@@ -159,6 +171,7 @@ class FaultPlanService:
         netlist: str,
         inventory: Inventory,
         dialect: Dialect,
+        rails: dict[str, Optional[float]],
         *,
         supply_net: Optional[str],
         require_confirmed: bool,
@@ -183,19 +196,7 @@ class FaultPlanService:
             ))
             return
 
-        # `designator` is the schematic name the BOM row carries (e.g. "R1"),
-        # but for a dialect that mangles the card (Altium: "RR1") the netlist
-        # inventory is keyed by the CARD name. Try the schematic name first --
-        # correct for LTspice and for a bare card Altium leaves alone -- and
-        # only fall back to the dialect's resolved card name when that misses,
-        # so a genuinely absent designator still fails the lookup honestly.
-        element = None
-        if designator:
-            element = inventory.by_designator(designator)
-            if element is None:
-                card_name = dialect.to_card(designator, netlist)
-                if card_name != designator:
-                    element = inventory.by_designator(card_name)
+        element = _find_element(inventory, designator, dialect, netlist)
         confirmed = bool(comp.get("mappingConfirmed", False))
 
         for m in modes:
@@ -228,9 +229,17 @@ class FaultPlanService:
                            "confirmed; confirm it in Mapping Review to simulate"))
                 continue
 
-            specs = self._expand(mode, designator, mode_group, element,
-                                 supply_net)
-            if not specs:
+            targets = pin_targets(mode, element, mode_group, rails)
+
+            if targets is None:
+                # One part-level fault, exactly as before pins were tracked.
+                self._inject_one(
+                    plan, netlist, comp_id, designator, mode, mode_group,
+                    element, pin=None, pin_count=None, lam=lam,
+                    supply_net=supply_net, params=dict(mech.params))
+                continue
+
+            if not targets:
                 # Nothing left to inject once rail pins are skipped. The mode
                 # stays in the denominator: vanishing would inflate coverage.
                 plan.excluded.append(ExcludedFault(
@@ -241,63 +250,57 @@ class FaultPlanService:
                             f"{designator} contributes no nets, so there is "
                             "nothing to fault")))
                 continue
-            for spec in specs:
-                # Prove the fault actually applies now, while a failure is still
-                # cheap to report -- rather than discovering it mid-campaign.
-                try:
-                    apply_fault(netlist, spec)
-                except InjectionError as exc:
-                    plan.excluded.append(ExcludedFault(
-                        **base, reason=ExclusionReason.INJECTION_FAILED,
-                        detail=_describe_for_user(
-                            str(exc), spec.designator, designator)))
-                    continue
-                # `spec.designator` is the netlist CARD (injection matched on
-                # it above); `label` is read by a user, so it is built from
-                # the SCHEMATIC name instead -- the only field that differs
-                # between the two. Injection itself is untouched: `spec`
-                # keeps the card name it needs for `apply_fault` and for the
-                # run to re-inject the same fault later.
-                plan.faults.append(PlannedFault(
-                    componentId=comp_id, designator=designator, mode=mode,
-                    modeGroup=mode_group,
-                    label=replace(spec, designator=designator).label(),
-                    pin=spec.pin, lambdaMode=lam, params=dict(spec.params),
-                ))
 
-    # -- expansion ------------------------------------------------------------
+            # A stuck-at mode is tabulated for the PART, but a part has many
+            # pins and the standard does not say which. Its failure rate is
+            # SHARED across the pins it expands to (feature 11, D4): summing
+            # lambda_mode over the resulting faults reconstructs the part's
+            # tabulated rate without multiplying it.
+            share = lam / len(targets)
+            rail = (positive_rail(element.nodes, rails) or supply_net
+                    if mech.needs_supply_net else supply_net)
+            for target in targets:
+                self._inject_one(
+                    plan, netlist, comp_id, designator, mode, mode_group,
+                    element, pin=target.pin, pin_count=len(targets),
+                    lam=share, supply_net=rail, params=dict(mech.params))
 
-    def _expand(self, mode: str, designator: str, mode_group: str,
-                element, supply_net: Optional[str]) -> list[InjectionSpec]:
-        """One mode becomes one spec, or one per pin.
+    def _inject_one(
+        self, plan: FaultPlan, netlist: str, comp_id: str, designator: str,
+        mode: str, mode_group: str, element, *, pin: Optional[int],
+        pin_count: Optional[int], lam: float, supply_net: Optional[str],
+        params: dict[str, float],
+    ) -> None:
+        """Try one fault and record it as planned or excluded.
 
-        A stuck-at mode is tabulated for the PART, but a part has many pins and
-        the standard does not say which. Expanding across pins is the honest
-        reading; the mode's failure rate is shared, which the caller handles by
-        attributing the same lambda to each and treating the mode as detected if
-        any pin is. Only signal pins are expanded (see `_RAIL_HINTS`).
-
-        Open circuit is expanded the same way on a subcircuit instance (an IC)
-        whose group declares no pin roles: its pin order is its own `.subckt`
-        declaration, so no pin is "the" terminal, and opening pin 0 alone
-        judged the whole mode by whichever pin was listed first. Every pin is
-        tried, rails included -- a lifted supply pin is a real open. A
-        two-terminal part, or a group with declared roles (a thyristor's
-        anode), keeps its single fault.
+        Proves the fault actually applies now, while a failure is still cheap
+        to report -- rather than discovering it mid-campaign.
         """
-        mech = mechanism(mode)
-        spec_args = dict(designator=element.designator, mode=mode,
-                         mode_group=mode_group, supply_net=supply_net,
-                         params=dict(mech.params))
-        if mech.per_pin:
-            return [InjectionSpec(**spec_args, pin=idx)
-                    for idx, node in enumerate(element.nodes)
-                    if not _is_rail(node, supply_net)]
-        if (mech.rule == RULE_OPEN_TERMINAL and element.ctype == "X"
-                and mode_group not in PIN_ROLES):
-            return [InjectionSpec(**spec_args, pin=idx)
-                    for idx in range(len(element.nodes))]
-        return [InjectionSpec(**spec_args)]
+        spec = InjectionSpec(designator=element.designator, mode=mode,
+                             mode_group=mode_group, pin=pin,
+                             supply_net=supply_net, params=params)
+        try:
+            apply_fault(netlist, spec)
+        except InjectionError as exc:
+            plan.excluded.append(ExcludedFault(
+                componentId=comp_id, designator=designator, mode=mode,
+                modeGroup=mode_group, lambdaMode=lam, pin=pin, pinCount=pin_count,
+                reason=ExclusionReason.INJECTION_FAILED,
+                detail=_describe_for_user(str(exc), spec.designator, designator)))
+            return
+        # `spec.designator` is the netlist CARD (injection matched on it
+        # above); `label` is read by a user, so it is built from the
+        # SCHEMATIC name instead -- the only field that differs between the
+        # two. Injection itself is untouched: `spec` keeps the card name it
+        # needs for `apply_fault` and for the run to re-inject the same fault
+        # later.
+        plan.faults.append(PlannedFault(
+            componentId=comp_id, designator=designator, mode=mode,
+            modeGroup=mode_group,
+            label=replace(spec, designator=designator).label(),
+            pin=pin, pinCount=pin_count, lambdaMode=lam,
+            params=dict(spec.params), supplyNet=supply_net,
+        ))
 
     # -- preview --------------------------------------------------------------
 
@@ -321,6 +324,7 @@ class FaultPlanService:
             ExcludedFault(
                 componentId=f.component_id, designator=f.designator, mode=f.mode,
                 modeGroup=f.mode_group, lambdaMode=f.lambda_mode,
+                pin=f.pin, pinCount=f.pin_count,
                 reason=ExclusionReason.NOT_SELECTED,
                 detail="left out of this campaign; its failure rate still counts "
                        "toward the total",
@@ -332,6 +336,32 @@ class FaultPlanService:
         # total is unchanged by definition -- the same modes, sorted differently
         plan.excluded.sort(key=lambda e: (e.designator, e.mode))
         return plan
+
+    # -- pin sets for the sheet ------------------------------------------------
+
+    def pin_sets(self, components: list[dict[str, Any]], netlist_text: str,
+                 supply_net: Optional[str], dialect: Optional[Dialect] = None,
+                 ) -> dict[tuple[str, str], list[PinTarget]]:
+        """(component name lower-cased, mode) -> the pins that mode expands to,
+        for every mode the planner would expand per pin. The FMEDA sheet builds
+        its per-pin rows from this, so rows and faults share one rule (D4)."""
+        resolved = _resolve_dialect(netlist_text, dialect)
+        netlist, _ = resolved.strip_analyses(netlist_text)
+        inventory = build_inventory(netlist)
+        rails = supply_rails(parse_cards(netlist), supply_net)
+        out: dict[tuple[str, str], list[PinTarget]] = {}
+        for comp in components:
+            name = (comp.get("name") or "").strip()
+            element = _find_element(inventory, name, resolved, netlist) if name else None
+            if element is None:
+                continue
+            breakdown = comp.get("breakdown") or {}
+            detail = breakdown.get("modes_detail") or breakdown.get("modesDetail") or {}
+            for m in breakdown.get("modes") or []:
+                targets = pin_targets(m.get("mode", ""), element, detail.get("mode_group") or "", rails)
+                if targets:
+                    out[(name.lower(), m.get("mode", ""))] = targets
+        return out
 
     def preview(self, netlist_text: str, spec: InjectionSpec,
                 dialect: Optional[Dialect] = None) -> str:

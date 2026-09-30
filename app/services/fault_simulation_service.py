@@ -233,7 +233,8 @@ class FaultSimulationService:
             spec = InjectionSpec(
                 designator=card_name, mode=planned.mode,
                 mode_group=planned.mode_group, pin=planned.pin,
-                supply_net=plan.supply_net, params=dict(planned.params))
+                supply_net=planned.supply_net or plan.supply_net,
+                params=dict(planned.params))
             decks.append(Deck(i, planned.label, apply_fault(netlist, spec)))
 
         # Additive keyword arguments only when there is something to pass
@@ -319,12 +320,20 @@ class FaultSimulationService:
     @staticmethod
     def _tally(plan: FaultPlan, runs: list[FaultRunResult],
                golden: SimResult) -> CampaignOutcome:
-        """Credit each tabulated mode once, to whichever list it belongs in."""
-        by_mode: dict[tuple[str, str], tuple[float, bool, bool]] = {}
+        """Credit each pin fault once, to whichever list it belongs in.
+
+        A stuck-at mode expands to several pin faults, each carrying its own
+        SHARE of the mode's failure rate (feature 11). Keying on the pin too
+        (rather than collapsing every pin of a mode into one entry) means a
+        mode detected on some pins and not others is credited only for the
+        pins that were: `detected_lambda` sums shares over OK runs that
+        detected, which is exact because each pin fault is counted once.
+        """
+        by_mode: dict[tuple[str, str, Optional[int]], tuple[float, bool, bool]] = {}
         planned_by_label = {f.label: f for f in plan.faults}
         for r in runs:
             f = planned_by_label.get(r.label)
-            key = (f.component_id if f else r.designator, r.mode)
+            key = (f.component_id if f else r.designator, r.mode, f.pin if f else None)
             lam, det, ok = by_mode.get(key, (r.lambda_mode, False, False))
             by_mode[key] = (
                 r.lambda_mode,

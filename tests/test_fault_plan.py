@@ -7,11 +7,14 @@ worse than no coverage at all.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from app.engine.injection import InjectionSpec
 from app.models.fault_simulation import ExclusionReason
 from app.services.fault_plan_service import FaultPlanService
+from app.services.simulators.dialects.altium_dialect import AltiumDialect
 
 NET = """* demo
 VCC vcc 0 DC 5
@@ -46,6 +49,20 @@ def build(components, **kw):
     return FaultPlanService().build(
         document_id="doc1", components=components, netlist_text=NET,
         netlist_import_id="imp1", **kw)
+
+
+PMIC = (Path(__file__).parent / "fixtures" / "altium" / "pmic_top.nsx").read_text(encoding="utf-8")
+
+
+def _pmic_plan(components, **kw):
+    return FaultPlanService().build(document_id="doc1", components=components,
+                                    netlist_text=PMIC, netlist_import_id="imp1",
+                                    dialect=AltiumDialect(), **kw)
+
+
+def _ic(cid, name, lam=5.04):
+    return comp(cid, name, [("fixed_to_1", 5.0, lam * 0.05), ("fixed_to_0", 5.0, lam * 0.05),
+                            ("open_circuit", 90.0, lam * 0.9)], group="ic_digital")
 
 
 # ---- the happy path ---------------------------------------------------------
@@ -106,6 +123,7 @@ def test_an_ic_open_circuit_is_tried_on_every_pin():
                        group="ic_digital")])
     assert sorted(f.pin for f in plan.faults) == [0, 1, 2, 3]
     assert [f.label for f in plan.faults][0] == "XU1:pin0_open_circuit"
+    assert all(f.lambda_mode == 2.25 for f in plan.faults)
     assert plan.total_lambda == 9.0            # counted once, not 36
 
 
@@ -187,15 +205,16 @@ def test_the_examinable_share_is_reported_alongside_the_plan():
 
 
 def test_per_pin_expansion_does_not_multiply_the_lambda():
-    """Two signal pins share ONE tabulated mode.
+    """Two signal pins SHARE one tabulated mode's failure rate.
 
-    Annex A gives that mode a single failure rate for the part. Summing it per
-    fault would double it in the denominator and quietly deflate coverage.
+    Annex A gives that mode a single failure rate for the part. Attributing
+    the full rate to each pin fault would double it in the denominator and
+    quietly deflate coverage, so each pin carries its own share instead.
     """
     plan = build([comp("c1", "XU1", [("fixed_to_0", 100.0, 9.0)])],
                  supply_net="vcc")
     assert len(plan.faults) == 2
-    assert all(f.lambda_mode == 9.0 for f in plan.faults)
+    assert all(f.lambda_mode == 4.5 and f.pin_count == 2 for f in plan.faults)
     assert plan.total_lambda == 9.0            # counted once, not 18
     assert plan.injectable_lambda == 9.0
 
@@ -252,3 +271,48 @@ def test_preview_returns_the_faulted_deck_for_inspection():
         NET, InjectionSpec(designator="R1", mode="open_circuit"))
     assert "R1_pin0_open" in out
     assert ".tran" in out              # the deck's own analysis, carried through
+
+
+# ---- the PMIC: real per-pin sharing, rails from the circuit -----------------
+
+def test_the_pmic_op_amp_gets_eleven_pin_faults_that_sum_to_its_rate():
+    plan = _pmic_plan([_ic("c1", "OP2177_1")], supply_net="L1")
+    by_mode = {}
+    for f in plan.faults:
+        by_mode.setdefault(f.mode, []).append(f.pin)
+    assert by_mode == {"fixed_to_1": [0, 1, 4], "fixed_to_0": [0, 1, 4], "open_circuit": [0, 1, 2, 3, 4]}
+    assert plan.total_lambda == pytest.approx(5.04)
+    assert sum(f.lambda_mode for f in plan.faults) == pytest.approx(5.04)
+
+
+def test_stuck_at_1_holds_a_pin_at_the_parts_own_supply():
+    plan = _pmic_plan([_ic("c1", "OP2177_1"), _ic("c2", "LDO_1")], supply_net="L1")
+    nets = {(f.designator, f.mode): f.supply_net for f in plan.faults if f.mode == "fixed_to_1"}
+    assert nets[("OP2177_1", "fixed_to_1")] == "N4"     # its own +5 V, not the 12 V battery
+    assert nets[("LDO_1", "fixed_to_1")] == "L1"
+
+
+def test_stuck_at_1_on_a_part_with_no_supply_pin_uses_the_document_supply_net():
+    net = "* t\nVCC vcc 0 DC 5\nXU9 a b BUF\n.subckt BUF i o\nR1 i o 1k\n.ends\n.end\n"
+    plan = FaultPlanService().build(document_id="d", netlist_text=net, netlist_import_id="i",
+                                    supply_net="vcc",
+                                    components=[comp("c1", "XU9", [("fixed_to_1", 50.0, 4.0)], group="ic_digital")])
+    assert {f.supply_net for f in plan.faults} == {"vcc"}
+
+
+def test_narrowing_a_per_pin_campaign_keeps_the_total_exact():
+    plan = build([comp("c1", "XU1", [("open_circuit", 100.0, 10.0)], group="ic_digital")])
+    FaultPlanService.restrict_to(plan, ["XU1:pin0_open_circuit"])
+    assert plan.injectable_lambda == pytest.approx(2.5)
+    assert plan.excluded_lambda == pytest.approx(7.5)
+    assert plan.injectable_lambda + plan.excluded_lambda == pytest.approx(plan.total_lambda)
+    assert sorted(e.pin for e in plan.excluded) == [1, 2, 3]
+
+
+def test_pin_sets_match_the_planned_faults():
+    comps = [_ic("c1", "OP2177_1")]
+    plan = _pmic_plan(comps, supply_net="L1")
+    sets = FaultPlanService().pin_sets(comps, PMIC, "L1", dialect=AltiumDialect())
+    for mode in ("fixed_to_1", "fixed_to_0", "open_circuit"):
+        assert [t.pin for t in sets[("op2177_1", mode)]] == [f.pin for f in plan.faults if f.mode == mode]
+    assert sets[("op2177_1", "open_circuit")][2].net == "N4"

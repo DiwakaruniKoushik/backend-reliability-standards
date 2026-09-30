@@ -199,6 +199,32 @@ def test_a_failed_run_is_never_counted_as_a_detected_fault():
     assert out.failed_runs == 1
 
 
+def test_a_mode_detected_on_only_some_of_its_pins_is_credited_for_their_share():
+    """Feature 11: each pin fault carries its own share of the mode's failure
+    rate, so a mode detected on some pins and not others is credited only for
+    the pins that were -- not the mode's full rate just because one pin fired."""
+    from app.models.fault_simulation import FaultPlan, FaultRunResult, PlannedFault
+    from app.services.fault_simulation_service import FaultSimulationService as S
+
+    faults = [
+        PlannedFault(componentId="c1", designator="XU1", mode="fixed_to_0",
+                    label="XU1:pin0_fixed_to_0", pin=0, pinCount=2, lambdaMode=4.5),
+        PlannedFault(componentId="c1", designator="XU1", mode="fixed_to_0",
+                    label="XU1:pin1_fixed_to_0", pin=1, pinCount=2, lambdaMode=4.5),
+    ]
+    plan = FaultPlan(documentId="d", totalLambda=9.0, faults=faults)
+    runs = [
+        FaultRunResult(faultId=1, label="XU1:pin0_fixed_to_0", designator="XU1",
+                       mode="fixed_to_0", lambdaMode=4.5,
+                       status=RunStatus.OK, detected=True),
+        FaultRunResult(faultId=2, label="XU1:pin1_fixed_to_0", designator="XU1",
+                       mode="fixed_to_0", lambdaMode=4.5,
+                       status=RunStatus.OK, detected=False),
+    ]
+    out = S._tally(plan, runs, golden=None)
+    assert out.detected_lambda == 4.5
+
+
 def test_classify_flags_a_dc_shift_beyond_the_threshold():
     detected, reasons = classify({"v(a).dc": 1.0}, {"v(a).dc": 3.0}, {})
     assert detected and "DC shift" in reasons[0]

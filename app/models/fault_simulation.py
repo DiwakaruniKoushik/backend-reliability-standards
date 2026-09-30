@@ -60,8 +60,12 @@ class PlannedFault(BaseModel):
     mode_group: str = Field("", alias="modeGroup")
     label: str
     pin: Optional[int] = None
+    pin_count: Optional[int] = Field(None, alias="pinCount")
     lambda_mode: float = Field(..., alias="lambdaMode")
     params: dict[str, float] = Field(default_factory=dict)
+    #: The net a stuck-at-1 fault holds its pin at (D8): the part's own
+    #: supply rail when it has one, otherwise the document's supply net.
+    supply_net: Optional[str] = Field(None, alias="supplyNet")
 
 
 class ExcludedFault(BaseModel):
@@ -80,6 +84,8 @@ class ExcludedFault(BaseModel):
     lambda_mode: float = Field(..., alias="lambdaMode")
     reason: ExclusionReason
     detail: str = ""
+    pin: Optional[int] = None
+    pin_count: Optional[int] = Field(None, alias="pinCount")
 
 
 class FaultPlan(BaseModel):
