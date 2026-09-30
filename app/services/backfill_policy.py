@@ -24,7 +24,9 @@ P_op IS UNCONDITIONAL
     P_op is filled whenever the result HAS one, independent of whether the
     class/kind pivot for U_op/I_op matched at all -- a capacitor probed on an
     unexpected card kind still contributes a power number even though its
-    voltage stress could not be taken from that card.
+    voltage stress could not be taken from that card. Float noise around
+    zero (|P| < P_NOISE_W) is taken as 0 W; a materially negative P -- the
+    part delivers power -- is not written, with a note instead.
 
 A CLASS/KIND MISMATCH IS A NOTE, NOT AN ERROR
     A part's pivot class only fits certain probe KINDS (a capacitor is a
@@ -45,6 +47,11 @@ from typing import Any, Optional
 #: regulator's peak-input reading is not shadowed by the average-supply one.
 _LABEL = {"uOp": "U_op", "iOp": "I_op"}
 
+#: |P| below this is float noise around zero, taken as 0 W. A capacitor's
+#: average v·i over whole cycles is ideally 0 and comes back as a few 1e-17 W
+#: either side of it; a negative one would fail `ThetaOpComputed.p_op >= 0`.
+P_NOISE_W = 1e-9
+
 
 def _policy(component_class: str, subtype: str, technology: str
            ) -> Optional[tuple[str, dict[str, str]]]:
@@ -57,7 +64,9 @@ def _policy(component_class: str, subtype: str, technology: str
 
     if cls == "capacitor":
         return "uOp", {"two": "u.peak"}
-    if cls == "transistor" or (cls == "opto_receiver" and sub == "phototransistor"):
+    # A phototransistor is (opto_receiver, phototransistor, si|inp|ge) in the
+    # taxonomy: `phototransistor` is its TECHNOLOGY, the material its subtype.
+    if cls == "transistor" or (cls == "opto_receiver" and tech == "phototransistor"):
         return "uOp", {"bjt": "uce.peak", "fet": "uds.peak"}
     if cls == "analog" and "regulator" in sub:
         return "uOp", {"ic": "supply.peak"}
@@ -127,9 +136,20 @@ def golden_fields(
     # result measured one, regardless of whether the U_op/I_op pivot above
     # matched.
     if "p.avg" in q:
-        fields["pOp"] = {
-            "value": q["p.avg"], "source": "golden", "runId": run_id,
-            "stat": "p.avg", "evidence": evidence("p.avg"),
-        }
+        p = float(q["p.avg"])
+        if abs(p) < P_NOISE_W:
+            p = 0.0
+        if p < 0:
+            # A part that DELIVERS power over the settled window has no
+            # dissipation to derive θ from, and every θ model refuses a
+            # negative P_op -- so nothing is written rather than a value that
+            # would 422 the next compute.
+            notes.append(f"{ref}: P_op measured negative ({p:.3g} W) -- the part "
+                         "delivers power in the golden run; P_op not taken")
+        else:
+            fields["pOp"] = {
+                "value": p, "source": "golden", "runId": run_id,
+                "stat": "p.avg", "evidence": evidence("p.avg"),
+            }
 
     return fields, notes

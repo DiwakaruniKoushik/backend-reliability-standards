@@ -34,3 +34,31 @@ def test_ic_supply_from_guessed_pins_says_check():
 def test_a_capacitor_on_a_subcircuit_card_takes_nothing_and_says_why():
     f, notes = golden_fields(CAP, {"kind": "ic", "q": {"supply.avg": 5.0}}, "r")
     assert "uOp" not in f and notes and "C1" in notes[0]
+
+
+PHOTO = {"name": "Q7", "request": {"component": {"component_class": "opto_receiver", "technology": "phototransistor", "subtype": "si"}}}
+
+
+def test_a_phototransistor_takes_uce_peak_from_its_real_triple():
+    """The taxonomy keys a phototransistor as (opto_receiver, phototransistor,
+    si|inp|ge): `phototransistor` is the TECHNOLOGY, the material the subtype."""
+    f, notes = golden_fields(PHOTO, {"kind": "bjt", "q": {"uce.peak": 4.8, "p.avg": 0.002}}, "r")
+    assert f["uOp"]["value"] == 4.8 and f["uOp"]["stat"] == "uce.peak"
+    assert notes == []
+
+
+def test_power_noise_around_zero_is_taken_as_zero():
+    """A capacitor's golden p.avg is a few 1e-17 W of float noise either side
+    of zero (the op_point_demo fixture's C1 reads -7.35e-17). The θ models
+    refuse a negative P_op, so noise must never reach them as one."""
+    f, notes = golden_fields(CAP, {"kind": "two", "q": {"u.peak": 12.0, "p.avg": -7.35e-17}}, "r")
+    assert f["pOp"]["value"] == 0.0 and notes == []
+
+
+def test_a_materially_negative_power_is_not_taken_and_says_why():
+    """A part that delivers power over the golden window (a sign it is really
+    a source, or a storage element caught mid-discharge) has no dissipation
+    to derive θ from: no pOp, and a note instead."""
+    f, notes = golden_fields(CAP, {"kind": "two", "q": {"u.peak": 12.0, "p.avg": -0.004}}, "r")
+    assert "pOp" not in f and f["uOp"]["value"] == 12.0
+    assert len(notes) == 1 and "C1" in notes[0] and "negative" in notes[0]
