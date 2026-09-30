@@ -319,6 +319,24 @@ def test_a_client_cannot_rewrite_the_simulation_flag_or_the_component_identity(
     assert row["failureRateFm"] == pytest.approx(20.0)
 
 
+def test_a_put_cannot_author_the_pin_or_its_net(client):
+    """pin/pinNet (feature 11) are generated -- they come from the document's
+    netlist pin sets at generation time, the same treatment as componentId or
+    failureMode. D1 (this document's only component) has no netlist import
+    here, so it is generated as a part-level row with no pin; a PUT sending
+    one anyway must not stick."""
+    client.post(f"{BASE}/fmeda/generate")
+    sheet = client.get(f"{BASE}/fmeda").json()
+    assert sheet["rows"][0]["pin"] is None
+    assert sheet["rows"][0]["pinNet"] is None
+
+    sheet["rows"][0]["pin"] = 3
+    sheet["rows"][0]["pinNet"] = "N9"
+    row = client.put(f"{BASE}/fmeda", json=sheet).json()["rows"][0]
+    assert row["pin"] is None
+    assert row["pinNet"] is None
+
+
 def test_global_effect_and_local_effect_round_trip_while_the_rate_is_restored(
     client,
 ):
@@ -1028,3 +1046,93 @@ def test_adding_a_mode_404s_on_an_unknown_component(client, mongo_url):
     resp = client.post(_b(f"/components/{unknown}/failure-modes"),
                        json={"name": "X", "distributionPct": 10.0})
     assert resp.status_code == 404
+
+
+# ============================================================================
+# Feature 11 (task B3) -- one FMEDA row per IC pin.
+#
+# Own document (DOC_C), same isolation reasoning as DOC_B above: generating a
+# per-pin sheet changes the row count, which would break every len(rows)==1
+# assertion the shared DOC_ID tests depend on. This document additionally
+# carries a netlist import, which generate_sheet must load to compute pin
+# sets (D10) -- DOC_ID and DOC_B deliberately have none, so they keep
+# exercising the part-level (no pin sets) path those tests already pin.
+# ============================================================================
+
+DOC_C = "6a1f0d50deffe78f6ae2adcc"
+PROJECT_C = "proj-c"
+XU1_ID = "6a1f0d50deffe78f6ae2ad03"
+
+C_EFFECTS = {
+    "systemEffects": [{"id": "se1", "title": "Loss of output", "description": ""}],
+    "safetyMeasures": [],
+}
+
+#: XU1's pins, in netlist node order: vin(0), nout(1), vcc(2, a named supply
+#: rail), 0(3, ground). fixed_to_0 is per-pin (D3/D4) and skips the two rail
+#: pins, so it expands to exactly the two signal pins, vin and nout.
+NET_C = """* api ic e2e
+VCC vcc 0 DC 5
+XU1 vin nout vcc 0 BUF
+D1 nout 0 DLED
+.model DLED D(IS=1e-20 N=2 RS=5)
+.subckt BUF a y vdd vss
+Rin a vss 100Meg
+Rout a y 100
+.ends
+.tran 1u 1m
+.end
+"""
+
+
+def _seed_doc_c(mongo_url):
+    """One IC (XU1) with a stuck-at-0 mode, plus the netlist import it came
+    from -- generate_sheet must load that import (NetlistImportRepo) and
+    expand the mode into one row per signal pin."""
+    import asyncio
+
+    async def seed():
+        db = AsyncIOMotorClient(mongo_url)[TEST_DB]
+        await db.reliability_documents.delete_many({"_id": ObjectId(DOC_C)})
+        await db.reliability_components.delete_many({"documentId": DOC_C})
+        await db.fmeda_sheets.delete_many({"documentId": DOC_C})
+        await db.netlist_imports.delete_many({"documentId": DOC_C})
+        await db.reliability_documents.insert_one({
+            "_id": ObjectId(DOC_C), "projectId": PROJECT_C, "name": "docC",
+            "effects": C_EFFECTS,
+        })
+        await db.reliability_components.insert_one({
+            "_id": ObjectId(XU1_ID), "documentId": DOC_C, "projectId": PROJECT_C,
+            "name": "XU1", "order": 0,
+            "breakdown": {"lambda_op": 10.0, "modes": [
+                {"mode": "fixed_to_0", "label": "Fixed to 0",
+                 "percent": 50.0, "lambda_mode": 5.0}]},
+        })
+        await db.netlist_imports.insert_one({
+            "documentId": DOC_C, "projectId": PROJECT_C, "filename": "ic.net",
+            "content": NET_C, "contentSha256": "x", "encoding": "utf-8",
+            "sizeBytes": len(NET_C.encode()), "importedBy": "t@slikworks.app",
+            "statistics": {}, "skipped": [], "warnings": [],
+            "createdComponentIds": [], "createdAt": "2026-09-30T00:00:00+00:00",
+        })
+
+    asyncio.new_event_loop().run_until_complete(seed())
+
+
+def _c(path: str) -> str:
+    return f"/api/v1/reliability-standards/{DOC_C}{path}"
+
+
+def test_generate_makes_one_row_per_ic_pin_from_the_stored_netlist(client, mongo_url):
+    _seed_doc_c(mongo_url)
+    r = client.post(_c("/fmeda/generate"))
+    assert r.status_code == 200, r.text
+    rows = r.json()["rows"]
+    # fixed_to_0 expands to the two signal pins; vcc and 0 are rails.
+    assert len(rows) == 2
+    assert sorted((row["pin"], row["pinNet"]) for row in rows) == [
+        (0, "vin"), (1, "nout")]
+    assert all(row["failureMode"] == "fixed_to_0" for row in rows)
+    # D3: the mode's lambda is shared across its pins, so the part total
+    # (5.0 FIT) is unchanged by expanding it into two rows.
+    assert sum(row["failureRateFm"] for row in rows) == pytest.approx(5.0)

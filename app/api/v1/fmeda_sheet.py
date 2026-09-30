@@ -60,7 +60,9 @@ from app.models.fmeda_sheet import FmedaSheet
 from app.repositories.effects_repo import EffectsRepo
 from app.repositories.fault_run_repo import FaultRunRepo
 from app.repositories.fmeda_sheet_repo import FmedaSheetRepo
+from app.repositories.netlist_import_repo import NetlistImportRepo
 from app.repositories.reliability_component_repo import ReliabilityComponentRepo
+from app.services.fault_plan_service import FaultPlanService
 from app.services.fmeda_ai_service import FmedaAiService
 from app.services.fmeda_export import build_fmeda_workbook
 from app.services.reqif_export import build_reqif
@@ -141,6 +143,12 @@ _GENERATED_COLUMNS = (
     ("component_name", "componentName"),
     ("component_failure_rate", "componentFailureRate"),
     ("failure_mode", "failureMode"),
+    # Feature 11: which pin this row is for -- generated from the netlist's
+    # pin sets, same as every other column here. A client editing the local
+    # effect or the system effect must not be able to relabel which pin a row
+    # is about.
+    ("pin", "pin"),
+    ("pin_net", "pinNet"),
     ("failure_mode_distribution", "failureModeDistribution"),
     ("failure_rate_fm", "failureRateFm"),
     ("simulated", "simulated"),
@@ -192,6 +200,23 @@ def _residual_source(row, stored: dict[str, Any]) -> str:
         or row.residual_safety_measure_name != str(
             stored.get("residualSafetyMeasureName") or ""))
     return "user" if touched else previous
+
+
+async def _pin_sets_from_netlist(
+    db: AsyncIOMotorDatabase, document_id: str,
+    components: list[dict[str, Any]], supply_net: Optional[str],
+) -> dict[tuple[str, str], list]:
+    """(component name lower-cased, mode) -> the pins that mode expands to
+    (feature 11, D10), from the document's newest stored netlist import.
+
+    {} -- part-level rows only -- when the document has never had a netlist
+    import, or the stored import has no content: a standards-mode document
+    has neither, and this must not raise for one."""
+    netlist = await NetlistImportRepo(db).get_latest_by_document(document_id)
+    content = (netlist or {}).get("content")
+    if not content:
+        return {}
+    return FaultPlanService().pin_sets(components, content, supply_net)
 
 
 def _apply_rates(sheet: FmedaSheet) -> FmedaSheet:
@@ -253,14 +278,21 @@ async def generate_sheet(
         runs = await FaultRunRepo(db).list_by_document(document_id)
         newest = next((r for r in runs if _is_fault_campaign(r)), None)
         run = await FaultRunRepo(db).get(newest["id"]) if newest else None
+        supply_net = ((newest or {}).get("settings") or {}).get("supplyNet")
     else:
         # No lookup at all for a standards-only document -- a completed run
         # has nothing to tell a sheet that "standards" has already decided to
         # ignore.
         run = None
+        supply_net = None
+
+    # Feature 11, D10: pin sets come from the document's stored netlist, {}
+    # for a standards document (no netlist to expand against) -- generate()
+    # then falls back to today's part-level rows for every mode with no entry.
+    pin_sets = await _pin_sets_from_netlist(db, document_id, components, supply_net)
 
     sheet = FmedaSheetService().generate(
-        document_id, components, effects["systemEffects"], run)
+        document_id, components, effects["systemEffects"], run, pin_sets=pin_sets)
 
     # `incomplete` placeholder rows stand in for components not yet analysed:
     # zero rate, no mode to judge. They are deliberately kept OUT of the AI fill
@@ -630,6 +662,20 @@ async def add_failure_mode(
         {k: new_mode[k] for k in ("mode", "label", "percent", "description", "custom")}]
     await ReliabilityComponentRepo(db).update(component_id, breakdown=breakdown, added_modes=added)
 
+    # Feature 11, D10: same pin-set lookup generate_sheet makes, scoped to
+    # this one component -- `breakdown` here already carries the new mode
+    # plus whatever modes_detail (mode_group) the component had, which
+    # pin_targets needs to tell an IC mode from a part-level one.
+    if simulated:
+        runs = await FaultRunRepo(db).list_by_document(document_id)
+        newest = next((r for r in runs if _is_fault_campaign(r)), None)
+        supply_net = ((newest or {}).get("settings") or {}).get("supplyNet")
+    else:
+        supply_net = None
+    pin_sets = await _pin_sets_from_netlist(
+        db, document_id, [{"name": comp.get("name") or "", "breakdown": breakdown}],
+        supply_net)
+
     # Rebuild from the stored sheet: drop THIS component's placeholder rows (it
     # is analysed now), keep every real row and its residual judgement.
     stored = await FmedaSheetRepo(db).get(document_id) or {
@@ -654,7 +700,8 @@ async def add_failure_mode(
         "breakdown": {"lambda_op": lambda_op, "modes": [new_mode]},
     }
     new_rows = FmedaSheetService().generate(
-        document_id, [single], effects["systemEffects"], None).rows
+        document_id, [single], effects["systemEffects"], None,
+        pin_sets=pin_sets).rows
     if new_rows:
         await FmedaAiService().fill_rows(
             new_rows, effects["systemEffects"], effects["safetyMeasures"],

@@ -80,6 +80,15 @@ def test_link_with_no_measure_and_no_name_is_skipped():
     assert len(content.spec_relations) == 0
 
 
+def test_two_pins_of_one_mode_get_two_failure_mode_objects():
+    # Two pin rows of the SAME component + mode (feature 11) must not dedupe
+    # into one Failure Mode object -- they are different pins of the part.
+    rows = [_row(id="r1", pin=0, pinNet="N7"),
+            _row(id="r2", pin=2, pinNet="N3")]
+    content = _parse(build_reqif(rows, [])).core_content.req_if_content
+    assert len(content.spec_objects) == 2      # two distinct FM objects
+
+
 def test_output_is_byte_stable():
     rows = [_row(residualSafetyMeasureId="sm_a", residualSafetyMeasureName="A")]
     sms = [{"id": "sm_a", "name": "A", "description": ""}]

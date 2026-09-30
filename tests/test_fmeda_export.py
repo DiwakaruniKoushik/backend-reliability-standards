@@ -60,15 +60,29 @@ def test_normal_row_writes_numbers():
 
 def test_incomplete_row_rates_render_blank_not_zero():
     # An incomplete placeholder row: rate columns must be blank, not 0, so it
-    # never reads as an assessed-and-zero answer.
+    # never reads as an assessed-and-zero answer. Columns shift by one with
+    # the Pin column (feature 11) inserted right after Failure Mode.
     wb = _build([_row(incomplete=True, failureModeDistribution=0.0,
                       failureRateFm=0.0)])
     ws = wb["FMEDA"]
     assert ws["C2"].value is None            # lambda (FIT) blanked
-    assert ws["E2"].value is None            # alpha (%) blanked
-    assert ws["F2"].value is None            # lambda x alpha blanked
+    assert ws["F2"].value is None            # alpha (%) blanked
+    assert ws["G2"].value is None            # lambda x alpha blanked
     # ...but a non-rate text column still renders.
     assert ws["B2"].value == "R1"
+
+
+def test_pin_column_holds_pin_and_net_or_is_empty():
+    # A pin row prints "pin <n> (<net>)"; a part-level row (no pin) is blank,
+    # not the string "None" -- this column is not a `rate` column, so it is
+    # never touched by the incomplete-row blanking rule either.
+    wb = _build([_row(id="r1", pin=2, pinNet="N4"),
+                _row(id="r2", rowNumber=2)])
+    ws = wb["FMEDA"]
+    assert ws["E1"].value == "Pin"
+    assert ws["E2"].value == "pin 2 (N4)"
+    # An empty-string cell round-trips through xlsx as a blank (None) cell.
+    assert ws["E3"].value is None
 
 
 def test_metrics_sheet_has_header_and_footer():

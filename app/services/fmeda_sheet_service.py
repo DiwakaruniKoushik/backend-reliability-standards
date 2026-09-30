@@ -97,6 +97,7 @@ class FmedaSheetService:
         components: list[dict[str, Any]],
         effects: list[dict[str, Any]],
         run: Optional[dict[str, Any]] = None,
+        pin_sets: Optional[dict[tuple[str, str], list]] = None,
     ) -> FmedaSheet:
         sheet = FmedaSheet(
             documentId=document_id,
@@ -196,13 +197,49 @@ class FmedaSheetService:
             for m in modes:
                 mode = m.get("mode", "")
                 alpha = float(m.get("percent") or 0.0)
+                lambda_mode = float(m.get("lambda_mode") or m.get("lambdaMode") or 0.0)
+
+                # An IC mode the planner expands per pin (feature 11, D4) gets
+                # one row per pin instead of one row for the whole part. Every
+                # OTHER mode -- and every IC mode when the document has no
+                # netlist to expand against (pin_sets empty) -- keeps today's
+                # single part-level row, below.
+                targets = (pin_sets or {}).get((name.lower(), mode))
+                if targets:
+                    n = len(targets)
+                    for target in targets:
+                        observed = by_fault.get((name.lower(), mode, target.pin))
+                        measured = bool(observed and observed["ok"])
+                        for eff in effects:
+                            number += 1
+                            sheet.rows.append(FmedaRow(
+                                id=f"row_{uuid.uuid4().hex[:10]}",
+                                rowNumber=number,
+                                componentId=comp_id,
+                                componentName=name,
+                                componentFailureRate=lam,
+                                failureMode=mode,
+                                # D3: the mode's alpha and lambda x alpha are
+                                # SHARED across its pins -- the part's total
+                                # (and so SPFM/LFM's denominators) is unchanged.
+                                failureModeDistribution=alpha / n,
+                                failureRateFm=(lambda_mode * quantity) / n,
+                                pin=target.pin,
+                                pinNet=target.net,
+                                localEffect=(observed["text"] if observed
+                                            else NOT_SIMULATED),
+                                simulated=measured,
+                                simulationDetected=(
+                                    observed["detected"] if measured else None),
+                                systemEffectId=str(eff.get("id", "")),
+                                systemEffectTitle=str(eff.get("title", "")),
+                            ))
+                    continue
+
                 # lambda x alpha for ONE part, x quantity identical parts (F1.2)
                 # -- see "THE QUANTITY MULTIPLIER" above. quantity is 1 for any
                 # row this feature did not touch, so this is unchanged for them.
-                fm_rate = (
-                    float(m.get("lambda_mode") or m.get("lambdaMode") or 0.0)
-                    * quantity
-                )
+                fm_rate = lambda_mode * quantity
                 observed = by_fault.get((name.lower(), mode))
                 # "ok" means the campaign reached a verdict. A non-ok entry
                 # is still present in the index (see _index_simulation) but
@@ -255,7 +292,9 @@ class FmedaSheetService:
 
     @staticmethod
     def _index_simulation(run: Optional[dict[str, Any]]) -> dict:
-        """(designator, mode) -> what the campaign observed or attempted.
+        """(designator, mode) -> what the campaign observed or attempted, for
+        a part-level row; ALSO (designator, mode, pin) -> the same, for one
+        pin's own row (feature 11).
 
         Keyed case-insensitively on the designator: the netlist and the BOM
         disagree about case ("RB" vs "Rb") and a case-sensitive lookup would
@@ -270,20 +309,61 @@ class FmedaSheetService:
         difference from a safety reviewer.
 
         One mode can have SEVERAL runs: the plan expands an IC's stuck-at and
-        open-circuit modes to one fault per pin. They are gathered before a
-        verdict is drawn, and the mode reads as detected if any pin detected
-        it -- the same rule as the campaign's own coverage
+        open-circuit modes to one fault per pin. For the part-level entry they
+        are gathered before a verdict is drawn, and the mode reads as detected
+        if any pin detected it -- the same rule as the campaign's own coverage
         (FaultSimulationService._tally). Keeping only the last pin's run let
         the sheet say "not detected" for a mode the coverage counted.
+
+        For the per-pin entry, each run is indexed on its OWN pin, read from
+        the run's `pin` field or, for a run stored before that field existed,
+        parsed from its fault label (`_pin_of`). A pin the last campaign did
+        not run has no entry here, which the caller reads as not simulated --
+        this is how an older campaign's open-circuit run (pin 0 only, before
+        66461ec) leaves every other pin's row unfilled rather than crashing.
         """
         grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        by_pin: dict[tuple[str, str, int], dict[str, Any]] = {}
         for r in (run or {}).get("runs") or []:
-            key = (str(r.get("designator", "")).lower(), r.get("mode", ""))
-            grouped.setdefault(key, []).append(r)
-        return {key: _observe(runs) for key, runs in grouped.items()}
+            designator = str(r.get("designator", "")).lower()
+            mode = r.get("mode", "")
+            grouped.setdefault((designator, mode), []).append(r)
+            pin = _pin_of(r)
+            if pin is not None:
+                by_pin[(designator, mode, pin)] = _observe([r])
+        result: dict[tuple, dict[str, Any]] = {
+            key: _observe(runs) for key, runs in grouped.items()}
+        result.update(by_pin)
+        return result
 
 
 _PIN_IN_LABEL = re.compile(r":pin(\d+)_")
+#: A drift mode's simulated percentage, carried on its fault label as
+#: `[pct=-20]` (feature 12). Absent from every other mode's label.
+_DRIFT_PCT_IN_LABEL = re.compile(r"\[pct=(-?[\d.]+)\]")
+
+
+def _pin_of(r: dict[str, Any]) -> Optional[int]:
+    """The run's pin: the `pin` field when a run carries one (feature 11,
+    B2), else parsed from its fault label (`XU1:pin2_fixed_to_0`) for a run
+    stored before that field existed. None when neither is present -- a
+    part-level fault, or an open-circuit run from before 66461ec whose label
+    names no pin at all."""
+    pin = r.get("pin")
+    if pin is not None:
+        return int(pin)
+    m = _PIN_IN_LABEL.search(str(r.get("label", "")))
+    return int(m.group(1)) if m else None
+
+
+def _drift_prefix(r: dict[str, Any]) -> str:
+    """"at -20% drift: " for a `drift` mode's run, read from its label's
+    `[pct=<v>]` (feature 12, D7). "" for any other mode, or a drift run with
+    no `pct` in its label (stored before this feature)."""
+    if r.get("mode") != "drift":
+        return ""
+    m = _DRIFT_PCT_IN_LABEL.search(str(r.get("label", "")))
+    return f"at {float(m.group(1)):+g}% drift: " if m else ""
 
 
 def _failure_detail(r: dict[str, Any]) -> str:
@@ -310,8 +390,9 @@ def _observe(runs: list[dict[str, Any]]) -> dict[str, Any]:
         r = runs[0]
         if ok_runs:
             reasons = r.get("reasons") or []
+            text = reasons[0] if reasons else "simulated"
             return {"ok": True,
-                    "text": reasons[0] if reasons else "simulated",
+                    "text": _drift_prefix(r) + text,
                     "detected": bool(r.get("detected"))}
         return {"ok": False,
                 "text": ("simulation attempted but produced no result: "

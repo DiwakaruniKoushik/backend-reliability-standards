@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from app.models.fmeda_sheet import FmedaRow
 from app.services.fmeda_sheet_service import FmedaSheetService
+from app.services.pin_targets import PinTarget
 
 EFFECTS = [
     {"id": "se1", "title": "Loss of output", "description": ""},
@@ -362,3 +363,53 @@ def test_a_per_pin_mode_with_every_pin_failed_is_an_attempt_not_a_verdict():
     assert row.simulation_detected is None
     assert "simulation attempted but produced no result" in row.local_effect
     assert "pin 0: convergence failure" in row.local_effect
+
+
+# ---- feature 11: one FMEDA row per IC pin, and the drift wording (task B3) --
+
+def test_an_ic_mode_gets_one_row_per_pin_with_its_share():
+    comps = [comp("c1", "XU1", 10.0, [("fixed_to_0", 50.0, 5.0)])]
+    pins = {("xu1", "fixed_to_0"): [PinTarget(0, "N7"), PinTarget(2, "N3")]}
+    rows = FmedaSheetService().generate("d", comps, EFFECTS[:1], None, pin_sets=pins).rows
+    assert [(r.pin, r.pin_net) for r in rows] == [(0, "N7"), (2, "N3")]
+    assert all(r.failure_mode == "fixed_to_0" for r in rows)
+    assert [r.failure_mode_distribution for r in rows] == [25.0, 25.0]
+    assert sum(r.failure_rate_fm for r in rows) == 5.0
+
+
+def test_each_pin_row_takes_its_own_pins_verdict():
+    comps = [comp("c1", "XU1", 10.0, [("fixed_to_0", 50.0, 5.0)])]
+    pins = {("xu1", "fixed_to_0"): [PinTarget(0, "N7"), PinTarget(2, "N3")]}
+    run = {"runs": [
+        {"designator": "XU1", "mode": "fixed_to_0", "pin": 0, "label": "XU1:pin0_fixed_to_0",
+         "status": "ok", "detected": True, "reasons": ["dc out of band on v(a)"]},
+        {"designator": "XU1", "mode": "fixed_to_0", "label": "XU1:pin2_fixed_to_0",   # older run: no pin field
+         "status": "ok", "detected": False, "reasons": []}]}
+    rows = FmedaSheetService().generate("d", comps, EFFECTS[:1], run, pin_sets=pins).rows
+    assert [(r.pin, r.simulation_detected) for r in rows] == [(0, True), (2, False)]
+    assert rows[0].local_effect == "dc out of band on v(a)"
+
+
+def test_a_pin_row_the_last_campaign_did_not_run_reads_as_not_simulated():
+    comps = [comp("c1", "XU1", 10.0, [("open_circuit", 90.0, 9.0)])]
+    pins = {("xu1", "open_circuit"): [PinTarget(0, "vcc"), PinTarget(1, "0")]}
+    run = {"runs": [{"designator": "XU1", "mode": "open_circuit", "label": "XU1:open_circuit",
+                     "status": "ok", "detected": True, "reasons": ["x"]}]}      # pre-66461ec run
+    rows = FmedaSheetService().generate("d", comps, EFFECTS[:1], run, pin_sets=pins).rows
+    assert all(r.simulated is False for r in rows)
+    assert all("not simulated" in r.local_effect.lower() for r in rows)
+
+
+def test_the_quantity_multiplies_each_pin_row():
+    c = comp("c1", "XU1", 10.0, [("fixed_to_0", 50.0, 5.0)]); c["quantity"] = 2
+    pins = {("xu1", "fixed_to_0"): [PinTarget(0, "a"), PinTarget(1, "b")]}
+    rows = FmedaSheetService().generate("d", [c], EFFECTS[:1], None, pin_sets=pins).rows
+    assert [r.failure_rate_fm for r in rows] == [5.0, 5.0]
+
+
+def test_a_drift_row_names_the_drift_size_it_was_simulated_at():
+    comps = [comp("c1", "R1", 10.0, [("drift", 40.0, 4.0)])]
+    run = {"runs": [{"designator": "R1", "mode": "drift", "label": "R1:drift[pct=-20]",
+                     "status": "ok", "detected": True, "reasons": ["dc out of band on v(out)"]}]}
+    row = FmedaSheetService().generate("d", comps, EFFECTS[:1], run).rows[0]
+    assert row.local_effect == "at -20% drift: dc out of band on v(out)"

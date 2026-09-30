@@ -169,10 +169,17 @@ def build_reqif(rows: list[FmedaRow],
         mode = (row.failure_mode or "").strip()
         if not component and not mode:
             continue
-        fm_key = component + _UNIT + mode
-        fm_id = _guid("fm", component, mode)
+        # A pin row (feature 11) is a DIFFERENT failure mode from its
+        # siblings on the same part -- two pins of one mode must not dedupe
+        # into a single Failure Mode object -- so the pin joins the dedup key
+        # and the title whenever the row carries one.
+        pin_suffix = _UNIT + str(row.pin) if row.pin is not None else ""
+        fm_key = component + _UNIT + mode + pin_suffix
+        fm_id = _guid("fm", component, mode, str(row.pin) if row.pin is not None else "")
         if fm_key not in fm_objects:
             title = f"{component}: {mode}" if component and mode else (component or mode)
+            if row.pin is not None:
+                title += f" · pin {row.pin} ({row.pin_net})"
             fm_objects[fm_key] = {"id": fm_id, "name": title}
 
         for measure_id, stored_name in (

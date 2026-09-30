@@ -88,19 +88,24 @@ class _Column:
 
 # ---------------------------------------------------------------- FMEDA sheet --
 
-#: Column order matches docs/planning/feature-03-excel-export.md exactly:
-#: Row # . Component . lambda (FIT) . Failure Mode . alpha (%) . lambda x
-#: alpha (FIT) . Local Effect . Simulated . Sim. Detected . System Effect .
-#: Residual Safety Violation . Residual Coverage . Residual Measure .
-#: Residual Rationale . Residual Source . Residual FIT . Latent Safety
-#: Violation . Latent Coverage . Latent Measure . Latent FIT . DPF Detected
-#: (FIT) . Status . Recommended Action
+#: Column order matches docs/planning/feature-03-excel-export.md, plus Pin
+#: (feature 11, D9) right after Failure Mode: Row # . Component . lambda
+#: (FIT) . Failure Mode . Pin . alpha (%) . lambda x alpha (FIT) . Local
+#: Effect . Simulated . Sim. Detected . System Effect . Residual Safety
+#: Violation . Residual Coverage . Residual Measure . Residual Rationale .
+#: Residual Source . Residual FIT . Latent Safety Violation . Latent
+#: Coverage . Latent Measure . Latent FIT . DPF Detected (FIT) . Status .
+#: Recommended Action
 _FMEDA_COLUMNS: list[_Column] = [
     _Column("Row #", lambda r: r.row_number, 7),
     _Column("Component", lambda r: r.component_name, 22),
     _Column("λ (FIT)", lambda r: r.component_failure_rate, 12,
             _FIT_FORMAT, rate=True),
     _Column("Failure Mode", lambda r: r.failure_mode, 24),
+    # Blank on a part-level row (no pin), "pin 2 (N4)" on a per-pin row --
+    # never a rate column, so it is never blanked by the incomplete rule.
+    _Column("Pin", lambda r: f"pin {r.pin} ({r.pin_net})"
+            if r.pin is not None else "", 12),
     _Column("α (%)", lambda r: r.failure_mode_distribution, 9,
             _PERCENT_FORMAT, rate=True),
     _Column("λ×α (FIT)", lambda r: r.failure_rate_fm, 13,

@@ -31,6 +31,15 @@ class FmedaRow(BaseModel):
     failure_mode_distribution: float = Field(..., alias="failureModeDistribution")  # alpha
     failure_rate_fm: float = Field(..., alias="failureRateFm")                 # lambda x alpha
 
+    # -- which pin this row is for (feature 11) -------------------------------
+    #: The pin's index in the part's node order, the same number the fault
+    #: label carries (`XU1:pin2_...`). None for a part-level row -- a mode
+    #: the planner does not expand per pin, or a component with no pin sets
+    #: at all (no netlist, so `pin_targets` was never consulted).
+    pin: Optional[int] = None
+    #: The pin's net, as written in the netlist. None alongside `pin`.
+    pin_net: Optional[str] = Field(None, alias="pinNet")
+
     # -- from the fault simulation -------------------------------------------
     #: What was observed, e.g. "pp out of band on i(D1): 2.134e-10 -> 1.465e-15",
     #: or why nothing was, e.g. "not simulated - no circuit representation".
