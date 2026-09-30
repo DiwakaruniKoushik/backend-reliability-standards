@@ -38,6 +38,7 @@ from app.engine.injection import (
     mechanism,
 )
 from app.engine.injection.netlist import Inventory
+from app.engine.injection.recipes import PIN_ROLES, RULE_OPEN_TERMINAL
 from app.models.fault_simulation import (
     ExcludedFault,
     ExclusionReason,
@@ -49,10 +50,18 @@ from app.services.simulators.registry import DEFAULT_SIMULATOR, detect_dialect, 
 
 logger = logging.getLogger(__name__)
 
-#: Pins of a subcircuit that are supply/ground rather than signal. Stuck-at on
-#: these is either degenerate (holding a rail at itself) or a different failure
-#: entirely, so per-pin expansion skips them.
-_RAIL_HINTS = {"0", "gnd", "vss", "vee", "agnd", "dgnd"}
+#: Pins of a subcircuit that are supply/ground rather than signal. Annex A's
+#: stuck-at modes are "input/output fixed to 0/1"; on a rail pin they are
+#: either degenerate (holding a rail at itself) or a different failure
+#: entirely (a supply shorted to ground through the part), so per-pin
+#: expansion skips them. The document's own supply net counts as a rail too
+#: (see `_is_rail`).
+_RAIL_HINTS = {"0", "gnd", "vss", "vee", "agnd", "dgnd", "vcc", "vdd"}
+
+
+def _is_rail(node: str, supply_net: Optional[str]) -> bool:
+    low = node.lower()
+    return low in _RAIL_HINTS or (bool(supply_net) and low == supply_net.lower())
 
 
 def _resolve_dialect(netlist_text: str, dialect: Optional[Dialect]) -> Dialect:
@@ -219,8 +228,20 @@ class FaultPlanService:
                            "confirmed; confirm it in Mapping Review to simulate"))
                 continue
 
-            for spec in self._expand(mode, designator, mode_group, element,
-                                     supply_net):
+            specs = self._expand(mode, designator, mode_group, element,
+                                 supply_net)
+            if not specs:
+                # Nothing left to inject once rail pins are skipped. The mode
+                # stays in the denominator: vanishing would inflate coverage.
+                plan.excluded.append(ExcludedFault(
+                    **base, reason=ExclusionReason.INJECTION_FAILED,
+                    detail=(f"every pin of {designator} is a supply or ground "
+                            "pin, so there is no input or output to hold"
+                            if mech.per_pin else
+                            f"{designator} contributes no nets, so there is "
+                            "nothing to fault")))
+                continue
+            for spec in specs:
                 # Prove the fault actually applies now, while a failure is still
                 # cheap to report -- rather than discovering it mid-campaign.
                 try:
@@ -248,31 +269,35 @@ class FaultPlanService:
 
     def _expand(self, mode: str, designator: str, mode_group: str,
                 element, supply_net: Optional[str]) -> list[InjectionSpec]:
-        """One mode becomes one spec, or one per pin for stuck-at.
+        """One mode becomes one spec, or one per pin.
 
         A stuck-at mode is tabulated for the PART, but a part has many pins and
         the standard does not say which. Expanding across pins is the honest
         reading; the mode's failure rate is shared, which the caller handles by
         attributing the same lambda to each and treating the mode as detected if
-        any pin is.
+        any pin is. Only signal pins are expanded (see `_RAIL_HINTS`).
+
+        Open circuit is expanded the same way on a subcircuit instance (an IC)
+        whose group declares no pin roles: its pin order is its own `.subckt`
+        declaration, so no pin is "the" terminal, and opening pin 0 alone
+        judged the whole mode by whichever pin was listed first. Every pin is
+        tried, rails included -- a lifted supply pin is a real open. A
+        two-terminal part, or a group with declared roles (a thyristor's
+        anode), keeps its single fault.
         """
         mech = mechanism(mode)
-        if not mech.per_pin:
-            return [InjectionSpec(designator=element.designator, mode=mode,
-                                  mode_group=mode_group, supply_net=supply_net,
-                                  params=dict(mech.params))]
-
-        specs: list[InjectionSpec] = []
-        ref = supply_net if mech.needs_supply_net else "0"
-        for idx, node in enumerate(element.nodes):
-            if node == ref:
-                continue                       # degenerate: holding a net at itself
-            if node.lower() in _RAIL_HINTS and mode == "fixed_to_0":
-                continue                       # already at ground
-            specs.append(InjectionSpec(
-                designator=element.designator, mode=mode, mode_group=mode_group,
-                pin=idx, supply_net=supply_net, params=dict(mech.params)))
-        return specs
+        spec_args = dict(designator=element.designator, mode=mode,
+                         mode_group=mode_group, supply_net=supply_net,
+                         params=dict(mech.params))
+        if mech.per_pin:
+            return [InjectionSpec(**spec_args, pin=idx)
+                    for idx, node in enumerate(element.nodes)
+                    if not _is_rail(node, supply_net)]
+        if (mech.rule == RULE_OPEN_TERMINAL and element.ctype == "X"
+                and mode_group not in PIN_ROLES):
+            return [InjectionSpec(**spec_args, pin=idx)
+                    for idx in range(len(element.nodes))]
+        return [InjectionSpec(**spec_args)]
 
     # -- preview --------------------------------------------------------------
 

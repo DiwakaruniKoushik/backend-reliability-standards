@@ -62,16 +62,59 @@ def test_stuck_at_expands_across_signal_pins_only():
     plan = build([comp("c1", "XU1", [("fixed_to_0", 50.0, 10.0)])],
                  supply_net="vcc")
     pins = sorted(f.pin for f in plan.faults)
-    # XU1 pins are [vin, nout, vcc, 0]; pin 3 is ground, so stuck-at-0 there is
-    # already true and is skipped.
-    assert pins == [0, 1, 2]
+    # XU1 pins are [vin, nout, vcc, 0]. Annex A's mode is "input/output fixed
+    # to 0": pin 2 is the supply and pin 3 is ground, neither an input nor an
+    # output, so both are skipped.
+    assert pins == [0, 1]
 
 
-def test_stuck_at_1_skips_the_pin_already_on_the_rail():
+def test_stuck_at_1_skips_the_supply_and_the_ground_pin():
+    """Holding the supply pin at the supply is a self-loop; holding the ground
+    pin at the supply is a supply-to-ground short through the part, not an
+    output stuck at 1."""
     plan = build([comp("c1", "XU1", [("fixed_to_1", 50.0, 10.0)])],
                  supply_net="vcc")
-    # pin 2 IS vcc -- holding it at vcc is a self-loop
-    assert 2 not in [f.pin for f in plan.faults]
+    assert sorted(f.pin for f in plan.faults) == [0, 1]
+
+
+def test_a_supply_pin_is_recognised_by_name_without_a_supply_net():
+    plan = build([comp("c1", "XU1", [("fixed_to_0", 50.0, 10.0)])])
+    assert sorted(f.pin for f in plan.faults) == [0, 1]
+
+
+def test_a_stuck_at_mode_on_a_part_with_only_rail_pins_keeps_its_lambda():
+    """If every pin is a supply or ground pin, nothing is left to hold. The
+    mode must stay in the denominator as an exclusion, not vanish from it."""
+    net = "* rails only\nVCC vcc 0 DC 5\nXP1 vcc 0 LOAD\n.subckt LOAD a b\nR1 a b 1k\n.ends\n.end\n"
+    plan = FaultPlanService().build(
+        document_id="doc1", netlist_text=net, netlist_import_id="imp1",
+        supply_net="vcc",
+        components=[comp("c1", "XP1", [("fixed_to_0", 50.0, 7.0)], group="ic_digital")])
+    assert plan.faults == []
+    [ex] = plan.excluded
+    assert ex.reason is ExclusionReason.INJECTION_FAILED
+    assert ex.lambda_mode == 7.0
+    assert "supply or ground" in ex.detail
+    assert plan.total_lambda == 7.0
+
+
+def test_an_ic_open_circuit_is_tried_on_every_pin():
+    """A subcircuit's pin order is its own .subckt declaration, so no pin is
+    "the" terminal to open. Opening pin 0 alone judged the whole mode by
+    whichever pin happened to be listed first (often the supply)."""
+    plan = build([comp("c1", "XU1", [("open_circuit", 90.0, 9.0)],
+                       group="ic_digital")])
+    assert sorted(f.pin for f in plan.faults) == [0, 1, 2, 3]
+    assert [f.label for f in plan.faults][0] == "XU1:pin0_open_circuit"
+    assert plan.total_lambda == 9.0            # counted once, not 36
+
+
+def test_a_subcircuit_with_declared_pin_roles_still_opens_its_anode_only():
+    """A thyristor modelled as a subcircuit declares its anode, so open circuit
+    keeps meaning "the anode lifts"."""
+    plan = build([comp("c1", "XU1", [("open_circuit", 100.0, 5.0)],
+                       group="thyristor")])
+    assert [f.label for f in plan.faults] == ["XU1:open_circuit"]
 
 
 # ---- exclusions, each with its own reason -----------------------------------
@@ -144,22 +187,22 @@ def test_the_examinable_share_is_reported_alongside_the_plan():
 
 
 def test_per_pin_expansion_does_not_multiply_the_lambda():
-    """Three pins share ONE tabulated mode.
+    """Two signal pins share ONE tabulated mode.
 
     Annex A gives that mode a single failure rate for the part. Summing it per
-    fault would treble it in the denominator and quietly deflate coverage.
+    fault would double it in the denominator and quietly deflate coverage.
     """
     plan = build([comp("c1", "XU1", [("fixed_to_0", 100.0, 9.0)])],
                  supply_net="vcc")
-    assert len(plan.faults) == 3
+    assert len(plan.faults) == 2
     assert all(f.lambda_mode == 9.0 for f in plan.faults)
-    assert plan.total_lambda == 9.0            # counted once, not 27
+    assert plan.total_lambda == 9.0            # counted once, not 18
     assert plan.injectable_lambda == 9.0
 
 
 def test_a_mode_split_across_pins_and_one_excluded_mode_still_totals_correctly():
     """Mixing per-pin expansion with an exclusion is where a naive sum breaks."""
-    plan = build([comp("c1", "XU1", [("fixed_to_0", 50.0, 9.0),     # 3 pins
+    plan = build([comp("c1", "XU1", [("fixed_to_0", 50.0, 9.0),     # 2 pins
                                      ("no_display", 50.0, 9.0)])],  # excluded
                  supply_net="vcc")
     assert plan.injectable_lambda == 9.0

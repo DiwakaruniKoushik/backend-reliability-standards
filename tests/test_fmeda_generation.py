@@ -296,3 +296,69 @@ def test_a_failed_simulation_is_not_confused_with_never_attempted():
     assert row.simulated is False
     assert "convergence failure at t=1.2ms" in row.local_effect
     assert "not simulated" not in row.local_effect.lower()
+
+
+def test_a_stored_failed_run_shows_its_own_error():
+    """A campaign stores a failed run's error in `reasons` (FaultRunResult has
+    no `error` field), so the text must read it from there rather than fall
+    back to the bare status word."""
+    comps = [comp("c1", "D1", 20.0, [("open_circuit", 100.0, 20.0)])]
+    run = {"id": "run1", "runs": [
+        {"designator": "D1", "mode": "open_circuit", "status": "failed",
+         "reasons": ["timestep too small at t=0.4ms"]},
+    ]}
+    row = FmedaSheetService().generate("doc1", comps, EFFECTS[:1], run).rows[0]
+    assert "timestep too small at t=0.4ms" in row.local_effect
+
+
+# ---- one mode, several pins -------------------------------------------------
+# The plan expands an IC's stuck-at and open-circuit modes to one fault per
+# pin (fault_plan_service._expand). The campaign's own coverage credits the
+# mode as detected if ANY pin is (FaultSimulationService._tally); the sheet
+# must read the same verdict, whatever order the pins' runs are stored in.
+
+def _pin_run(pin, *, status="ok", detected=False, reasons=()):
+    return {"designator": "XU1", "mode": "fixed_to_0",
+            "label": f"XU1:pin{pin}_fixed_to_0", "status": status,
+            "detected": detected, "reasons": list(reasons)}
+
+
+def _ic_row(runs):
+    comps = [comp("c1", "XU1", 10.0, [("fixed_to_0", 50.0, 5.0)])]
+    run = {"id": "run1", "runs": runs}
+    return FmedaSheetService().generate("doc1", comps, EFFECTS[:1], run).rows[0]
+
+
+def test_a_per_pin_mode_is_detected_when_any_pin_is():
+    """Pin 0 detected, pin 2 did not. The sheet used to keep only the LAST
+    pin's run and read "not detected" for a mode the coverage counted."""
+    row = _ic_row([_pin_run(0, detected=True, reasons=["dc out of band on v(a)"]),
+                   _pin_run(2)])
+    assert row.simulated is True
+    assert row.simulation_detected is True
+    assert "detected on pin 0: dc out of band on v(a)" in row.local_effect
+    assert "not detected on pin 2" in row.local_effect
+
+
+def test_a_per_pin_mode_detected_on_no_pin_says_which_pins_were_tried():
+    row = _ic_row([_pin_run(0), _pin_run(2)])
+    assert row.simulated is True
+    assert row.simulation_detected is False
+    assert "not detected on pins 0, 2" in row.local_effect
+
+
+def test_a_failed_pin_does_not_hide_a_detection_on_another():
+    row = _ic_row([_pin_run(0, detected=True, reasons=["pp out of band on v(a)"]),
+                   _pin_run(2, status="failed", reasons=["convergence failure"])])
+    assert row.simulated is True
+    assert row.simulation_detected is True
+    assert "no result on pin 2: convergence failure" in row.local_effect
+
+
+def test_a_per_pin_mode_with_every_pin_failed_is_an_attempt_not_a_verdict():
+    row = _ic_row([_pin_run(0, status="failed", reasons=["convergence failure"]),
+                   _pin_run(2, status="failed", reasons=["timestep too small"])])
+    assert row.simulated is False
+    assert row.simulation_detected is None
+    assert "simulation attempted but produced no result" in row.local_effect
+    assert "pin 0: convergence failure" in row.local_effect

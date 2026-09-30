@@ -70,6 +70,7 @@ THE QUANTITY MULTIPLIER (F1.2)
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -267,22 +268,73 @@ class FmedaSheetService:
         accepted structural limitation. Discarding the entry here would
         collapse both into the same "not simulated" text and hide that
         difference from a safety reviewer.
+
+        One mode can have SEVERAL runs: the plan expands an IC's stuck-at and
+        open-circuit modes to one fault per pin. They are gathered before a
+        verdict is drawn, and the mode reads as detected if any pin detected
+        it -- the same rule as the campaign's own coverage
+        (FaultSimulationService._tally). Keeping only the last pin's run let
+        the sheet say "not detected" for a mode the coverage counted.
         """
-        out: dict[tuple[str, str], dict[str, Any]] = {}
+        grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
         for r in (run or {}).get("runs") or []:
             key = (str(r.get("designator", "")).lower(), r.get("mode", ""))
-            if r.get("status") == "ok":
-                reasons = r.get("reasons") or []
-                out[key] = {
-                    "ok": True,
+            grouped.setdefault(key, []).append(r)
+        return {key: _observe(runs) for key, runs in grouped.items()}
+
+
+_PIN_IN_LABEL = re.compile(r":pin(\d+)_")
+
+
+def _failure_detail(r: dict[str, Any]) -> str:
+    """Why a run produced no result. A campaign stores the simulator's error
+    as the run's first reason (FaultRunResult has no `error` field)."""
+    reasons = r.get("reasons") or []
+    return (r.get("error") or (reasons[0] if reasons else "")
+            or r.get("status") or "unknown error")
+
+
+def _pins(runs: list[dict[str, Any]]) -> str:
+    """"pin 2" or "pins 0, 2", read from the fault labels (`XU1:pin2_...`)."""
+    nums = []
+    for r in runs:
+        m = _PIN_IN_LABEL.search(str(r.get("label", "")))
+        nums.append(m.group(1) if m else "?")
+    return ("pin " if len(nums) == 1 else "pins ") + ", ".join(nums)
+
+
+def _observe(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """One mode's verdict from all of its runs."""
+    ok_runs = [r for r in runs if r.get("status") == "ok"]
+    if len(runs) == 1:
+        r = runs[0]
+        if ok_runs:
+            reasons = r.get("reasons") or []
+            return {"ok": True,
                     "text": reasons[0] if reasons else "simulated",
-                    "detected": bool(r.get("detected")),
-                }
-            else:
-                detail = r.get("error") or r.get("status") or "unknown error"
-                out[key] = {
-                    "ok": False,
-                    "text": f"simulation attempted but produced no result: {detail}",
-                    "detected": None,
-                }
-        return out
+                    "detected": bool(r.get("detected"))}
+        return {"ok": False,
+                "text": ("simulation attempted but produced no result: "
+                         f"{_failure_detail(r)}"),
+                "detected": None}
+
+    failed = [r for r in runs if r.get("status") != "ok"]
+    if not ok_runs:
+        return {"ok": False,
+                "text": ("simulation attempted but produced no result: "
+                         + "; ".join(f"{_pins([r])}: {_failure_detail(r)}"
+                                     for r in failed)),
+                "detected": None}
+
+    hits = [r for r in ok_runs if r.get("detected")]
+    misses = [r for r in ok_runs if not r.get("detected")]
+    parts: list[str] = []
+    if hits:
+        reasons = hits[0].get("reasons") or []
+        parts.append(f"detected on {_pins(hits)}: "
+                     f"{reasons[0] if reasons else 'simulated'}")
+    if misses:
+        parts.append(f"not detected on {_pins(misses)}")
+    parts.extend(f"no result on {_pins([r])}: {_failure_detail(r)}"
+                 for r in failed)
+    return {"ok": True, "text": "; ".join(parts), "detected": bool(hits)}
