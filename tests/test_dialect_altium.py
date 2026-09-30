@@ -107,6 +107,19 @@ def test_request_outputs_probes_a_diode_current_as_its_id_parameter():
     assert "i(D1)" not in out
 
 
+def test_a_behavioural_source_current_is_probed_under_its_schematic_name():
+    """Altium prefixes B onto a behavioural source like any other letter
+    (B1 -> BB1). On a real Altium install `.PROBE {i(BB1)}` wrote nothing,
+    while `.PROBE {i(B1)}` wrote `i(b1)` (verified 2026-09-30)."""
+    d = AltiumDialect()
+    assert d.to_schematic("BB1") == "B1"
+    deck = ALTIUM.replace("VV W 0", "BB1 X 0 V=V(W)*2\nVV W 0")
+    out = d.request_outputs(
+        deck, [MeasurementSignal(kind="i", a="BB1", device="BB1")])
+    assert "{i(B1)}" in out
+    assert "i(BB1)" not in out
+
+
 def test_an_led_is_recognised_as_a_diode_by_its_card_letter():
     """An LED designated LED1 is the card DLED1: its schematic name has no D,
     so the diode is recognised by the card's SPICE letter."""

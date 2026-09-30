@@ -52,8 +52,9 @@ from app.engine.injection import strip_simulation_directives
 from app.engine.injection.netlist import normalize_designator, parse_cards
 
 #: Device-type letters SPICE encodes in the first character of a designator
-#: (mirrors afsp/parse.py's `_KINDS` keys).
-_DEVICE_LETTERS = frozenset("RLCVIQDMJXEGFHKS")
+#: (mirrors afsp/parse.py's `_KINDS` keys, plus B: Altium prefixes a
+#: behavioural source like any other, B1 -> BB1, and probes it as i(B1)).
+_DEVICE_LETTERS = frozenset("RLCVIQDMJXEGFHKSB")
 
 #: Markers only an Altium export writes.
 _MARKERS = (
