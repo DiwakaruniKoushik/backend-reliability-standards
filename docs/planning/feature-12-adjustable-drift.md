@@ -1,6 +1,6 @@
 # Feature 12 — Adjustable drift size
 
-**Status:** 🟡 Spec, awaiting approval (2026-09-30). Branch `feature/pin-rows-drift`, after feature 11.
+**Status:** 🟢 Implemented (backend + frontend), verified against real LTspice (2026-10-01). Branch `feature/pin-rows-drift`, after feature 11. Not pushed.
 
 ## 1. Intent (what was asked)
 
@@ -104,3 +104,12 @@ User choices (2026-09-30):
 **Live and browser**
 - An LTspice run of a resistor drift at −20%: the faulted deck shows value × 0.8.
 - In the browser: set the campaign value to −20% and override one part to +30%; the labels, the run and the FMEDA text match.
+
+**Results (2026-10-01)**
+- **Backend and frontend:** suite and unit results as in feature 11 §8.
+- **LTspice:** at a campaign value of −20%, R1 (1 kΩ) becomes 800 Ω. Its FMEDA row reads "at -20% drift: DC shift on v(c): 3.327 -> 4.015".
+- **The final review's fix wave:**
+  - selection now matches labels without their `[…]` parameters, on the server (`restrict_to`) as well as the client;
+  - `loadPlan` applies only the latest response, and Start is disabled while a plan is building;
+  - an invalid override's 422 names the part (D5).
+- **Browser check:** pending, as in feature 11.

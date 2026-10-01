@@ -30,8 +30,8 @@ _Last updated: 2026-09-29_
 | 8 | BOM upload pre-fills everything up to the failure modes | 🟢 Implemented (backend + frontend) | [feature-08-bom-prefill.md](feature-08-bom-prefill.md) |
 | 9 | Failure modes from the part type, before λ (new step order) | 🟢 Implemented (backend + frontend) | [feature-09-modes-from-type.md](feature-09-modes-from-type.md) |
 | 10 | Operating-point backfill from the golden run | 🟢 Implemented (backend + frontend), verified against real LTspice and real Altium runs | [feature-10-golden-run-backfill.md](feature-10-golden-run-backfill.md) |
-| 11 | Failure-mode rows for each pin of an IC | 🟡 Spec, awaiting approval | [feature-11-ic-pin-rows.md](feature-11-ic-pin-rows.md) |
-| 12 | Adjustable drift size (−99 … +99 %) | 🟡 Spec, awaiting approval | [feature-12-adjustable-drift.md](feature-12-adjustable-drift.md) |
+| 11 | Failure-mode rows for each pin of an IC | 🟢 Implemented (backend + frontend), verified against LTspice and the PMIC Altium netlist; browser check pending | [feature-11-ic-pin-rows.md](feature-11-ic-pin-rows.md) |
+| 12 | Adjustable drift size (−99 … +99 %) | 🟢 Implemented (backend + frontend), verified against LTspice; browser check pending | [feature-12-adjustable-drift.md](feature-12-adjustable-drift.md) |
 
 ### Implementation notes (what landed where)
 - **Feature 3 (Excel):** `app/services/fmeda_export.py` + `GET .../fmeda/export`; frontend `exportSheet` in `lib/api/fmedaSheet.ts`, Export menu on `FmedaSheetPhase.tsx`, Export button on `FmedaMetricsPhase.tsx`. Tests: `tests/test_fmeda_export.py`.

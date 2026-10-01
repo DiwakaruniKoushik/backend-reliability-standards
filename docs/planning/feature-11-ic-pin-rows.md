@@ -1,6 +1,6 @@
 # Feature 11 — Failure-mode rows for each pin of an IC
 
-**Status:** 🟡 Spec, awaiting approval (2026-09-30). Branch `feature/pin-rows-drift`, stacked on `feature/golden-backfill` (66461ec).
+**Status:** 🟢 Implemented (backend + frontend), verified against real LTspice and the PMIC Altium netlist (2026-10-01). Branch `feature/pin-rows-drift`, stacked on `feature/golden-backfill` (66461ec). Not pushed.
 
 ## 1. Intent (what was asked)
 
@@ -58,6 +58,8 @@ User choices (2026-09-30):
 - **D10 — Pins come from the stored netlist.** The generate route loads the document's netlist import and computes the pin sets. A document with no netlist (the standards path) keeps part-level rows.
 - **D11 — The Failure modes step stays part-level.** It shows the standard's split; per-pin rows are an FMEDA-sheet view.
 - **D12 — Older campaigns.** A pin row with no matching pin run reads "not simulated in the last campaign". Re-running the campaign fills it. A run made before 66461ec opened only pin 0 for open circuit, so only that pin's row is filled.
+  - How: a pinless `open_circuit` run maps to pin 0 when the part has pin sets.
+  - The run list's coverage figure (`reweight`) has no netlist, so it cannot know the pin count of such an old run. It still credits the old run's open circuit with the mode's full λ. For a campaign made before 66461ec, the run list can therefore read higher than the sheet until the campaign is re-run. New campaigns agree.
 
 ## 4. Worked example: OP2177_1 (PMIC netlist, E2/E3, λ = 5.04 FIT)
 
@@ -109,7 +111,8 @@ LDO_1 (`XLDO_1 L1 L2 L3 0 L1`) has rails L1 (12 V, `VV_Batt`) and 0, and signal 
 **Frontend**
 - `types/fmedaSheet.ts` (and `types/fmeda.ts` where the row type is shared): `pin`, `pinNet`.
 - `components/reliability-standards/FmedaSheetPhase.tsx`: group key `componentId|failureMode|pin`, and a pin label in the mode header.
-- `components/fmeda/FMEDAFormSheetTab.tsx`: a Pin column in the table view.
+- `lib/fmeda/grouping.ts` (new): the grouping, moved out of `FmedaSheetPhase.tsx` and unit-tested.
+- `components/fmeda/FMEDAFormSheetTab.tsx` is NOT changed. It renders the separate FMEDA module's components, not reliability-standards `FmedaRow`s (corrected 2026-10-01).
 
 ## 6. Edge cases
 
@@ -141,3 +144,22 @@ LDO_1 (`XLDO_1 L1 L2 L3 0 L1`) has rails L1 (12 V, `VV_Batt`) and 0, and signal 
 - The PMIC plan through the Altium dialect.
 - An LTspice run of the demo IC.
 - The FMEDA regenerated in the browser: OP2177_1 shows 11 mode rows summing to 5.04 FIT.
+
+**Results (2026-10-01)**
+- **Backend suite:** 14 failed (the pre-existing taxonomy baseline), 4168 passed.
+- **Frontend:** unit 136/136; tsc and eslint clean.
+- **PMIC netlist** (Altium dialect, document supply net L1):
+  - OP2177_1 has 11 pin faults that sum to 5.04 FIT, and stuck at 1 is held at N4 (+5 V);
+  - LDO_1 has 9 faults, held at L1.
+- **LTspice demo campaign:**
+  - each IC pin row carries its own verdict (open circuit is detected on pins 0 and 1, not on pin 2);
+  - the sheet's λ total equals the plan total.
+- **Reviews:** every task review was clean, and a final whole-branch review led to one fix wave (`781519f`, `d27f9c9`):
+  - a stale plan could drop drift faults;
+  - ReqIF IDs had changed;
+  - newly injectable faults were not selected;
+  - D12's pin-0 mapping was missing;
+  - standards documents got pin rows.
+- **Browser check:** pending. The local test servers still run `feature/golden-backfill`.
+- **Real-Altium tests:** the three on this machine currently hang. The pre-branch code hangs the same way, so the Altium install is stuck, probably on a startup dialog; it is not this feature.
+- **Known limit (D7 as written):** a top-level DC source used as a stimulus (e.g. `Vin in 0 2.5`) makes its net a rail. An IC input driven only by it gets no stuck-at rows.
