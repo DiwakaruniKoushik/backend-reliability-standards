@@ -233,6 +233,18 @@ def test_drift_on_a_part_with_no_numeric_value_fails_loudly():
         apply_fault(NET, InjectionSpec(designator="D1", mode="drift"))
 
 
+def test_drift_at_the_range_ends_gives_a_valid_value():
+    """Feature 12's whole range, -99% and +99%, must still land on a value
+    that is a valid part (never zero or negative)."""
+    net = "* t\nV1 a 0 1\nR1 a 0 10k\n.end\n"
+    low = apply_fault(net, InjectionSpec(designator="R1", mode="drift",
+                                         params={"pct": -99.0}))
+    high = apply_fault(net, InjectionSpec(designator="R1", mode="drift",
+                                          params={"pct": 99.0}))
+    assert "R1 a 0 100" in low            # 10k x 0.01
+    assert "R1 a 0 19900" in high         # 10k x 1.99
+
+
 def test_stuck_at_0_holds_an_undriven_net_with_an_ideal_source():
     out = apply_fault(NET, InjectionSpec(designator="XU1", mode="fixed_to_0", pin=1))
     assert "Vflt_XU1_nout nout 0 DC 0" in out

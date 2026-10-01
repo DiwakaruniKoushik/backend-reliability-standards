@@ -88,6 +88,34 @@ COMPONENTS = [
 ]
 
 
+# A second, separate document for the adjustable-drift tests (feature 12): a
+# plain resistor whose only mode is `drift`. Kept apart from DOC_ID/COMPONENTS
+# above because those assert an EXACT set of planned faults and an exact
+# lambda accounting -- adding a drift-capable row there would change both.
+DOC2_ID = "6a1f0d50deffe78f6ae2ad9c"
+
+NET2 = """* drift doc
+VCC vcc 0 DC 5
+R1 vcc nout 10k
+Rload nout 0 10k
+.tran 1u 1m
+.end
+"""
+
+COMPONENTS2 = [
+    {
+        "_id": "c-r1", "documentId": DOC2_ID, "projectId": PROJECT_ID,
+        "name": "R1", "mappingConfirmed": True, "status": "computed", "order": 0,
+        "request": {}, "breakdown": {
+            "modes": [{"mode": "drift", "label": "Drift",
+                       "percent": 100.0, "lambda_mode": 20.0}],
+            "modes_detail": {"status": "computed",
+                             "mode_group": "a7_resistor_metal_film"},
+        },
+    },
+]
+
+
 TEST_DB = "slikworks_fault_sim_test"
 
 
@@ -167,6 +195,23 @@ def client(mongo_url):
             "createdAt": "2026-08-05T00:00:00+00:00",
         })
 
+        await db.reliability_documents.insert_one({
+            "_id": ObjectId(DOC2_ID), "projectId": PROJECT_ID, "name": "Drift doc",
+            "baseNorm": "IEC62380", "operatingNorm": "IEC61709",
+            "modesNorm": "IEC61709", "environment": "E2", "status": "draft",
+            "version": 1,
+        })
+        await db.reliability_components.insert_many(COMPONENTS2)
+        await db.netlist_imports.insert_one({
+            "documentId": DOC2_ID, "projectId": PROJECT_ID, "filename": "drift.net",
+            "content": NET2,
+            "contentSha256": hashlib.sha256(NET2.encode()).hexdigest(),
+            "encoding": "utf-8", "sizeBytes": len(NET2.encode()),
+            "importedBy": FAKE_USER["email"], "statistics": {}, "skipped": [],
+            "warnings": [], "createdComponentIds": [],
+            "createdAt": "2026-08-05T00:00:00+00:00",
+        })
+
     asyncio.run(seed())
 
     with TestClient(app) as c:
@@ -175,6 +220,7 @@ def client(mongo_url):
 
 
 BASE = f"/api/v1/reliability-standards/{DOC_ID}"
+BASE2 = f"/api/v1/reliability-standards/{DOC2_ID}"
 
 
 # ---- capability -------------------------------------------------------------
@@ -230,6 +276,49 @@ def test_confirmation_can_be_waived_by_query(client):
     r = client.post(f"{BASE}/simulation/plan?require_confirmed=false")
     labels = sorted(f["label"] for f in r.json()["faults"])
     assert "Rload:open_circuit" in labels
+
+
+# ---- the adjustable drift size (feature 12) ----------------------------------
+
+def test_drift_pct_in_the_body_changes_the_fault_label(client):
+    r = client.post(f"{BASE2}/simulation/plan", json={"driftPct": -20})
+    assert r.status_code == 200, r.text
+    labels = [f["label"] for f in r.json()["faults"]]
+    assert labels == ["R1:drift[pct=-20]"]
+
+
+def test_the_query_form_still_works_with_no_body(client):
+    r = client.post(f"{BASE2}/simulation/plan?supply_net=vcc")
+    assert r.status_code == 200, r.text
+    labels = [f["label"] for f in r.json()["faults"]]
+    assert labels == ["R1:drift[pct=50]"]
+
+
+def test_a_zero_drift_pct_is_rejected(client):
+    r = client.post(f"{BASE2}/simulation/plan", json={"driftPct": 0})
+    assert r.status_code == 422
+    assert "-99 and +99" in r.text
+
+
+def test_an_out_of_range_override_is_rejected(client):
+    r = client.post(f"{BASE2}/simulation/plan",
+                    json={"driftOverrides": {"c-r1": 100}})
+    assert r.status_code == 422
+    assert "-99 and +99" in r.text
+
+
+def test_the_run_stores_the_drift_settings(client):
+    r = client.post(f"{BASE2}/simulation", json={
+        "tsettle": 5e-4,
+        "signals": [{"kind": "v", "a": "nout"}],
+        "driftPct": -20,
+        "driftOverrides": {"c-r1": 30},
+    })
+    assert r.status_code == 202, r.text
+    run_id = r.json()["id"]
+    got = client.get(f"/api/v1/simulations/{run_id}").json()
+    assert got["settings"]["driftPct"] == -20
+    assert got["settings"]["driftOverrides"] == {"c-r1": 30}
 
 
 # ---- preview ----------------------------------------------------------------

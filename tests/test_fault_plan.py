@@ -135,6 +135,26 @@ def test_a_subcircuit_with_declared_pin_roles_still_opens_its_anode_only():
     assert [f.label for f in plan.faults] == ["XU1:open_circuit"]
 
 
+# ---- the adjustable drift size (feature 12) ---------------------------------
+
+def test_the_campaign_drift_size_goes_into_the_fault_and_its_label():
+    plan = build([comp("c1", "R1", [("drift", 100.0, 5.0)])], drift_pct=-20.0)
+    [f] = plan.faults
+    assert f.params == {"pct": -20.0}
+    assert f.label == "R1:drift[pct=-20]"
+
+
+def test_a_per_part_override_wins_over_the_campaign_value():
+    plan = build([comp("c1", "R1", [("drift", 100.0, 5.0)])],
+                 drift_pct=-20.0, drift_overrides={"c1": 30.0})
+    assert plan.faults[0].params == {"pct": 30.0}
+
+
+def test_an_override_for_an_unknown_part_is_ignored():
+    plan = build([comp("c1", "R1", [("drift", 100.0, 5.0)])], drift_overrides={"gone": 10.0})
+    assert plan.faults[0].params == {"pct": 50.0}
+
+
 # ---- exclusions, each with its own reason -----------------------------------
 
 def test_a_mode_with_no_circuit_meaning_is_excluded_but_keeps_its_lambda():

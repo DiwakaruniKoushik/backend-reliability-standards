@@ -26,7 +26,7 @@ import asyncio
 import logging
 from typing import Annotated, Any, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, status
 
 from app.config import settings
 from app.deps import get_db, verify_supabase_token
@@ -38,6 +38,7 @@ from app.engine.injection import (
 )
 from app.models.fault_simulation import (
     FaultPlan,
+    PlanSettings,
     SimulationRequest,
     SimulationState,
 )
@@ -308,16 +309,31 @@ async def build_plan(
     user: Annotated[dict, Depends(verify_supabase_token)],
     supply_net: str | None = None,
     require_confirmed: bool = True,
+    settings: Annotated[PlanSettings | None, Body()] = None,
     db=Depends(get_db),
 ) -> FaultPlan:
+    """Plan a campaign, from a JSON body (the frontend's shape) or from the
+    older query parameters -- kept working for callers that predate them.
+
+    When a body is sent it wins outright, field by field, rather than being
+    merged with the query string: `PlanSettings` already defaults every field
+    to the same value the query parameters do, so a caller sending one shape
+    never has to reason about the other.
+    """
     _doc, netlist, import_id = await _load_context(db, document_id)
     components, pending = effective_components(
         await ReliabilityComponentRepo(db).list_by_document(document_id),
         environment=_doc.get("environment"), modes_norm=_doc.get("modesNorm", "Custom"))
+    resolved_supply_net = settings.supply_net if settings is not None else supply_net
+    resolved_require_confirmed = (
+        settings.require_confirmed if settings is not None else require_confirmed)
+    drift_pct = settings.drift_pct if settings is not None else 50.0
+    drift_overrides = settings.drift_overrides if settings is not None else {}
     plan = _PLANNER.build(
         document_id=document_id, components=components, netlist_text=netlist,
-        netlist_import_id=import_id, supply_net=supply_net,
-        require_confirmed=require_confirmed,
+        netlist_import_id=import_id, supply_net=resolved_supply_net,
+        require_confirmed=resolved_require_confirmed,
+        drift_pct=drift_pct, drift_overrides=drift_overrides,
     )
     plan.pending_modes = pending
     return plan
@@ -459,6 +475,7 @@ async def start_simulation(
             document_id=document_id, components=components, netlist_text=netlist,
             netlist_import_id=import_id, supply_net=request.supply_net,
             require_confirmed=request.require_confirmed,
+            drift_pct=request.drift_pct, drift_overrides=request.drift_overrides,
         )
         plan.pending_modes = pending
         if not plan.faults:
@@ -530,6 +547,11 @@ async def start_simulation(
             "tran": tran,
             "tsettle": request.tsettle,
             "supplyNet": request.supply_net,
+            #: The drift size that produced these faults' params (feature 12,
+            #: D4), so a restored page shows the same values it was planned
+            #: with rather than always falling back to +50%.
+            "driftPct": request.drift_pct,
+            "driftOverrides": request.drift_overrides,
             "faults": [f.label for f in plan.faults],
             "thresholds": request.thresholds or {},
             #: The choice, and what it resolved to. Both are kept: `simulator`

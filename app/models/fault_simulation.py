@@ -30,6 +30,17 @@ from typing import Any, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
+def _check_drift_pct(pct: float) -> float:
+    """The shared drift-size rule (feature 12, D1/D2): -99 <= pct <= 99, and
+    never 0 -- a 0% "drift" would leave the circuit unchanged and read as
+    "not detected" rather than as a mode nobody examined. Shared by
+    `SimulationRequest` and `PlanSettings` so the campaign value and every
+    per-part override are held to the same range."""
+    if pct == 0 or not (-99 <= pct <= 99):
+        raise ValueError("drift must be between -99 and +99 %, and not 0")
+    return pct
+
+
 class ExclusionReason(str, Enum):
     """Why a tabulated failure mode produced no runnable fault.
 
@@ -229,6 +240,36 @@ class MeasurementSignal(BaseModel):
         return f"i({self.device or self.a})"
 
 
+class PlanSettings(BaseModel):
+    """Body for `POST .../simulation/plan` (feature 12, D4).
+
+    The route also keeps its existing query parameters for older callers.
+    Every field here is optional and defaults to the query parameters' own
+    defaults, so a caller that sends a body wins field-by-field over the
+    query string, and a caller that sends neither gets the old behaviour.
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    supply_net: Optional[str] = Field(None, alias="supplyNet")
+    require_confirmed: bool = Field(True, alias="requireConfirmed")
+    drift_pct: float = Field(50.0, alias="driftPct")
+    drift_overrides: dict[str, float] = Field(default_factory=dict,
+                                              alias="driftOverrides")
+
+    @field_validator("drift_pct")
+    @classmethod
+    def _drift_pct_in_range(cls, v: float) -> float:
+        return _check_drift_pct(v)
+
+    @field_validator("drift_overrides")
+    @classmethod
+    def _drift_overrides_in_range(cls, v: dict[str, float]) -> dict[str, float]:
+        for pct in v.values():
+            _check_drift_pct(pct)
+        return v
+
+
 class SimulationRequest(BaseModel):
     """Everything a campaign needs that is not already on the document."""
 
@@ -269,6 +310,29 @@ class SimulationRequest(BaseModel):
     #: would rise every time the user ran fewer faults.
     faults: Optional[list[str]] = None
     thresholds: dict[str, float] = Field(default_factory=dict)
+    #: The campaign's drift size (feature 12, D1): written into every `drift`
+    #: fault's `params["pct"]` by the planner. Defaults to +50, the value the
+    #: campaign always used before this field existed, so behaviour is
+    #: unchanged until someone edits it.
+    drift_pct: float = Field(50.0, alias="driftPct")
+    #: Per-part overrides (D2), keyed by component id. A part with no entry
+    #: uses `drift_pct`; an entry for a part that has no `drift` mode, or that
+    #: no longer exists, is simply never looked up (the planner is keyed by
+    #: component id too).
+    drift_overrides: dict[str, float] = Field(default_factory=dict,
+                                              alias="driftOverrides")
+
+    @field_validator("drift_pct")
+    @classmethod
+    def _drift_pct_in_range(cls, v: float) -> float:
+        return _check_drift_pct(v)
+
+    @field_validator("drift_overrides")
+    @classmethod
+    def _drift_overrides_in_range(cls, v: dict[str, float]) -> dict[str, float]:
+        for pct in v.values():
+            _check_drift_pct(pct)
+        return v
 
     @field_validator("signals")
     @classmethod

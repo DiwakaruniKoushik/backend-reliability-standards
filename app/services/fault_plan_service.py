@@ -38,6 +38,7 @@ from app.engine.injection import (
     mechanism,
 )
 from app.engine.injection.netlist import Inventory, parse_cards
+from app.engine.injection.recipes import RULE_VALUE_DRIFT
 from app.models.fault_simulation import (
     ExcludedFault,
     ExclusionReason,
@@ -127,11 +128,14 @@ class FaultPlanService:
         supply_net: Optional[str] = None,
         require_confirmed: bool = True,
         dialect: Optional[Dialect] = None,
+        drift_pct: float = 50.0,
+        drift_overrides: dict[str, float] | None = None,
     ) -> FaultPlan:
         resolved_dialect = _resolve_dialect(netlist_text, dialect)
         netlist, removed = resolved_dialect.strip_analyses(netlist_text)
         inventory = build_inventory(netlist)
         rails = supply_rails(parse_cards(netlist), supply_net)
+        overrides = drift_overrides or {}
 
         plan = FaultPlan(
             documentId=document_id,
@@ -148,6 +152,7 @@ class FaultPlanService:
             self._plan_component(
                 plan, comp, netlist, inventory, resolved_dialect, rails,
                 supply_net=supply_net, require_confirmed=require_confirmed,
+                drift_pct=drift_pct, drift_overrides=overrides,
             )
 
         # Totals are summed over DISTINCT (component, mode) pairs, not over
@@ -175,6 +180,8 @@ class FaultPlanService:
         *,
         supply_net: Optional[str],
         require_confirmed: bool,
+        drift_pct: float,
+        drift_overrides: dict[str, float],
     ) -> None:
         comp_id = str(comp.get("id", ""))
         designator = (comp.get("name") or "").strip()
@@ -229,6 +236,15 @@ class FaultPlanService:
                            "confirmed; confirm it in Mapping Review to simulate"))
                 continue
 
+            # The campaign's drift size, or this part's override when it has
+            # one (feature 12, D3): written into the fault's own params so the
+            # label carries it (`R1:drift[pct=-20]`) and injection needs no
+            # change -- rules.py already reads `params["pct"]`. Only a `drift`
+            # mode is adjustable (D8); every other mode's params pass through.
+            params = dict(mech.params)
+            if mech.rule == RULE_VALUE_DRIFT:
+                params["pct"] = drift_overrides.get(comp_id, drift_pct)
+
             targets = pin_targets(mode, element, mode_group, rails)
 
             if targets is None:
@@ -236,7 +252,7 @@ class FaultPlanService:
                 self._inject_one(
                     plan, netlist, comp_id, designator, mode, mode_group,
                     element, pin=None, pin_count=None, lam=lam,
-                    supply_net=supply_net, params=dict(mech.params))
+                    supply_net=supply_net, params=dict(params))
                 continue
 
             if not targets:
@@ -263,7 +279,7 @@ class FaultPlanService:
                 self._inject_one(
                     plan, netlist, comp_id, designator, mode, mode_group,
                     element, pin=target.pin, pin_count=len(targets),
-                    lam=share, supply_net=rail, params=dict(mech.params))
+                    lam=share, supply_net=rail, params=dict(params))
 
     def _inject_one(
         self, plan: FaultPlan, netlist: str, comp_id: str, designator: str,
