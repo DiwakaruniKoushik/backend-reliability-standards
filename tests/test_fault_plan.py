@@ -269,6 +269,20 @@ def test_restricting_a_plan_keeps_the_denominator_whole():
     assert dropped.reason is ExclusionReason.NOT_SELECTED
 
 
+def test_restricting_a_drift_fault_ignores_a_stale_pct_in_the_label():
+    """A drift label carries its pct (`R1:drift[pct=-20]`). A stale selection
+    -- built against an earlier drift size -- must still keep the fault: the
+    match is on the fault that was picked, not on the pct it had then.
+    """
+    plan = build([comp("c1", "R1", [("drift", 100.0, 5.0)])], drift_pct=-20.0)
+    assert plan.faults[0].label == "R1:drift[pct=-20]"
+
+    FaultPlanService.restrict_to(plan, ["R1:drift[pct=50]"])
+    assert [f.label for f in plan.faults] == ["R1:drift[pct=-20]"]
+    assert plan.injectable_lambda == 5.0
+    assert plan.excluded_lambda == 0.0
+
+
 def test_restricting_to_nothing_leaves_the_plan_alone():
     """An empty selection means 'everything', not 'nothing'."""
     plan = build([comp("c1", "R1", [("open_circuit", 100.0, 30.0)])])

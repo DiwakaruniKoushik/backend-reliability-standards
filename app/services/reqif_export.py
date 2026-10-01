@@ -175,7 +175,8 @@ def build_reqif(rows: list[FmedaRow],
         # and the title whenever the row carries one.
         pin_suffix = _UNIT + str(row.pin) if row.pin is not None else ""
         fm_key = component + _UNIT + mode + pin_suffix
-        fm_id = _guid("fm", component, mode, str(row.pin) if row.pin is not None else "")
+        fm_id = (_guid("fm", component, mode, str(row.pin))
+                 if row.pin is not None else _guid("fm", component, mode))
         if fm_key not in fm_objects:
             title = f"{component}: {mode}" if component and mode else (component or mode)
             if row.pin is not None:

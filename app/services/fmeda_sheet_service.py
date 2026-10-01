@@ -124,7 +124,7 @@ class FmedaSheetService:
                 "of materials on the Components step")
             return sheet
 
-        by_fault = self._index_simulation(run)
+        by_fault = self._index_simulation(run, pin_sets)
         number = 0
         # Components in the sheet but not yet analysed, by reason. Named, not
         # just counted: "9 of 12" tells a reviewer the sheet is partial, but
@@ -291,7 +291,10 @@ class FmedaSheetService:
         return sheet
 
     @staticmethod
-    def _index_simulation(run: Optional[dict[str, Any]]) -> dict:
+    def _index_simulation(
+        run: Optional[dict[str, Any]],
+        pin_sets: Optional[dict[tuple[str, str], list]] = None,
+    ) -> dict:
         """(designator, mode) -> what the campaign observed or attempted, for
         a part-level row; ALSO (designator, mode, pin) -> the same, for one
         pin's own row (feature 11).
@@ -321,7 +324,16 @@ class FmedaSheetService:
         not run has no entry here, which the caller reads as not simulated --
         this is how an older campaign's open-circuit run (pin 0 only, before
         66461ec) leaves every other pin's row unfilled rather than crashing.
+
+        An open-circuit run with NEITHER a `pin` field nor a `:pin(\\d+)_` in
+        its label (spec D12) predates per-pin expansion entirely -- it ran on
+        pin 0 only. It is read as pin 0, but ONLY for a (designator, mode)
+        `pin_sets` says is being built as per-pin rows: a part-level row never
+        consults `by_pin` (it looks up the two-tuple key), so gating here just
+        keeps this fallback from manufacturing a pin for a mode that never had
+        one.
         """
+        pin_sets = pin_sets or {}
         grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
         by_pin: dict[tuple[str, str, int], dict[str, Any]] = {}
         for r in (run or {}).get("runs") or []:
@@ -329,6 +341,9 @@ class FmedaSheetService:
             mode = r.get("mode", "")
             grouped.setdefault((designator, mode), []).append(r)
             pin = _pin_of(r)
+            if (pin is None and mode == "open_circuit"
+                    and (designator, mode) in pin_sets):
+                pin = 0
             if pin is not None:
                 by_pin[(designator, mode, pin)] = _observe([r])
         result: dict[tuple, dict[str, Any]] = {
@@ -339,8 +354,12 @@ class FmedaSheetService:
 
 _PIN_IN_LABEL = re.compile(r":pin(\d+)_")
 #: A drift mode's simulated percentage, carried on its fault label as
-#: `[pct=-20]` (feature 12). Absent from every other mode's label.
-_DRIFT_PCT_IN_LABEL = re.compile(r"\[pct=(-?[\d.]+)\]")
+#: `[pct=-20]` (feature 12). Absent from every other mode's label. The
+#: planner formats pct with Python's `{v:g}`, which switches to exponent
+#: notation for a small-magnitude value (1e-05, not 0.00001) -- the exponent
+#: is optional in this pattern so that label still parses, instead of silently
+#: not matching and reading as no pct at all (Minor 7).
+_DRIFT_PCT_IN_LABEL = re.compile(r"\[pct=([-+]?\d+(?:\.\d+)?(?:e[-+]?\d+)?)\]")
 
 
 def _pin_of(r: dict[str, Any]) -> Optional[int]:

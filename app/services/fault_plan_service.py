@@ -27,6 +27,7 @@ WHAT IT READS
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import replace
 from typing import Any, Optional
 
@@ -98,20 +99,31 @@ def _describe_for_user(detail: str, card_name: str, schematic_name: str) -> str:
     return detail
 
 
+_LABEL_PARAMS_SUFFIX = re.compile(r"\[[^\]]*\]$")
+
+
+def _strip_label_params(label: str) -> str:
+    """A fault label with its trailing `[pct=-20]`-style suffix removed.
+
+    Used to match a user's selection to the plan's faults by WHICH fault was
+    picked, not by the parameter value it carried at selection time -- so a
+    drift fault's selection survives the campaign's drift size changing
+    between selection and this call.
+    """
+    return _LABEL_PARAMS_SUFFIX.sub("", label)
+
+
 def _lambda_by_mode(items) -> float:
-    """Sum failure rate over distinct (component, mode, pin) triples.
+    """Sum failure rate over the faults/exclusions given.
 
     Per-pin expansion produces several faults from ONE tabulated mode, and each
-    now carries its own SHARE of that mode's failure rate (lambda_mode /
-    pin_count), rather than the full rate. A plain sum per distinct fault is
-    therefore exact: there is no longer a need to collapse pins of the same
-    mode into one, because summing their shares already reconstructs the
-    part's tabulated rate without multiplying it.
+    carries its own SHARE of that mode's failure rate (lambda_mode /
+    pin_count), rather than the full rate. A plain sum is therefore exact:
+    there is nothing left to de-duplicate, because summing each fault's own
+    share already reconstructs the part's tabulated rate without multiplying
+    it.
     """
-    seen: dict[tuple[str, str, Optional[int]], float] = {}
-    for it in items:
-        seen[(it.component_id, it.mode, it.pin)] = it.lambda_mode
-    return sum(seen.values())
+    return sum(it.lambda_mode for it in items)
 
 
 class FaultPlanService:
@@ -155,10 +167,10 @@ class FaultPlanService:
                 drift_pct=drift_pct, drift_overrides=overrides,
             )
 
-        # Totals are summed over DISTINCT (component, mode) pairs, not over
-        # faults. A stuck-at mode expands to one fault per pin, but the standard
-        # tabulates that failure rate ONCE for the part -- summing per fault
-        # would triple it in the denominator and quietly deflate coverage.
+        # Totals are a plain sum over faults. A stuck-at mode expands to one
+        # fault per pin, but each pin fault already carries only its SHARE of
+        # the part's tabulated rate (lambda_mode / pin_count), so summing them
+        # back up reconstructs the part's rate exactly, with no double count.
         plan.injectable_lambda = round(_lambda_by_mode(plan.faults), 12)
         plan.excluded_lambda = round(_lambda_by_mode(plan.excluded), 12)
         plan.total_lambda = round(plan.injectable_lambda + plan.excluded_lambda, 12)
@@ -328,12 +340,20 @@ class FaultPlanService:
         than disappearing. If unselected faults simply vanished, coverage would
         improve every time a user ran fewer of them -- the metric would reward
         looking less.
+
+        Labels are compared with their trailing `[...]` parameter suffix
+        stripped, on both sides (feature 12, Important 1). A drift fault's
+        label carries its pct (`R1:drift[pct=-20]`); if the campaign's drift
+        size changes between the user's selection and this call -- a stale
+        plan response, or Start clicked before a re-plan returns -- the pct in
+        `labels` no longer matches the pct in `plan.faults`, and an exact
+        match would silently drop every drift fault to `not_selected`.
         """
         if not labels:
             return plan
-        wanted = set(labels)
-        keep = [f for f in plan.faults if f.label in wanted]
-        drop = [f for f in plan.faults if f.label not in wanted]
+        wanted = {_strip_label_params(label) for label in labels}
+        keep = [f for f in plan.faults if _strip_label_params(f.label) in wanted]
+        drop = [f for f in plan.faults if _strip_label_params(f.label) not in wanted]
 
         plan.faults = keep
         plan.excluded.extend(

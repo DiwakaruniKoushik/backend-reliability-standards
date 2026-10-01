@@ -305,6 +305,27 @@ def test_an_out_of_range_override_is_rejected(client):
                     json={"driftOverrides": {"c-r1": 100}})
     assert r.status_code == 422
     assert "-99 and +99" in r.text
+    # Minor 4 / D5: the message names the PART the bad override belongs to,
+    # not just the rule it broke.
+    assert "driftOverrides[c-r1]" in r.text
+
+
+def test_the_campaign_drift_pct_message_is_unchanged_by_the_override_naming(client):
+    # The campaign-level field keeps its plain message -- there is no part to
+    # name, so it must not read "driftOverrides[...]".
+    r = client.post(f"{BASE2}/simulation/plan", json={"driftPct": 0})
+    assert r.status_code == 422
+    assert "driftOverrides" not in r.text
+
+
+def test_a_body_only_plan_request_uses_the_bodys_supply_net(client):
+    # No query string at all -- the body alone must select the supply net
+    # (feature 12, D4): a stuck-at-1 fault is held at it, and the plan's own
+    # supplyNet reports it.
+    r = client.post(f"{BASE2}/simulation/plan", json={"supplyNet": "vcc"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["supplyNet"] == "vcc"
 
 
 def test_the_run_stores_the_drift_settings(client):

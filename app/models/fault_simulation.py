@@ -30,6 +30,9 @@ from typing import Any, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
+_DRIFT_RANGE_MESSAGE = "drift must be between -99 and +99 %, and not 0"
+
+
 def _check_drift_pct(pct: float) -> float:
     """The shared drift-size rule (feature 12, D1/D2): -99 <= pct <= 99, and
     never 0 -- a 0% "drift" would leave the circuit unchanged and read as
@@ -37,8 +40,19 @@ def _check_drift_pct(pct: float) -> float:
     `SimulationRequest` and `PlanSettings` so the campaign value and every
     per-part override are held to the same range."""
     if pct == 0 or not (-99 <= pct <= 99):
-        raise ValueError("drift must be between -99 and +99 %, and not 0")
+        raise ValueError(_DRIFT_RANGE_MESSAGE)
     return pct
+
+
+def _check_drift_overrides(overrides: dict[str, float]) -> dict[str, float]:
+    """Each override validated SEPARATELY, so a bad one's 422 names the part
+    it belongs to (Minor 4 / spec D5) -- a campaign of several per-part
+    overrides where only one is out of range must not read as "drift must be
+    between -99 and +99 %, and not 0" with no clue which part to fix."""
+    for component_id, pct in overrides.items():
+        if pct == 0 or not (-99 <= pct <= 99):
+            raise ValueError(f"driftOverrides[{component_id}]: {_DRIFT_RANGE_MESSAGE}")
+    return overrides
 
 
 class ExclusionReason(str, Enum):
@@ -265,9 +279,7 @@ class PlanSettings(BaseModel):
     @field_validator("drift_overrides")
     @classmethod
     def _drift_overrides_in_range(cls, v: dict[str, float]) -> dict[str, float]:
-        for pct in v.values():
-            _check_drift_pct(pct)
-        return v
+        return _check_drift_overrides(v)
 
 
 class SimulationRequest(BaseModel):
@@ -330,9 +342,7 @@ class SimulationRequest(BaseModel):
     @field_validator("drift_overrides")
     @classmethod
     def _drift_overrides_in_range(cls, v: dict[str, float]) -> dict[str, float]:
-        for pct in v.values():
-            _check_drift_pct(pct)
-        return v
+        return _check_drift_overrides(v)
 
     @field_validator("signals")
     @classmethod

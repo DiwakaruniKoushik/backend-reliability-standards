@@ -1136,3 +1136,84 @@ def test_generate_makes_one_row_per_ic_pin_from_the_stored_netlist(client, mongo
     # D3: the mode's lambda is shared across its pins, so the part total
     # (5.0 FIT) is unchanged by expanding it into two rows.
     assert sum(row["failureRateFm"] for row in rows) == pytest.approx(5.0)
+
+
+def test_add_failure_mode_yields_per_pin_rows_for_an_ic_mode(client, mongo_url):
+    """add_failure_mode must use the SAME per-pin expansion a full generate
+    does (D10), not just add a part-level row, when the document has a stored
+    netlist and the new mode is one the planner expands per pin.
+
+    open_circuit on XU1 (a subcircuit with no declared pin roles) expands to
+    every one of its four pins -- including the two rails, unlike a stuck-at
+    mode (D2)."""
+    _seed_doc_c(mongo_url)
+    gen = client.post(_c("/fmeda/generate"))
+    assert gen.status_code == 200, gen.text
+
+    resp = client.post(
+        _c(f"/components/{XU1_ID}/failure-modes"),
+        json={"mode": "open_circuit", "name": "Open circuit",
+              "distributionPct": 90.0})
+    assert resp.status_code == 200, resp.text
+    new_rows = [r for r in resp.json()["rows"] if r["failureMode"] == "open_circuit"]
+    assert len(new_rows) == 4
+    assert sorted((row["pin"], row["pinNet"]) for row in new_rows) == [
+        (0, "vin"), (1, "nout"), (2, "vcc"), (3, "0")]
+    assert sum(row["failureRateFm"] for row in new_rows) == pytest.approx(9.0)
+
+
+DOC_D = "6a1f0d50deffe78f6ae2adcd"
+PROJECT_D = "proj-d"
+XU1_D_ID = "6a1f0d50deffe78f6ae2ad04"
+
+
+def _seed_doc_d(mongo_url):
+    """Same IC, netlist and mode as DOC_C, but analysisMode 'standards' (e.g.
+    the document was simulated once, then switched to standards mode without
+    its netlist import being deleted). A standards document has no circuit
+    evidence to expand against (Minor 2): it must keep part-level rows even
+    though a netlist import happens to exist."""
+    import asyncio
+
+    async def seed():
+        db = AsyncIOMotorClient(mongo_url)[TEST_DB]
+        await db.reliability_documents.delete_many({"_id": ObjectId(DOC_D)})
+        await db.reliability_components.delete_many({"documentId": DOC_D})
+        await db.fmeda_sheets.delete_many({"documentId": DOC_D})
+        await db.netlist_imports.delete_many({"documentId": DOC_D})
+        await db.reliability_documents.insert_one({
+            "_id": ObjectId(DOC_D), "projectId": PROJECT_D, "name": "docD",
+            "analysisMode": "standards", "effects": C_EFFECTS,
+        })
+        await db.reliability_components.insert_one({
+            "_id": ObjectId(XU1_D_ID), "documentId": DOC_D, "projectId": PROJECT_D,
+            "name": "XU1", "order": 0,
+            "breakdown": {"lambda_op": 10.0, "modes": [
+                {"mode": "fixed_to_0", "label": "Fixed to 0",
+                 "percent": 50.0, "lambda_mode": 5.0}]},
+        })
+        await db.netlist_imports.insert_one({
+            "documentId": DOC_D, "projectId": PROJECT_D, "filename": "ic.net",
+            "content": NET_C, "contentSha256": "x", "encoding": "utf-8",
+            "sizeBytes": len(NET_C.encode()), "importedBy": "t@slikworks.app",
+            "statistics": {}, "skipped": [], "warnings": [],
+            "createdComponentIds": [], "createdAt": "2026-09-30T00:00:00+00:00",
+        })
+
+    asyncio.new_event_loop().run_until_complete(seed())
+
+
+def _d(path: str) -> str:
+    return f"/api/v1/reliability-standards/{DOC_D}{path}"
+
+
+def test_a_standards_document_with_a_stored_netlist_still_gets_part_level_rows(
+    client, mongo_url,
+):
+    _seed_doc_d(mongo_url)
+    r = client.post(_d("/fmeda/generate"))
+    assert r.status_code == 200, r.text
+    rows = r.json()["rows"]
+    assert len(rows) == 1                   # one part-level row, not per-pin
+    assert rows[0]["pin"] is None
+    assert rows[0]["failureRateFm"] == pytest.approx(5.0)

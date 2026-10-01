@@ -12,7 +12,7 @@ from __future__ import annotations
 import pytest
 
 from app.models.fmeda_sheet import FmedaRow
-from app.services.reqif_export import build_reqif
+from app.services.reqif_export import _guid, build_reqif
 
 reqif = pytest.importorskip("reqif")
 from reqif.parser import ReqIFParser  # noqa: E402
@@ -87,6 +87,18 @@ def test_two_pins_of_one_mode_get_two_failure_mode_objects():
             _row(id="r2", pin=2, pinNet="N3")]
     content = _parse(build_reqif(rows, [])).core_content.req_if_content
     assert len(content.spec_objects) == 2      # two distinct FM objects
+
+
+def test_a_part_level_failure_modes_identifier_is_unchanged_by_pin_rows():
+    # A part-level row (row.pin is None) must hash the SAME string it did
+    # before feature 11 -- "component\x1fmode", with no trailing separator for
+    # an absent pin -- so every existing export's failure-mode IDENTIFIERs
+    # stay stable. (Important 2 in the final-fix review.)
+    rows = [_row(id="r1", componentName="R1", failureMode="open_circuit")]
+    content = _parse(build_reqif(rows, [])).core_content.req_if_content
+    assert len(content.spec_objects) == 1       # only the part-level FM
+    expected_id = _guid("fm", "R1", "open_circuit")
+    assert content.spec_objects[0].identifier == expected_id
 
 
 def test_output_is_byte_stable():

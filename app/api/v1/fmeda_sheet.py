@@ -287,9 +287,14 @@ async def generate_sheet(
         supply_net = None
 
     # Feature 11, D10: pin sets come from the document's stored netlist, {}
-    # for a standards document (no netlist to expand against) -- generate()
-    # then falls back to today's part-level rows for every mode with no entry.
-    pin_sets = await _pin_sets_from_netlist(db, document_id, components, supply_net)
+    # for a standards document -- EVEN if one happens to have a stored netlist
+    # import (e.g. switched to standards mode after being simulated once): a
+    # standards document has no circuit evidence to expand against, so it
+    # keeps today's part-level rows regardless of what the netlist contains.
+    pin_sets = (
+        await _pin_sets_from_netlist(db, document_id, components, supply_net)
+        if simulated else {}
+    )
 
     sheet = FmedaSheetService().generate(
         document_id, components, effects["systemEffects"], run, pin_sets=pin_sets)
@@ -672,9 +677,14 @@ async def add_failure_mode(
         supply_net = ((newest or {}).get("settings") or {}).get("supplyNet")
     else:
         supply_net = None
-    pin_sets = await _pin_sets_from_netlist(
-        db, document_id, [{"name": comp.get("name") or "", "breakdown": breakdown}],
-        supply_net)
+    # {} for a standards document, even one with a stored netlist import --
+    # same reasoning as generate_sheet.
+    pin_sets = (
+        await _pin_sets_from_netlist(
+            db, document_id, [{"name": comp.get("name") or "", "breakdown": breakdown}],
+            supply_net)
+        if simulated else {}
+    )
 
     # Rebuild from the stored sheet: drop THIS component's placeholder rows (it
     # is analysed now), keep every real row and its residual judgement.

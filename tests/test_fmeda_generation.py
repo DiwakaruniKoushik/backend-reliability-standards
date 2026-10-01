@@ -390,14 +390,22 @@ def test_each_pin_row_takes_its_own_pins_verdict():
     assert rows[0].local_effect == "dc out of band on v(a)"
 
 
-def test_a_pin_row_the_last_campaign_did_not_run_reads_as_not_simulated():
+def test_a_pre_per_pin_open_circuit_run_fills_pin_0_and_leaves_other_pins_unsimulated():
+    # Spec D12: a run stored before per-pin expansion (66461ec) carries no
+    # `pin` field and no `:pin(\d+)_` in its label -- it ran on pin 0 only.
+    # Pin 0's row reads that run's verdict; every other pin still reads
+    # "not simulated", since the campaign never touched it.
     comps = [comp("c1", "XU1", 10.0, [("open_circuit", 90.0, 9.0)])]
     pins = {("xu1", "open_circuit"): [PinTarget(0, "vcc"), PinTarget(1, "0")]}
     run = {"runs": [{"designator": "XU1", "mode": "open_circuit", "label": "XU1:open_circuit",
                      "status": "ok", "detected": True, "reasons": ["x"]}]}      # pre-66461ec run
     rows = FmedaSheetService().generate("d", comps, EFFECTS[:1], run, pin_sets=pins).rows
-    assert all(r.simulated is False for r in rows)
-    assert all("not simulated" in r.local_effect.lower() for r in rows)
+    pin0_rows = [r for r in rows if r.pin == 0]
+    pin1_rows = [r for r in rows if r.pin == 1]
+    assert pin0_rows and pin1_rows
+    assert all(r.simulated is True and r.local_effect == "x" for r in pin0_rows)
+    assert all(r.simulated is False and "not simulated" in r.local_effect.lower()
+               for r in pin1_rows)
 
 
 def test_the_quantity_multiplies_each_pin_row():
@@ -413,3 +421,14 @@ def test_a_drift_row_names_the_drift_size_it_was_simulated_at():
                      "status": "ok", "detected": True, "reasons": ["dc out of band on v(out)"]}]}
     row = FmedaSheetService().generate("d", comps, EFFECTS[:1], run).rows[0]
     assert row.local_effect == "at -20% drift: dc out of band on v(out)"
+
+
+def test_a_drift_rows_pct_parses_even_in_exponent_notation():
+    # Minor 7: Python's `{v:g}` formats a small-magnitude pct in exponent
+    # notation ("1e-05", not "0.00001"); the label parser must still read it,
+    # rather than silently reading as no pct at all.
+    comps = [comp("c1", "R1", 10.0, [("drift", 40.0, 4.0)])]
+    run = {"runs": [{"designator": "R1", "mode": "drift", "label": "R1:drift[pct=1e-05]",
+                     "status": "ok", "detected": True, "reasons": ["dc out of band on v(out)"]}]}
+    row = FmedaSheetService().generate("d", comps, EFFECTS[:1], run).rows[0]
+    assert row.local_effect == "at +1e-05% drift: dc out of band on v(out)"
