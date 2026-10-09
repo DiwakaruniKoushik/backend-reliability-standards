@@ -2,14 +2,19 @@
 .SYNOPSIS
   Build the SLIKWORKS Runner installer: freeze -> compile.
 
-  There is no payload-staging step, unlike FaultLab's equivalent: LTspice is
-  Analog Devices' binary and is never bundled, so the build is just PyInstaller
-  followed by Inno Setup.
+  LTspice and Altium are never bundled: they are other vendors' programs. ngspice
+  is open source (BSD) and MAY be bundled with -NgspiceDir, so a runner works
+  out of the box for ngspice campaigns. It is copied to <install>\ngspice, where
+  the ngspice engine looks first when running frozen
+  (app/services/simulators/ngspice/engine.py, find_ngspice). Without it the
+  runner finds an installed ngspice as usual (NGSPICE_PATH, PATH, Spice64).
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File packaging\build_runner.ps1
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File packaging\build_runner.ps1 -Version 1.0.1
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File packaging\build_runner.ps1 -NgspiceDir C:\Spice64
 #>
 [CmdletBinding()]
 param(
@@ -17,7 +22,10 @@ param(
     [string]$Version = "",
     # The deployment this build is for. Baked in so the user never types a
     # server address -- they only ever enter a pairing code.
-    [string]$ServerUrl = ""
+    [string]$ServerUrl = "",
+    # An ngspice installation (the folder holding bin\, lib\ and share\, e.g.
+    # C:\Spice64) to bundle. Optional.
+    [string]$NgspiceDir = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -42,6 +50,20 @@ SERVER_URL = "$url"
 Write-Host "==> freezing SlikworksRunner.exe" -ForegroundColor Cyan
 & $Python -m PyInstaller --noconfirm --clean packaging\SlikworksRunner.spec
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
+
+if ($NgspiceDir) {
+    $exe = Join-Path $NgspiceDir "bin\ngspice_con.exe"
+    if (-not (Test-Path $exe)) { throw "no bin\ngspice_con.exe under $NgspiceDir" }
+    $dest = "dist\SlikworksRunner\ngspice"
+    New-Item -ItemType Directory -Force $dest | Out-Null
+    Write-Host "==> bundling ngspice from $NgspiceDir" -ForegroundColor Cyan
+    # bin: the programs; lib: the code models spinit loads; share: spinit itself.
+    # docs and examples are left out.
+    foreach ($part in "bin", "lib", "share") {
+        $src = Join-Path $NgspiceDir $part
+        if (Test-Path $src) { Copy-Item $src (Join-Path $dest $part) -Recurse -Force }
+    }
+}
 
 $iscc = @(
     "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",

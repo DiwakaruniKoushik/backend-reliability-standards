@@ -37,4 +37,6 @@ WHY IT SHARES THE SERVER'S CODE
 # campaign. It now fails only that deck; a 1.1.1 runner loses every result.
 # 1.2.0: measures each part's operating point on the golden deck (feature 10);
 # an older runner ignores opPoint and the run reads runner_outdated.
-RUNNER_VERSION = "1.2.0"
+# 1.3.0: runs ngspice campaigns (Altium decks through the altium2ngspice
+# converter) and reports the simulator name and version it ran.
+RUNNER_VERSION = "1.3.0"

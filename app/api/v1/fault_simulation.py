@@ -62,10 +62,14 @@ from app.services.simulators import SimulatorUnavailable, UnmeasurableSignal
 from app.services.simulators.base import check_signals
 from app.services.simulators.ltspice import can_measure_current, tran_directive
 from app.services.simulators.registry import (
+    DEFAULT_DIALECT,
     DEFAULT_SIMULATOR,
     all_specs,
+    compatibility,
     detect_dialect,
     get as _spec,
+    get_dialect,
+    resolve_simulator,
 )
 
 logger = logging.getLogger(__name__)
@@ -160,9 +164,16 @@ def _advertised_version(runner: dict[str, Any], spec) -> Optional[str]:
     return simulators[spec.name] or ""
 
 
-async def _entry_status(db, user_id: str, spec) -> dict[str, Any]:
+async def _entry_status(db, user_id: str, spec,
+                        compatible: Optional[bool] = None) -> dict[str, Any]:
     """One registry entry's status: available here, on a paired runner, or not
     at all -- generalised so a third simulator needs no new branch here.
+
+    `accepts` and `compatible` let the picker disable a choice that cannot run
+    the document's netlist instead of letting a user pick it and be overruled.
+    `compatible` is None where there is no netlist to judge against (the bare
+    registry listing, a document with no import); the caller computes it with
+    the registry's own resolution so the picker cannot disagree with a run.
 
     A runner is credited to a spec only when it advertises that spec by name in
     its `simulators` map -- never assumed generically, since a machine paired
@@ -220,6 +231,9 @@ async def _entry_status(db, user_id: str, spec) -> dict[str, Any]:
                     "version": _advertised_version(runner, spec)}
                    if runner else None),
         "detail": detail,
+        #: Dialect names this simulator can execute.
+        "accepts": list(spec.accepts),
+        "compatible": compatible,
     }
 
 
@@ -248,10 +262,12 @@ async def capability(
     boolean would conflate them.
 
     `simulator` is the PROJECT SETTING -- a remembered default, nothing more.
-    The netlist is evidence: its own markers are detected fresh on every call
-    and win outright over that setting. When the two disagree, `mismatch`
-    says so rather than silently picking one -- a stale setting should cost a
-    visible warning, never a wrong component list in a safety document.
+    The netlist is evidence: its dialect is detected fresh on every call, and
+    the setting is honoured only if that simulator can execute the dialect.
+    When it cannot, `mismatch` says so rather than silently picking one -- a
+    stale setting should cost a visible warning, never a wrong component list
+    in a safety document. Resolved by `resolve_simulator`, the same call
+    start_simulation makes, so the badge and the campaign cannot disagree.
     """
     if simulator is not None:
         try:
@@ -262,33 +278,39 @@ async def capability(
     imports = NetlistImportRepo(db)
     latest = await imports.get_latest_by_document(document_id)
     user_id = str(user.get("id", ""))
-    entries = [await _entry_status(db, user_id, spec) for spec in all_specs()]
 
     detected_name: Optional[str] = None
     detected_confident = False
     mismatch: Optional[str] = None
+    compatible: dict[str, Optional[bool]] = {}
+    resolved = simulator or DEFAULT_SIMULATOR
     content = latest.get("content") if latest else None
     if content:
-        detection = detect_dialect(content, default=simulator or DEFAULT_SIMULATOR)
-        detected_name = detection.name
-        detected_confident = detection.confident
-        if simulator and detection.confident and detection.name != simulator:
-            mismatch = (
-                f"This netlist looks like {_spec(detection.name).label}, but "
-                f"the project setting is {_spec(simulator).label}. Reporting "
-                f"on {_spec(detection.name).label} -- the netlist's own "
-                "markers take precedence over a remembered setting."
-            )
+        resolution = resolve_simulator(content, simulator)
+        resolved = resolution.simulator
+        detected_name = resolution.dialect
+        detected_confident = resolution.confident
+        mismatch = resolution.mismatch
+        compatible = dict(compatibility(content))
 
-    resolved = detected_name or simulator or DEFAULT_SIMULATOR
+    entries = [await _entry_status(db, user_id, spec, compatible.get(spec.name))
+               for spec in all_specs()]
     resolved_entry = next((e for e in entries if e["name"] == resolved), None)
 
     return {
         "hasNetlist": latest is not None,
         "netlistImportId": str(latest.get("id")) if latest else None,
+        #: The registry name of the simulator a campaign started now would run
+        #: on. `simulator` below is its label and is null while it is
+        #: unavailable, so this is the field to read to know WHICH tool.
+        "resolvedSimulator": resolved,
+        #: The dialect the netlist will be read in (null without a netlist).
+        #: Same value as detectedDialect.name, named for symmetry with the
+        #: `resolvedDialect` a run records in its settings.
+        "resolvedDialect": detected_name,
         # Backward-compatible single-simulator view, now for the RESOLVED tool
-        # (netlist detection first, project setting as fallback) rather than
-        # always the registry default.
+        # (the requested one when it can run this netlist, otherwise the
+        # netlist's native one) rather than always the registry default.
         "simulatorAvailable": bool(resolved_entry and resolved_entry["available"]),
         "simulator": (resolved_entry["label"]
                       if resolved_entry and resolved_entry["available"] else None),
@@ -365,7 +387,7 @@ async def measurables(
     # but the designator OFFERED to the user must read the way the BOM and
     # the schematic do, or a chosen current shows as i(RR2) next to an
     # LTspice document's i(R2). A no-op for LTspice, where the two are equal.
-    dialect = _spec(detect_dialect(netlist, default=DEFAULT_SIMULATOR).name).dialect
+    dialect = get_dialect(detect_dialect(netlist, default=DEFAULT_DIALECT).name)
     return {
         #: The deck's own analysis directive, shown rather than asked for: the
         #: time window is whatever the uploaded netlist says, and a user who
@@ -421,21 +443,18 @@ async def start_simulation(
 ) -> dict[str, Any]:
     doc, netlist, import_id = await _load_context(db, document_id)
 
-    # The netlist is evidence; `request.simulator` is only a memory. Detection
-    # runs fresh on every campaign and wins outright when confident -- this
-    # MUST resolve the same way capability() reports, or a campaign could
-    # silently run a different tool than the one the badge just showed.
-    detection = detect_dialect(netlist, default=request.simulator or DEFAULT_SIMULATOR)
-    resolved_simulator = detection.name
-    mismatch: Optional[str] = None
-    if (request.simulator and detection.confident
-            and detection.name != request.simulator):
-        mismatch = (
-            f"This netlist looks like {_spec(detection.name).label}, but the "
-            f"campaign asked for {_spec(request.simulator).label}. Running on "
-            f"{_spec(detection.name).label} -- the netlist's own markers take "
-            "precedence over a remembered setting."
-        )
+    # The netlist is evidence; `request.simulator` is only a memory. The
+    # dialect is detected fresh on every campaign and the requested simulator
+    # is used only if it can execute that dialect. This MUST resolve the same
+    # way capability() reports, or a campaign could silently run a different
+    # tool than the one the badge just showed -- hence one registry call for
+    # both. (`request.simulator` was already validated against the registry,
+    # so the KeyError resolve_simulator raises for an unknown name cannot
+    # happen here.)
+    resolution = resolve_simulator(netlist, request.simulator)
+    resolved_simulator = resolution.simulator
+    mismatch = resolution.mismatch
+    if mismatch:
         logger.warning("simulator mismatch on document %s: %s",
                        document_id, mismatch)
     resolved_spec = _spec(resolved_simulator)
@@ -497,11 +516,19 @@ async def start_simulation(
     # Reject an unmeasurable request now, rather than after the golden run.
     # A golden-only request carries no signals at all, so there is nothing
     # here to reject.
-    try:
-        from app.services.simulators.ltspice import save_vectors
-        save_vectors(request.signals)
-    except UnmeasurableSignal as exc:
-        raise HTTPException(422, str(exc)) from exc
+    # A device current needs a part with ONE branch current; every engine
+    # shares that rule (it is what /measurables offers), but the sentence must
+    # name the simulator this campaign resolved to. It used to come from
+    # LTspice's save_vectors and said "LTspice" for an ngspice campaign too.
+    for s in request.signals:
+        ref = s.device or s.a
+        if s.kind == "i" and not can_measure_current(ref):
+            raise HTTPException(
+                422,
+                f"{s.key()}: {resolved_spec.label} has no single branch current "
+                f"for {ref!r}: a '{ref[:1].upper()}' element reports per-terminal "
+                "currents. Measure a series sense voltage source or a two-terminal "
+                "part instead.")
 
     # Same reasoning for the analysis directive: the deck supplies it now, so a
     # deck without one can be refused here instead of becoming a campaign that
@@ -526,7 +553,8 @@ async def start_simulation(
     op_probes: list[OpProbe] = []
     op_save_all = False
     if resolved_spec.engine.capabilities.op_point:
-        op_probes, op_save_all = build_probes(stripped_netlist, resolved_spec.dialect)
+        op_probes, op_save_all = build_probes(stripped_netlist,
+                                              get_dialect(resolution.dialect))
 
     repo = FaultRunRepo(db)
     run = await repo.create(
@@ -561,6 +589,11 @@ async def start_simulation(
             #: with once the run finishes.
             "simulator": request.simulator,
             "resolvedSimulator": resolved_simulator,
+            #: The language the decks were read in. Separate from the
+            #: simulator because ngspice runs both Altium and LTspice decks,
+            #: and which rules built the decks matters as much as which
+            #: program ran them.
+            "resolvedDialect": resolution.dialect,
             "simulatorMismatch": mismatch,
             #: D8: whether this campaign injected any faults at all. A
             #: restored page needs this to show "golden run only" rather
@@ -570,7 +603,8 @@ async def start_simulation(
     )
     background.add_task(_execute, db, run["id"], netlist, plan, request,
                         runner_id, str(user.get("id", "")), resolved_simulator,
-                        op_probes, op_save_all, document_id)
+                        op_probes, op_save_all, document_id,
+                        dialect_name=resolution.dialect)
     return {
         "id": run["id"],
         "state": run["state"],
@@ -582,6 +616,7 @@ async def start_simulation(
         #: The tool actually resolved for this campaign -- never quietly
         #: different from what `executedOn` reports once the run finishes.
         "simulator": resolved_simulator,
+        "dialect": resolution.dialect,
         "simulatorMismatch": mismatch,
     }
 
@@ -600,11 +635,16 @@ async def _choose_runner(db, user: dict[str, Any], spec) -> str:
     # this dispatches to can never drift apart again.
     capable = [r for r in runners if _advertised_version(r, spec) is not None]
     if not capable:
+        # A headless engine (ngspice) could run here if it were installed, so
+        # telling that user it "cannot run on this server" would be false.
+        caps = getattr(spec.engine, "capabilities", None)
+        where = (f"{spec.label} is not installed on this server"
+                 if caps is not None and caps.headless else
+                 f"{spec.label} is a native binary and cannot run on this server")
         detail = (
-            f"No machine is available to run this simulation. {spec.label} is "
-            "a native binary and cannot run on this server, so it runs on a "
-            "computer you have paired. Start the SLIKWORKS runner on a machine "
-            f"that has {spec.label} installed, then try again."
+            f"No machine is available to run this simulation. {where}, so it "
+            "runs on a computer you have paired. Start the SLIKWORKS runner on "
+            f"a machine that has {spec.label} installed, then try again."
         )
         if runners:
             # Machines ARE online -- they just do not have this tool. Say so,
@@ -626,7 +666,8 @@ async def _execute(db, run_id: str, netlist: str, plan: FaultPlan,
                    simulator_name: str = DEFAULT_SIMULATOR,
                    op_probes: Optional[list[OpProbe]] = None,
                    op_save_all: bool = False,
-                   document_id: str = "") -> None:
+                   document_id: str = "",
+                   dialect_name: Optional[str] = None) -> None:
     op_probes = op_probes or []
     repo = FaultRunRepo(db)
     loop = asyncio.get_running_loop()
@@ -654,8 +695,11 @@ async def _execute(db, run_id: str, netlist: str, plan: FaultPlan,
             # The SAME resolution that chose the engine above. Letting the
             # service work it out again meant the two could differ on a netlist
             # neither dialect claims, and the engine would then run decks whose
-            # output directives the other dialect had stripped.
-            dialect=_spec(simulator_name).dialect,
+            # output directives the other dialect had stripped. Carried as its
+            # own name rather than derived from the simulator: ngspice has no
+            # dialect of its own, so the simulator no longer implies one. None
+            # (no caller passes it today) leaves it to the service's detection.
+            dialect=get_dialect(dialect_name) if dialect_name else None,
             op_probes=op_probes, op_save_all=op_save_all,
         )
     except GoldenFailed as exc:

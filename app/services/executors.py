@@ -95,12 +95,42 @@ class LocalExecutor:
         self.provenance: dict[str, Any] = {
             "ranOn": "server", "simulator": getattr(simulator, "name", None)}
 
+    def target_engine(self):
+        """The engine these decks will run on, for checks made before they do."""
+        return self.simulator
+
+    def _stamp_version(self) -> None:
+        """Record the engine's build next to its name.
+
+        A runner has always reported its simulator version; a campaign run on
+        the server did not, so the same coverage figure was traceable to a
+        build only when it happened to run elsewhere. Read at execute() rather
+        than construction because reading a version can start a process, and
+        an executor built only to be inspected should not pay for that.
+
+        Best effort: provenance must never be the reason a campaign fails, so a
+        stub engine or an unreadable version simply records nothing.
+        """
+        version = getattr(self.simulator, "version", None)
+        exe = getattr(self.simulator, "exe", None)
+        if not callable(version) or not exe:
+            return
+        try:
+            got = version(exe)
+        except Exception:                                        # noqa: BLE001
+            logger.warning("could not read the %s version",
+                           self.provenance.get("simulator"), exc_info=True)
+            return
+        if got:
+            self.provenance["simulatorVersion"] = got
+
     def execute(self, decks: list[Deck], *, tsettle: float,
                 signals: list[MeasurementSignal], workdir: Path,
                 progress: Optional[Callable[[int, int], None]] = None,
                 op_point: Optional[list[OpProbe]] = None,
                 op_point_save_all: bool = False,
                 ) -> dict[int, SimResult]:
+        self._stamp_version()
         # Feature 10 D6/D7: the probes go to the engine only when it has
         # declared it can measure an operating point. An engine without that
         # capability (a fake or a future engine; LTspice and Altium both have
@@ -159,6 +189,14 @@ class AgentExecutor:
         #: has to be visible on the run rather than inferred later.
         self.provenance: dict[str, Any] = {
             "ranOn": "runner", "runnerId": runner_id, "simulator": simulator_name}
+
+    def target_engine(self):
+        """The engine the paired machine will build for this job.
+
+        Constructed here only so its declared capabilities can be read before
+        dispatch; nothing runs on it in this process.
+        """
+        return get(self.simulator_name).engine()
 
     def _await(self, coro, timeout: float = 30.0):
         return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout)
@@ -221,9 +259,14 @@ class AgentExecutor:
 
             if status["state"] == "done":
                 result = status.get("result") or {}
+                # `simulator` from the reply overwrites the name this job was
+                # dispatched for: what the machine says it ran is the evidence.
+                # `ltspiceVersion` is still copied: an older runner sends only
+                # that, and older readers of `executedOn` look for it.
                 self.provenance.update({
                     k: result.get(k) for k in
-                    ("ltspiceVersion", "agentVersion", "hostname")
+                    ("simulator", "simulatorVersion", "ltspiceVersion",
+                     "agentVersion", "hostname")
                     if result.get(k)
                 })
                 return self._decode(result, decks)

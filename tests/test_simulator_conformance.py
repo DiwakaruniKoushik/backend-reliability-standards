@@ -13,7 +13,7 @@ from __future__ import annotations
 import pytest
 
 from app.services.simulators.base import check_signals
-from app.services.simulators.registry import all_specs
+from app.services.simulators.registry import DIALECTS, all_specs
 
 
 @pytest.mark.parametrize("spec", all_specs(), ids=lambda s: s.name)
@@ -48,10 +48,22 @@ def test_an_unsupported_signal_is_refused_not_silently_dropped(spec):
             check_signals(engine, [sig])
 
 
-@pytest.mark.parametrize("spec", all_specs(), ids=lambda s: s.name)
-def test_each_dialect_claims_its_own_decks_and_no_others(spec):
+@pytest.mark.parametrize("name", list(DIALECTS))
+def test_each_dialect_claims_its_own_decks_and_no_others(name):
     """A deck claimed by the wrong dialect is parsed with the wrong rules and
-    produces silently wrong designators."""
-    others = [s for s in all_specs() if s.name != spec.name]
-    for other in others:
-        assert spec.dialect.name != other.dialect.name
+    produces silently wrong designators. Dialects are their own table now
+    (a simulator such as ngspice has none), so this walks that table: every
+    dialect is registered under its own name and has exactly one native
+    simulator, which is what a netlist nobody asked about runs on."""
+    assert DIALECTS[name].name == name
+    natives = [s.name for s in all_specs()
+               if s.dialect is not None and s.dialect.name == name]
+    assert len(natives) == 1, natives
+
+
+@pytest.mark.parametrize("spec", all_specs(), ids=lambda s: s.name)
+def test_every_simulator_accepts_only_registered_dialects(spec):
+    assert spec.accepts, f"{spec.name} accepts no dialect at all"
+    assert set(spec.accepts) <= set(DIALECTS)
+    if spec.dialect is not None:
+        assert spec.dialect.name in spec.accepts

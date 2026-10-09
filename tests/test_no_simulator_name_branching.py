@@ -34,6 +34,8 @@ ALLOWED = {
     Path("app/services/simulators/dialects/ltspice_dialect.py"),
     Path("app/services/simulators/altium/engine.py"),
     Path("app/services/simulators/dialects/altium_dialect.py"),
+    Path("app/services/simulators/ngspice/engine.py"),
+    Path("app/services/simulators/ngspice/altium2ngspice.py"),
     #: Not a plugin, but the one place the PRE-MAP capability shape is
     #: translated. Machines paired before `simulators` existed send
     #: `{"ltspice": true, ...}` and cannot be upgraded in lockstep, so that

@@ -403,6 +403,7 @@ def test_the_run_records_which_machine_and_which_ltspice_produced_it(runner_resu
     assert where["hostname"] == socket.gethostname()
     # A real version string from the machine that ran it, not a placeholder.
     assert where["ltspiceVersion"]
+    assert where["simulatorVersion"]
     assert where["agentVersion"]
 
 

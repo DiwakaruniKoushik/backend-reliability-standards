@@ -21,7 +21,7 @@ from app.services.simulators.base import file_version as version
 from app.services.simulators.registry import DEFAULT_SIMULATOR, all_specs, get
 
 __all__ = ["DEFAULT_SIMULATOR", "LTspiceMissing", "SimulatorMissing",
-           "discover", "resolve", "version"]
+           "discover", "resolve", "version", "version_of"]
 
 
 class SimulatorMissing(RuntimeError):
@@ -49,6 +49,22 @@ def _explicit_path(cfg, name: str) -> Optional[str]:
     return None
 
 
+def version_of(name: str, exe: str) -> Optional[str]:
+    """The version of simulator `name` at `exe`, as its own engine reads it.
+
+    Each engine knows how to ask its program: LTspice and Altium carry a
+    Windows version resource, ngspice prints one with `-v` and has none. The
+    generic file-version reader would report ngspice as just "ngspice", which
+    traces a run to no build at all. Falls back to that reader if the engine
+    cannot answer, because some version string beats none.
+    """
+    try:
+        got = get(name).engine(exe=exe).version(exe)
+    except Exception:                                            # noqa: BLE001
+        got = None
+    return got or version(exe)
+
+
 def discover(cfg=None) -> dict[str, Optional[str]]:
     """Every simulator found here, as `name -> version`.
 
@@ -62,7 +78,7 @@ def discover(cfg=None) -> dict[str, Optional[str]]:
         if exe is None:
             exe = spec.engine().discover()
         if exe:
-            found[spec.name] = version(exe)
+            found[spec.name] = version_of(spec.name, exe)
     return found
 
 

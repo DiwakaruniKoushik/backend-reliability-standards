@@ -280,6 +280,13 @@ class ResultRequest(BaseModel):
     """
 
     results: list[dict[str, Any]]
+    #: Which simulator the runner ran, and its version. Runners have sent both
+    #: since the simulator map existed, but they were not declared here, so
+    #: pydantic dropped them and a run carried only the deprecated
+    #: `ltspiceVersion` (holding whichever simulator's version).
+    simulator: Optional[str] = None
+    simulatorVersion: Optional[str] = None
+    #: Deprecated: the version of whichever simulator ran, for old servers.
     ltspiceVersion: Optional[str] = None
     agentVersion: Optional[str] = None
     hostname: Optional[str] = None

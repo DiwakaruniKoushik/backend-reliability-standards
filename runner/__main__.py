@@ -152,12 +152,14 @@ def run_loop(cfg: rcfg.RunnerConfig, once: bool = False, on_state=None,
                 rows = execute_job(
                     job, exe, work_root, simulator=simulator,
                     on_progress=lambda done, tot: client.progress(job_id, done, tot))
+                # Read once: on Windows it can start a PowerShell process.
+                sim_version = discovery.version_of(simulator, exe)
                 client.result(job_id, {
                     "results": rows,
                     "simulator": simulator,
-                    "simulatorVersion": discovery.version(exe),
+                    "simulatorVersion": sim_version,
                     # Deprecated, kept for a server from before the map existed.
-                    "ltspiceVersion": discovery.version(exe),
+                    "ltspiceVersion": sim_version,
                     "agentVersion": RUNNER_VERSION,
                     "hostname": socket.gethostname(),
                 })

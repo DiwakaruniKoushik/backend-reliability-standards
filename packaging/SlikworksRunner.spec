@@ -56,6 +56,11 @@ a = Analysis(
         "app.services.simulators.altium.batch",
         "app.services.simulators.altium.sdf",
         "app.services.simulators.altium.ui",
+        # ngspice: the engine, and the vendored converter it translates Altium
+        # decks with.
+        "app.services.simulators.ngspice",
+        "app.services.simulators.ngspice.engine",
+        "app.services.simulators.ngspice.altium2ngspice",
         # find_altium() imports winreg INSIDE the function, so the module can
         # import on the Linux service. PyInstaller does read function-level
         # imports, so this is belt-and-braces -- but the failure it guards

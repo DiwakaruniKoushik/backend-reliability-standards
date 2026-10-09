@@ -29,3 +29,9 @@ PyYAML>=6.0
 # Pinned pre-1.0 (0.1.0) per docs/planning/feature-04-reqif-import-export.md;
 # validated with `reqif validate --use-reqif-schema`.
 reqif==0.1.0
+
+# Process memory of a running ngspice: ngspice keeps results in memory until it
+# writes them, so its resident size is the runaway signal for that engine
+# (app/services/simulators/ngspice/engine.py). Optional at import time; without
+# it only the time limit guards an ngspice run.
+psutil>=5.9

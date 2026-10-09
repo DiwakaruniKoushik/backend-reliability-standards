@@ -13,6 +13,7 @@ WHAT IT DOES NOT DO
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -25,6 +26,13 @@ from app.services.simulators.registry import DEFAULT_SIMULATOR, get
 from runner import logsetup
 
 log = logging.getLogger(logsetup.LOGGER_NAME)
+
+# The ngspice engine refuses `.include`/`.lib` files outside a deck's folder
+# unless this is set, because on the SERVER those would be the service's own
+# files. Here they are the engineer's model libraries on their own machine -
+# exactly what an Altium netlist's absolute library paths point at - so the
+# runner allows them. setdefault: an explicit "0" in the environment still wins.
+os.environ.setdefault("NGSPICE_ALLOW_INCLUDES", "1")
 
 
 def _decks(job: dict[str, Any]) -> list[Deck]:

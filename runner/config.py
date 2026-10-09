@@ -16,6 +16,11 @@ class RunnerConfig:
     #: Explicit LTspice.exe, when discovery would otherwise pick the wrong one
     #: (several versions installed) or find nothing.
     ltspice_path: str | None = None
+    #: The same, for the other simulators. discovery._explicit_path reads
+    #: `<name>_path`, so each registered simulator needs a field here or its
+    #: pin in the config file is silently dropped by load().
+    altium_path: str | None = None
+    ngspice_path: str | None = None
     work_dir: str = "work"
     #: Long enough that an idle runner is nearly always already waiting when a
     #: job appears, so pickup looks instant. Must stay under the server's cap.

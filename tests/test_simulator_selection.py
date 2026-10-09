@@ -180,8 +180,11 @@ def test_the_registry_endpoint_lists_every_entry_as_data(client):
     rows = r.json()
     assert {row["name"] for row in rows} == set(REGISTRY)
     for row in rows:
-        assert set(row) == {"name", "label", "available", "runsOn", "runner", "detail"}
+        assert set(row) == {"name", "label", "available", "runsOn", "runner",
+                            "detail", "accepts", "compatible"}
         assert isinstance(row["available"], bool)
+        # No netlist to judge against in the bare listing.
+        assert row["compatible"] is None
 
 
 # ---- GET .../simulation/capability, widened ------------------------------------

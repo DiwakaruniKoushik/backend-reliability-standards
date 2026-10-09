@@ -51,7 +51,13 @@ from app.services.executors import (
 )
 from app.services.simulators.base import Dialect, check_signals
 from app.services.simulators.ltspice import LTspiceSimulator, SimResult
-from app.services.simulators.registry import DEFAULT_SIMULATOR, detect_dialect, get
+from app.services.simulators.registry import (
+    DEFAULT_DIALECT,
+    detect_dialect,
+    get,
+    get_dialect,
+    native_simulator,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -186,19 +192,16 @@ class FaultSimulationService:
         # disagree on a netlist neither dialect claims -- the engine running
         # decks the other dialect's stripper had already emptied of output
         # directives. One resolution, made once, carried down.
-        if dialect is not None:
-            spec_name = dialect.name
-        else:
-            spec_name = detect_dialect(
-                netlist_text, default=DEFAULT_SIMULATOR).name
-            dialect = get(spec_name).dialect
+        if dialect is None:
+            dialect = get_dialect(
+                detect_dialect(netlist_text, default=DEFAULT_DIALECT).name)
 
         # Defence in depth: the route already refuses an unmeasurable signal
         # before a campaign is even accepted, but a campaign that reaches this
         # service by any other path must refuse here too, before any deck is
         # built -- rather than run a whole campaign and fail deep inside the
         # result reader once the engine has already spent the time.
-        check_signals(get(spec_name).engine(), request.signals)
+        check_signals(self._target_engine(dialect), request.signals)
 
         netlist, _ = dialect.strip_analyses(netlist_text)
         tmp = None
@@ -211,6 +214,23 @@ class FaultSimulationService:
         finally:
             if tmp is not None:
                 tmp.cleanup()
+
+    def _target_engine(self, dialect: Dialect):
+        """The engine the decks will actually run on, for checks made first.
+
+        Asked of the EXECUTOR, not derived from the dialect. The dialect says
+        how the deck is written; since ngspice executes Altium decks, it no
+        longer says which program runs them, and checking signals against the
+        dialect's native engine would test the wrong tool's capabilities.
+
+        Only an executor that cannot say (a test stub) falls back to the
+        dialect's native engine, which is what this check always used before.
+        """
+        target = getattr(self.executor, "target_engine", None)
+        engine = target() if callable(target) else None
+        if engine is None or not hasattr(engine, "capabilities"):
+            engine = get(native_simulator(dialect.name)).engine()
+        return engine
 
     def _run(self, netlist: str, plan: FaultPlan, request: SimulationRequest,
              workdir: Path, progress, dialect: Dialect,

@@ -104,7 +104,7 @@ from app.services.llm_client import (
     complete_json,
 )
 from app.services.simulators.base import Dialect
-from app.services.simulators.registry import DEFAULT_SIMULATOR, detect_dialect, get
+from app.services.simulators.registry import DEFAULT_DIALECT, detect_dialect, get_dialect
 
 logger = logging.getLogger(__name__)
 
@@ -373,9 +373,8 @@ class NetlistParser:
         # caller of detect_dialect in this service (fault_plan_service,
         # fault_simulation_service) detects on the raw stored netlist too, so
         # the same file resolves to the same dialect everywhere.
-        dialect = get(
-            detect_dialect(file_content, default=DEFAULT_SIMULATOR).name
-        ).dialect
+        dialect = get_dialect(
+            detect_dialect(file_content, default=DEFAULT_DIALECT).name)
 
         # normalize() is a no-op for LTspice; for Altium it rewrites the literal
         # micro sign BEFORE spicelib's own encoding detection can turn it into

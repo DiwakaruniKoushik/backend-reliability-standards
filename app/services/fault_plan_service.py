@@ -48,7 +48,7 @@ from app.models.fault_simulation import (
 )
 from app.services.pin_targets import PinTarget, pin_targets, positive_rail, supply_rails
 from app.services.simulators.base import Dialect
-from app.services.simulators.registry import DEFAULT_SIMULATOR, detect_dialect, get
+from app.services.simulators.registry import DEFAULT_DIALECT, detect_dialect, get_dialect
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +80,7 @@ def _resolve_dialect(netlist_text: str, dialect: Optional[Dialect]) -> Dialect:
     says it is something else."""
     if dialect is not None:
         return dialect
-    return get(detect_dialect(netlist_text, default=DEFAULT_SIMULATOR).name).dialect
+    return get_dialect(detect_dialect(netlist_text, default=DEFAULT_DIALECT).name)
 
 
 def _describe_for_user(detail: str, card_name: str, schematic_name: str) -> str:
