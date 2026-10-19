@@ -561,7 +561,11 @@ class BomParser:
                 skipped.append({"row": row_idx, "reason": "missing RefDes/name"})
                 continue
 
-            designators = _expand_designators(raw_name)
+            # F17: the designator is stored uppercase (as the netlist import
+            # does) so a BOM row merges with the netlist row of the same part.
+            # Applied after range expansion; only `name` - values, MPNs and
+            # descriptions keep their case ("1mF" must not become "1MF").
+            designators = [d.upper() for d in _expand_designators(raw_name)]
             if not designators:
                 # Shouldn't happen (raw_name is non-blank), but stay defensive
                 # rather than silently drop a row with no payload at all.

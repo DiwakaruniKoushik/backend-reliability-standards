@@ -108,12 +108,14 @@ from app.services.simulators.registry import DEFAULT_DIALECT, detect_dialect, ge
 
 logger = logging.getLogger(__name__)
 
-#: A designator spicelib can tokenize: a leading letter, then only what its
-#: `\w+` allows. Deliberately expressed as what IS acceptable rather than as a
-#: blacklist of awkward characters -- the set of characters a schematic tool
-#: can put in a designator is not ours to enumerate, but the set spicelib
-#: accepts is fixed and small. See NetlistParser._alias_awkward_designators.
-_SPICELIB_SAFE_DESIGNATOR = re.compile(r"^[A-Za-z]\w*$")
+#: A designator spicelib can tokenize: a leading UPPERCASE letter, then only
+#: what its `\w+` allows. Deliberately expressed as what IS acceptable rather
+#: than as a blacklist of awkward characters -- the set of characters a
+#: schematic tool can put in a designator is not ours to enumerate, but the
+#: set spicelib accepts is fixed and small. A lowercase first letter ("rload")
+#: is NOT acceptable: spicelib matches the device letter case-sensitively and
+#: rejects the whole file. See NetlistParser._alias_awkward_designators.
+_SPICELIB_SAFE_DESIGNATOR = re.compile(r"^[A-Z]\w*$")
 
 
 # ============================================================================
@@ -686,7 +688,13 @@ class NetlistParser:
                 value_model = self._value_of(editor, alias)
                 card_name = alias_to_card.get(alias.upper(), alias)
                 first_char = card_name[0].upper() if card_name else ""
-                schematic_name = dialect.to_schematic(card_name)
+                # Designators are stored uppercase on every import (F17), so a
+                # BOM "Rload" and a netlist "RLOAD" merge into one row. spicelib
+                # already uppercases what it reads; this covers the aliased
+                # names (e.g. LTspice "D§Led1"), whose case survives. Only the
+                # schematic name changes: `card_name` stays as written on the
+                # card because injection edits that exact line.
+                schematic_name = dialect.to_schematic(card_name).upper()
                 out.append((schematic_name, first_char, value_model, card_name))
             return out
 
@@ -865,7 +873,9 @@ class NetlistParser:
                 # readable complaint into `""SLIKALIAS1 1SLIKALIAS2 ...`.
                 # Leave it untouched so it fails as the malformed card it is.
                 continue
-            letter = card[0]
+            # spicelib only recognises an UPPERCASE device letter, so a
+            # lowercase-first card ("rload") is aliased with the capital.
+            letter = card[0].upper()
             while True:
                 counter += 1
                 alias = f"{letter}SLIKALIAS{counter}"

@@ -302,7 +302,9 @@ def _parse_one(text: str) -> Dict[str, Dict[str, Any]]:
                     nm = nm.strip()
                     dval = _decode_field(val)
                     if nm == "C":
-                        cur_ref = dval or None
+                        # F17: uppercase like the netlist and BOM imports, so
+                        # the merge matches a part across all three sources.
+                        cur_ref = dval.upper() if dval else None
                     elif nm == "CRot":
                         try:
                             cur["rotation"] = float(dval)
