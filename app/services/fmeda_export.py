@@ -41,6 +41,8 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.worksheet.worksheet import Worksheet
 
 from app.models.fmeda_sheet import FmedaRow
+from app.models.mode_contract import mode_source
+from app.services.fmeda_sheet_service import EXTERNAL_LABEL
 
 _HEADER_FONT = Font(bold=True, color="FFFFFF")
 _HEADER_FILL = PatternFill("solid", fgColor="44546A")
@@ -90,7 +92,8 @@ class _Column:
 
 #: Column order matches docs/planning/feature-03-excel-export.md, plus Pin
 #: (feature 11, D9) right after Failure Mode: Row # . Component . lambda
-#: (FIT) . Failure Mode . Pin . alpha (%) . lambda x alpha (FIT) . Local
+#: (FIT) . Failure Mode . Pin . alpha (%) . lambda x alpha (FIT) . lambda
+#: Source . Mode Source . Mode Note . Scope (feature batch 13-17) . Local
 #: Effect . Simulated . Sim. Detected . System Effect . Residual Safety
 #: Violation . Residual Coverage . Residual Measure . Residual Rationale .
 #: Residual Source . Residual FIT . Latent Safety Violation . Latent
@@ -110,6 +113,12 @@ _FMEDA_COLUMNS: list[_Column] = [
             _PERCENT_FORMAT, rate=True),
     _Column("λ×α (FIT)", lambda r: r.failure_rate_fm, 13,
             _FIT_FORMAT, rate=True),
+    # Feature batch 13-17. Appended after the rate block so every column a
+    # reader already knows keeps its letter.
+    _Column("λ Source", lambda r: _lambda_source(r), 18),
+    _Column("Mode Source", lambda r: r.mode_source, 11),
+    _Column("Mode Note", lambda r: r.mode_note or "", 30),
+    _Column("Scope", lambda r: EXTERNAL_LABEL if r.external else "", 18),
     _Column("Local Effect", lambda r: r.local_effect, 42),
     _Column("Simulated", lambda r: _bool_or_blank(r.simulated), 11),
     _Column("Sim. Detected", lambda r: _bool_or_blank(r.simulation_detected), 12),
@@ -133,6 +142,25 @@ _FMEDA_COLUMNS: list[_Column] = [
     _Column("Status", lambda r: r.status, 12),
     _Column("Recommended Action", lambda r: r.recommended_action, 32),
 ]
+
+
+def _term(key: str) -> str:
+    """A rate-override key as the engineer reads it: lambda_ref -> λ_ref,
+    pi_T -> π_T."""
+    if key.startswith("lambda_"):
+        return "λ_" + key[len("lambda_"):]
+    if key.startswith("pi_"):
+        return "π_" + key[len("pi_"):]
+    return key
+
+
+def _lambda_source(row: FmedaRow) -> str:
+    """"calculated", or "overridden: λ_ref, π_T" naming the terms the user
+    took over (F16 O6)."""
+    if row.lambda_source != "overridden":
+        return "calculated"
+    terms = ", ".join(_term(k) for k in row.lambda_overrides)
+    return f"overridden: {terms}" if terms else "overridden"
 
 
 def _write_header(ws: Worksheet, columns: list[_Column]) -> None:
@@ -195,6 +223,9 @@ _FOOTER_ROWS: list[tuple[str, Callable[[dict], Any], Optional[str]]] = [
      lambda m: (m.get("orphanedRows") or {}).get("failureRate"), _FIT_FORMAT),
     ("Incomplete Rows (count)",
      lambda m: (m.get("incompleteRows") or {}).get("count"), None),
+    # External-source rows (F15 D15-1), left out of every total above.
+    ("External Supply Rows (count, not in metrics)",
+     lambda m: (m.get("externalRows") or {}).get("count", 0), None),
 ]
 
 
@@ -223,26 +254,87 @@ def _write_metrics_sheet(wb: Workbook, metrics: dict[str, Any]) -> None:
         row_idx += 1
 
 
+# ---------------------------------------------------------- Mode changes sheet --
+
+#: One row per changed failure mode (F13 D3): every edited, removed or custom
+#: mode, with the user's note. A removed mode has no FMEDA row, so without
+#: this sheet its justification would not reach the export at all.
+_MODE_CHANGE_COLUMNS: list[_Column] = [
+    _Column("Component", lambda c: c["component"], 22),
+    _Column("Mode Key", lambda c: c["mode"], 22),
+    _Column("Failure Mode", lambda c: c["label"], 26),
+    _Column("Change", lambda c: c["change"], 10),
+    _Column("Standard α (%)", lambda c: c["standardPercent"], 14,
+            _PERCENT_FORMAT),
+    _Column("Effective α (%)", lambda c: c["percent"], 14, _PERCENT_FORMAT),
+    _Column("Note", lambda c: c["note"] or "", 42),
+]
+
+
+def mode_changes(components: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The edited, custom and removed modes of these components, in component
+    order: {component, mode, label, change, standardPercent, percent, note}.
+    Read from each stored breakdown (contract C1: effective modes in
+    `modes`, removed standard modes in `modes_detail["removed"]`)."""
+    out: list[dict[str, Any]] = []
+    for comp in components:
+        name = (comp.get("name") or "").strip()
+        breakdown = comp.get("breakdown") or {}
+        for m in breakdown.get("modes") or []:
+            source = mode_source(m)
+            if source == "standard":
+                continue
+            out.append({
+                "component": name, "mode": str(m.get("mode", "")),
+                "label": str(m.get("label") or m.get("mode", "")),
+                "change": source, "standardPercent": m.get("standard_percent"),
+                "percent": m.get("percent"), "note": m.get("note")})
+        detail = breakdown.get("modes_detail") or {}
+        for m in detail.get("removed") or []:
+            out.append({
+                "component": name, "mode": str(m.get("mode", "")),
+                "label": str(m.get("label") or m.get("mode", "")),
+                "change": "removed", "standardPercent": m.get("standard_percent"),
+                "percent": None, "note": m.get("note")})
+    return out
+
+
+def _write_mode_changes_sheet(wb: Workbook, changes: list[dict[str, Any]]) -> None:
+    ws = wb.create_sheet("Mode Changes")
+    for row_idx, change in enumerate(changes, start=2):
+        for col_idx, col in enumerate(_MODE_CHANGE_COLUMNS, start=1):
+            value = col.getter(change)
+            cell = ws.cell(row=row_idx, column=col_idx, value=value)
+            if col.number_format and value is not None:
+                cell.number_format = col.number_format
+    _write_header(ws, _MODE_CHANGE_COLUMNS)
+
+
 # --------------------------------------------------------------------- public --
 
 def build_fmeda_workbook(
     rows: list[FmedaRow],
     effects: dict[str, Any],
     metrics: dict[str, Any],
+    changes: Optional[list[dict[str, Any]]] = None,
 ) -> bytes:
     """The FMEDA export workbook: "FMEDA" (one row per FmedaRow, incomplete
-    rows blank not zero) and "Metrics" (one row per systemEffectMetrics entry
-    plus the lifetimeHours/orphanedRows/incompleteRows footer).
+    rows blank not zero), "Metrics" (one row per systemEffectMetrics entry
+    plus the lifetimeHours/orphanedRows/incompleteRows/externalRows footer),
+    and, only when the user changed any failure mode, "Mode Changes"
+    (`changes`, from mode_changes()).
 
     `effects` is accepted but not read today -- see the module docstring for
     why (interface symmetry with the endpoint's data assembly; nothing the
-    current two sheets need is missing from `rows`/`metrics` alone).
+    current sheets need is missing from `rows`/`metrics` alone).
     """
     del effects
 
     wb = Workbook()
     _write_fmeda_sheet(wb, rows)
     _write_metrics_sheet(wb, metrics)
+    if changes:
+        _write_mode_changes_sheet(wb, changes)
 
     buf = io.BytesIO()
     wb.save(buf)

@@ -1028,6 +1028,25 @@ async def get_netlist_import(
 
 # -- update -------------------------------------------------------------------
 
+def _rate_patch(body: ComponentUpdate) -> Optional[dict]:
+    """The `rateOverrides` patch as a plain three-way dict for the service:
+    a key present with {value, note} sets it, present as None resets it, absent
+    leaves it alone. Pydantic fills an absent key with None too, so presence is
+    read from model_fields_set."""
+    p = body.rate_overrides
+    if p is None:
+        return None
+    out: dict = {}
+    for key in ("lambda_ref", "lambda_op"):
+        if key in p.model_fields_set:
+            v = getattr(p, key)
+            out[key] = v.model_dump() if v is not None else None
+    if p.factors is not None:
+        out["factors"] = {k: (v.model_dump() if v is not None else None)
+                          for k, v in p.factors.items()}
+    return out
+
+
 @router.patch("/components/{component_id}", response_model=Component)
 async def update_component(
     component_id: str,
@@ -1060,12 +1079,17 @@ async def update_component(
             # (which a later golden run then leaves alone). Only the backfill
             # (backfill.py) writes source "golden".
             operating_point=body.operating_point,
+            # Feature batch 13-17 (F16, C3): a key-level patch of the rate
+            # overrides; null on a key resets it to the calculated value.
+            rate_overrides=_rate_patch(body),
+            user_id=str(user.get("id") or user.get("email") or ""),
         )
     except (TaxonomyMiss, MissingRequiredInput, ReferenceConditionMismatch, UnsupportedNorm) as exc:
         raise _map_engine_error(exc)
     except ValueError as exc:
         # apply_op_patch's rejection of an unknown operatingPoint field or an
-        # out-of-range value (feature 10, D10) -- same posture as an engine
+        # out-of-range value (feature 10, D10), or a rate override on a row
+        # that is not an IC (F16 D16-1) -- same posture as an engine
         # rejection: nothing persisted, 422 with the reason.
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)

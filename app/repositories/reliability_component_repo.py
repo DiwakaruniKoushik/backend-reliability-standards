@@ -21,6 +21,10 @@ STORAGE SHAPE
       order:      int,            # BOM display order
       request:    dict,           # FailureRateRequest.model_dump() (snake_case)
       breakdown:  dict,           # FailureRateBreakdown.model_dump() (snake_case)
+      partData / addedModes / operatingPoint,       # features 8, 9, 10
+      modeOverrides: list,        # failure-mode overlay (batch 13-17, C2)
+      rateOverrides: dict,        # {lambdaRef?, lambdaOp?, factors} (C2)
+      sourceScope: str | None,    # "item" | "external" on a source row (C2)
       createdAt:  datetime,       # returned as .isoformat()
       updatedAt:  datetime,
     }
@@ -137,6 +141,12 @@ class ReliabilityComponentRepo:
             # Operating-point envelope (feature 10, D10); {} for rows never
             # backfilled or edited.
             "operatingPoint": doc.get("operatingPoint") or {},
+            # Feature batch 13-17 envelope overlays (C2): the user's failure-mode
+            # overrides, rate overrides and a source row's scope. Defaults for
+            # rows written before the batch.
+            "modeOverrides": doc.get("modeOverrides") or [],
+            "rateOverrides": doc.get("rateOverrides") or {"factors": {}},
+            "sourceScope": doc.get("sourceScope"),
             "createdAt": _iso(doc.get("createdAt")),
             "updatedAt": _iso(doc.get("updatedAt")),
         }
@@ -172,6 +182,9 @@ class ReliabilityComponentRepo:
         part_data: Optional[dict[str, Any]] = None,
         added_modes: Optional[list[dict[str, Any]]] = None,
         operating_point: Optional[dict[str, Any]] = None,
+        mode_overrides: Optional[list[dict[str, Any]]] = None,
+        rate_overrides: Optional[dict[str, Any]] = None,
+        source_scope: Optional[str] = None,
     ) -> dict[str, Any]:
         """Insert a component row. request/breakdown are stored verbatim.
         A draft passes breakdown=None, status='draft'; a computed row passes the
@@ -189,7 +202,9 @@ class ReliabilityComponentRepo:
         None, same reasoning as value_model.
 
         added_modes carries over the user-added failure modes (feature 9, D7)
-        when a row is copied (reuse); a fresh row has none, so absent -> []."""
+        when a row is copied (reuse); a fresh row has none, so absent -> [].
+        mode_overrides / rate_overrides / source_scope (feature batch 13-17,
+        C2) likewise carry over on a copy and default to empty."""
         now = datetime.now(timezone.utc)
         to_insert = {
             "documentId": document_id,
@@ -207,6 +222,9 @@ class ReliabilityComponentRepo:
             "partData": part_data or {},
             "addedModes": added_modes or [],
             "operatingPoint": operating_point or {},
+            "modeOverrides": mode_overrides or [],
+            "rateOverrides": rate_overrides or {"factors": {}},
+            "sourceScope": source_scope,
             "createdAt": now,
             "updatedAt": now,
         }
@@ -252,6 +270,9 @@ class ReliabilityComponentRepo:
                 "partData": d.get("part_data") or {},
                 "addedModes": d.get("added_modes") or [],
                 "operatingPoint": d.get("operating_point") or {},
+                "modeOverrides": d.get("mode_overrides") or [],
+                "rateOverrides": d.get("rate_overrides") or {"factors": {}},
+                "sourceScope": d.get("source_scope"),
                 "createdAt": now,
                 "updatedAt": now,
             })
@@ -313,6 +334,9 @@ class ReliabilityComponentRepo:
         part_data: Optional[dict[str, Any]] = None,
         added_modes: Optional[list[dict[str, Any]]] = None,
         operating_point: Optional[dict[str, Any]] = None,
+        mode_overrides: Optional[list[dict[str, Any]]] = None,
+        rate_overrides: Optional[dict[str, Any]] = None,
+        source_scope: Optional[str] = None,
     ) -> Optional[dict[str, Any]]:
         """Partial update. When the service recomputes (request changed), it
         passes BOTH request and the fresh breakdown (and status='computed') so
@@ -338,7 +362,12 @@ class ReliabilityComponentRepo:
 
         added_modes (feature 9, D7): None = leave alone; any other value
         (including []) REPLACES the stored list -- the service always hands
-        down the full merged/updated list, never a delta."""
+        down the full merged/updated list, never a delta.
+
+        mode_overrides / rate_overrides (feature batch 13-17): the same, None =
+        leave alone, any other value replaces the stored value whole.
+        source_scope: None = leave alone ("item" / "external" set it; nothing
+        clears it, a null scope only exists on rows never toggled)."""
         oid = self._oid(component_id)
         if oid is None:
             return None
@@ -378,6 +407,12 @@ class ReliabilityComponentRepo:
         # verbatim, exactly like partData above.
         if operating_point is not None:
             set_fields["operatingPoint"] = operating_point
+        if mode_overrides is not None:
+            set_fields["modeOverrides"] = mode_overrides
+        if rate_overrides is not None:
+            set_fields["rateOverrides"] = rate_overrides
+        if source_scope is not None:
+            set_fields["sourceScope"] = source_scope
 
         result = await self._col.update_one({"_id": oid}, {"$set": set_fields})
         if result.matched_count == 0:

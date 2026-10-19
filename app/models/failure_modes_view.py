@@ -94,7 +94,8 @@ class ModesView(BaseModel):
     #: True for an independent V/I source row (request.source_kind set).
     is_source: bool = Field(False, alias="isSource")
     source_kind: Optional[Literal["voltage", "current"]] = Field(None, alias="sourceKind")
-    #: The stored scope; null on a source row means "external" (D15-1).
+    #: The scope in effect on a source row: the stored one, or "external" when
+    #: none was ever set (D15-1). null on every non-source row.
     source_scope: Optional[SourceScope] = Field(None, alias="sourceScope")
     #: Edit/remove overrides whose key the current standard split lacks.
     orphaned: list[OrphanedOverride] = Field(default_factory=list)

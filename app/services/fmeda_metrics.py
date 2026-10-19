@@ -106,7 +106,16 @@ def compute_metrics(rows: list[dict[str, Any]], effects: list[dict[str, Any]],
     not move any metric, but the UI needs the count -- and which components -- to
     show the analysis gap honestly. An incomplete row is never counted as
     detected/covered (see _metrics_for_effect).
+
+    External-source rows (feature batch 13-17, F15 D15-1) are taken out
+    FIRST, before any total: a bench supply or the vehicle battery is outside
+    the item, so its faults are robustness evidence, not hardware metrics.
+    They are never coverage, never a gap (not incomplete, not orphaned), and
+    are only counted under `externalRows` so the UI can say they were left
+    out on purpose.
     """
+    external = [r for r in rows if r.get("external")]
+    rows = [r for r in rows if not r.get("external")]
     known_ids = {str(e.get("id", "")) for e in effects}
     orphaned = [r for r in rows if r.get("systemEffectId") not in known_ids]
     incomplete = [r for r in rows if r.get("incomplete")]
@@ -127,6 +136,12 @@ def compute_metrics(rows: list[dict[str, Any]], effects: list[dict[str, Any]],
             "count": len(incomplete),
             "componentIds": sorted({
                 str(r.get("componentId")) for r in incomplete
+                if r.get("componentId")}),
+        },
+        "externalRows": {
+            "count": len(external),
+            "componentIds": sorted({
+                str(r.get("componentId")) for r in external
                 if r.get("componentId")}),
         },
     }

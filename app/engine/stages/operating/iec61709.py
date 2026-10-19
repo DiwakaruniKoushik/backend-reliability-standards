@@ -28,11 +28,20 @@ FAMILY DISPATCH
     families, the marked dispatch point below becomes a lookup
     component_class -> (conditions builder, plugin). core and the service do
     not change.
+
+FIXED FACTORS (F16 O3, contract in engine/types.py)
+    `fixed` is handed to the family through OperatingInputs. When every factor
+    the family names in THETA_FACTORS is fixed (an IC with pi_T fixed), nothing
+    reads the temperatures, so theta_op is not required and the theta_ref
+    resolution may not raise: theta_ref is still resolved when it can be (it is
+    shown in the breakdown), else reported as 0. A family that has not opted in
+    (SUPPORTS_FIXED) must never receive a non-empty `fixed`: that is a caller
+    bug, raised loudly rather than silently computing the factor anyway.
 """
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Mapping, Optional
 
 from app.engine.core import assemble
 from app.engine.exceptions import (
@@ -61,7 +70,8 @@ class IEC61709OperatingNorm:
         # the theta_ref chosen below)
         lambda_ref: float,
         # operating temperature -- already collapsed to a float by the service
-        theta_op: float,
+        # (None when not supplied: required unless pi_T is fixed)
+        theta_op: Optional[float],
         theta_op_method: ThetaOpMethod,
         # reference temperature CHOICE (table uses the row; custom uses these)
         theta_ref_method: ThetaRefMethod,
@@ -85,17 +95,109 @@ class IEC61709OperatingNorm:
         base_norm: str = "Custom",
         operating_norm: str = "IEC61709",
         modes_norm: str = "None",
+        # user-fixed factor values (F16); see FIXED FACTORS above
+        fixed: Optional[Mapping[str, float]] = None,
     ) -> Breakdown:
-        stage_flags: list[str] = []
-        stage_warnings: list[str] = []
+        fixed = dict(fixed or {})
 
         # 1. Taxonomy lookup. A miss is a hard error -- triples are never guessed.
         row = self._taxonomy.lookup(component_class, technology, subtype)
         if row is None:
             raise TaxonomyMiss(component_class, technology, subtype)
 
+        plugin = get_plugin(row["family"])
+        if fixed and not getattr(plugin, "SUPPORTS_FIXED", False):
+            raise ValueError(
+                f"family {row['family']!r} does not take fixed factors "
+                f"(got {sorted(fixed)}); only families that opt in may receive them."
+            )
+        theta_factors = getattr(plugin, "THETA_FACTORS", None)
+        needs_theta = not (theta_factors and theta_factors <= fixed.keys())
+
         # 2. Resolve theta_ref (== where lambda_ref is defined).
-        # 2. Resolve theta_ref (== where lambda_ref is defined).
+        if needs_theta:
+            if theta_op is None:
+                raise MissingRequiredInput(
+                    "theta_op",
+                    "IEC 61709 needs the operating temperature theta_op for this "
+                    "component type.",
+                )
+            theta_ref, stage_flags, stage_warnings = self._resolve_theta_ref(
+                row, component_class, technology, subtype, theta_ref_method,
+                ref_ambient, p_ref, r_th_amb_ref, ind_p_rat, ind_r_th,
+            )
+        else:
+            # Nothing reads the temperatures: resolve theta_ref only to show it,
+            # and drop the resolution's notes (they describe an unused input).
+            try:
+                theta_ref, _, _ = self._resolve_theta_ref(
+                    row, component_class, technology, subtype, theta_ref_method,
+                    ref_ambient, p_ref, r_th_amb_ref, ind_p_rat, ind_r_th,
+                )
+            except MissingRequiredInput:
+                theta_ref = None
+            stage_flags = [
+                f"theta_op and theta_ref are not used: {', '.join(sorted(theta_factors))} "
+                f"fixed by the user."
+            ]
+            stage_warnings = []
+
+        # 3. Base -> operating handshake (a). Phase 1: Custom base means
+        #    lambda_ref IS the rate at the theta_ref just resolved (the user's
+        #    own choice), so no reconciliation is possible or needed. When a
+        #    base norm emits its own reference temperature that disagrees with
+        #    theta_ref and cannot be renormalised, raise ReferenceConditionMismatch
+        #    HERE. (Unreachable in Phase 1 by construction.)
+
+        # 4. FAMILY DISPATCH. Resolve the row's family to its plugin, build that
+        #    family's self-contained conditions from the row + resolved operating
+        #    inputs, then evaluate. The stage is family-BLIND here: it names no
+        #    family and knows no family's physics -- it hands the full operating
+        #    input set to build_conditions() (each family reads only what it
+        #    needs) and calls evaluate(). Adding a family touches only the
+        #    registry and that family's plugin, never this line. An unknown/
+        #    missing family tag raises (MissingRequiredInput -> 422), never a
+        #    silent default.
+        ctx = OperatingInputs(
+            theta_op=theta_op,
+            theta_ref=theta_ref,
+            u_op=u_op,
+            u_op_over_u_rat=u_op_over_u_rat,
+            i_op_over_i_rat=i_op_over_i_rat,
+            rated_junction_temp=rated_junction_temp,
+            relay=relay,
+            switch=switch,
+            fixed=fixed,
+        )
+        conditions = plugin.build_conditions(row, ctx)
+        family_result = plugin.evaluate(conditions)
+
+        # 5. Assemble the family-blind Breakdown (lambda_ref * prod(factors)).
+        return assemble(
+            lambda_ref=lambda_ref,
+            family_result=family_result,
+            theta_op=theta_op if theta_op is not None else 0.0,
+            theta_op_method=theta_op_method,
+            theta_ref=theta_ref if theta_ref is not None else 0.0,
+            theta_ref_method=theta_ref_method,
+            base_norm=base_norm,
+            operating_norm=operating_norm,
+            modes_norm=modes_norm,
+            extra_flags=stage_flags,
+            extra_warnings=stage_warnings,
+        )
+
+    @staticmethod
+    def _resolve_theta_ref(
+        row: dict, component_class: str, technology: str, subtype: str,
+        theta_ref_method: ThetaRefMethod, ref_ambient: Optional[float],
+        p_ref: Optional[float], r_th_amb_ref: Optional[float],
+        ind_p_rat: Optional[float], ind_r_th: Optional[float],
+    ) -> tuple[float, list[str], list[str]]:
+        """theta_ref (== where lambda_ref is defined) for the request's choice,
+        with the method notes (flags) and findings (warnings) it produces."""
+        stage_flags: list[str] = []
+        stage_warnings: list[str] = []
         if theta_ref_method == "table":
             table_theta_ref = row["theta_ref"]
             if table_theta_ref is None:
@@ -146,50 +248,4 @@ class IEC61709OperatingNorm:
                 f"(table value {row['theta_ref']} C)."
             )
 
-        # 3. Base -> operating handshake (a). Phase 1: Custom base means
-        #    lambda_ref IS the rate at the theta_ref just resolved (the user's
-        #    own choice), so no reconciliation is possible or needed. When a
-        #    base norm emits its own reference temperature that disagrees with
-        #    theta_ref and cannot be renormalised, raise ReferenceConditionMismatch
-        #    HERE. (Unreachable in Phase 1 by construction.)
-
-        # 4. FAMILY DISPATCH POINT. Phase 1 taxonomy is IC-only => resolved row
-        #    is an IC. Flatten row facts (choice 1) + resolved conditions into
-        #    the IC family's self-contained conditions (choice b), then evaluate.
-        # 4. FAMILY DISPATCH. Resolve the row's family to its plugin, build that
-        #    family's self-contained conditions from the row + resolved operating
-        #    inputs, then evaluate. The stage is family-BLIND here: it names no
-        #    family and knows no family's physics -- it hands the full operating
-        #    input set to build_conditions() (each family reads only what it
-        #    needs) and calls evaluate(). Adding a family touches only the
-        #    registry and that family's plugin, never this line. An unknown/
-        #    missing family tag raises (MissingRequiredInput -> 422), never a
-        #    silent default.
-        plugin = get_plugin(row["family"])
-        ctx = OperatingInputs(
-            theta_op=theta_op,
-            theta_ref=theta_ref,
-            u_op=u_op,
-            u_op_over_u_rat=u_op_over_u_rat,
-            i_op_over_i_rat=i_op_over_i_rat,
-            rated_junction_temp=rated_junction_temp,
-            relay=relay,
-            switch=switch,
-        )
-        conditions = plugin.build_conditions(row, ctx)
-        family_result = plugin.evaluate(conditions)
-
-        # 5. Assemble the family-blind Breakdown (lambda_ref * prod(factors)).
-        return assemble(
-            lambda_ref=lambda_ref,
-            family_result=family_result,
-            theta_op=theta_op,
-            theta_op_method=theta_op_method,
-            theta_ref=theta_ref,
-            theta_ref_method=theta_ref_method,
-            base_norm=base_norm,
-            operating_norm=operating_norm,
-            modes_norm=modes_norm,
-            extra_flags=stage_flags,
-            extra_warnings=stage_warnings,
-        )
+        return theta_ref, stage_flags, stage_warnings

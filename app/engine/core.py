@@ -13,6 +13,13 @@ factors dict it is handed via math.prod, so an IC's {pi_T, pi_U} and a future
 capacitor's factor set assemble through the exact same code path. This is the
 single choke point where lambda is formed and the audit record is built.
 
+THE ONE EXCEPTION: A USER-FIXED lambda_op (feature batch 13-17, F16 D16-2)
+    A user may fix the final lambda_op. It then wins over lambda_ref *
+    prod(factors), and the invariant above no longer holds for that breakdown.
+    override_lambda_op() below is the only place that happens, so the exception
+    is as easy to find as the rule. Fixed FACTORS need no exception: the family
+    places their values in `factors` and assemble multiplies them as usual.
+
 WHAT core IS NOT
     core is not the pipeline. It does not decide which base/operating/modes
     norm runs -- that wiring lives in the operating stage (and, when base norms
@@ -90,3 +97,16 @@ def assemble(
         flags=flags,
         warnings=warnings,
     )
+
+
+def override_lambda_op(breakdown: Breakdown, value: float) -> float:
+    """Replace breakdown.lambda_op with a user-fixed value, in place.
+
+    Returns the lambda_op the formula gave (lambda_ref * prod(factors), with
+    any fixed lambda_ref or factors), which the caller records as the
+    override's "calc" value. Everything else in the breakdown is left as the
+    formula produced it, so the audit still shows how "calc" was obtained.
+    """
+    computed = breakdown.lambda_op
+    breakdown.lambda_op = value
+    return computed

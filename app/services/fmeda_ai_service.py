@@ -120,10 +120,16 @@ def _prompt(row: FmedaRow, measures: list[dict[str, Any]],
         local_effect_section = ""
         local_effect_guidance = ""
 
+    # The mode's label is what the engineer named it; a custom mode's meaning
+    # often lives in its description (feature batch 13-17), so the model gets
+    # both. Omitted, not left blank, when there is none.
+    description_line = (f"\nDESCRIPTION    {row.mode_description.strip()}"
+                        if (row.mode_description or "").strip() else "")
+
     return f"""{task}
 
 COMPONENT      {row.component_name}
-FAILURE MODE   {row.failure_mode}
+FAILURE MODE   {row.failure_mode}{description_line}
 FAILURE RATE   {row.failure_rate_fm} FIT ({row.failure_mode_distribution}% of {row.component_failure_rate} FIT)
 {local_effect_section}
 SYSTEM EFFECT being considered for this row

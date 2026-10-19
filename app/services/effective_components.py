@@ -4,6 +4,13 @@
 A draft has no breakdown, so its modes come from its type (FailureModesService
 .view) with lambda 0 -- detection does not use lambda, and coverage is
 re-weighted when a run is read (D10). The planner itself stays pure and unchanged.
+
+Feature batch 13-17 (F13 D6, D4a): the view already applies the user's mode
+overlay, so a draft's synthetic breakdown carries the effective modes in the C1
+shape, including `simulate_as` and `params`. A draft whose standard split is
+empty (Custom modes norm, no type, a source, a missing mode input) is planned
+from its custom modes alone, instead of being skipped. A computed row is passed
+through: its stored modes already carry the overlay.
 """
 from __future__ import annotations
 
@@ -23,14 +30,20 @@ def effective_components(components: list[dict[str, Any]], *, environment: Optio
             out.append(c)
             continue
         v = _SVC.view(c, environment=environment, modes_norm=modes_norm)
-        if not v.modes or v.status not in ("split", "not_tabulated"):
+        modes = [m for m in v.modes if not m.removed]
+        if not modes:
             out.append(c)
             continue
-        pending += len({m.mode for m in v.modes})
+        pending += len({m.mode for m in modes})
         out.append({**c, "breakdown": {
             "lambda_op": 0.0,
+            # The view's simulate_as is already resolved (mode_simulate_as), so
+            # it is written explicitly here: null means "not simulated".
             "modes": [{"mode": m.mode, "label": m.label, "percent": m.percent,
-                       "lambda_mode": 0.0} for m in v.modes],
+                       "lambda_mode": 0.0, "source": m.source,
+                       "standard_percent": m.standard_percent, "simulate_as": m.simulate_as,
+                       "params": dict(m.params), "note": m.note,
+                       "description": m.description} for m in modes],
             "modes_detail": {"status": "computed", "mode_group": v.mode_group or "",
                              "lambda_pending": True},
         }})

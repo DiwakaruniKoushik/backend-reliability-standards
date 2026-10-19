@@ -260,7 +260,8 @@ def test_fmeda_row_defaults():
         "id": "r1", "rowNumber": 1, "componentId": "c1", "componentName": "R1",
         "componentFailureRate": 1.0, "failureMode": "Open", "failureModeDistribution": 50.0,
         "failureRateFm": 0.5, "systemEffectId": "e1"}).model_dump(by_alias=True)
-    assert row["failureModeKey"] == "" and row["modeSource"] == "standard"
+    # failureModeKey is backfilled from failureMode on read (task B1, C6).
+    assert row["failureModeKey"] == "Open" and row["modeSource"] == "standard"
     assert row["simulateAs"] is None and row["variantResults"] == []
     assert row["external"] is False and row["stale"] is False
     assert row["lambdaSource"] == "calculated"

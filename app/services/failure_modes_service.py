@@ -52,6 +52,15 @@ FAILURE POLICY (the important part)
       - an unsupported modes norm            -> UnsupportedNorm
       - modes norm needs the environment,
         and none was supplied                -> MissingRequiredInput
+
+THE USER'S OVERLAY (feature batch 13-17, F13)
+    `attach` produces the STANDARD split only; it also serves the stateless
+    /failure-rate endpoint, which has no component and so no overrides. The
+    user's edits, removals and custom modes are applied on top by the component
+    service at every stored compute, by `resplit`, and by `view` for drafts
+    (app/services/mode_overrides.py). `view` reads a computed row's stored
+    effective modes as they are, so the editor shows exactly what the planner
+    and the FMEDA sheet use.
 """
 
 from __future__ import annotations
@@ -65,6 +74,12 @@ from app.engine.stages.modes.iec61709_failuremode import (
 from app.engine.types import Breakdown
 from app.models.failure_modes_view import ModeInputState, ModeRow, ModesView
 from app.models.failure_rate import FailureRateRequest
+from app.models.mode_contract import mode_params, mode_simulate_as, mode_source
+from app.models.reliability_component import ModeOverride
+from app.services.mode_overrides import (
+    apply_overrides, effective_overrides, legacy_added_to_overrides, overlay_breakdown,
+)
+from app.services.source_presets import source_presets
 
 #: The mode-only inputs (FailureModeInput). A missing one never blocks lambda_op (D4).
 DISCRIMINATORS: tuple[str, ...] = ("package_type", "ceramic_class", "nominal_voltage_v", "material")
@@ -116,19 +131,70 @@ def effective_failure_mode(request: dict, part_data: Optional[dict]) -> tuple[di
     return fm, sources
 
 
-def merge_added(modes: list[dict[str, Any]], added: list[dict[str, Any]],
-                lambda_op: float) -> list[dict[str, Any]]:
-    """Append the user's added modes, rescaled to lambda_op, skipping any mode
-    key the split already has (D7)."""
-    have = {str(m.get("mode")) for m in modes}
-    out = list(modes)
-    for a in added or []:
-        key = str(a.get("mode") or "")
-        if not key or key in have:
+def _mode_row(m: dict[str, Any], *, lambda_known: bool,
+              custom_keys: frozenset[str] = frozenset()) -> ModeRow:
+    """One effective mode (C1 dict) as a view row (C4).
+
+    `custom_keys` marks a legacy stored mode as custom: a mode the feature-9
+    Add failure mode endpoint merged into a breakdown carries no `source`, and
+    sometimes not even its `custom` flag, but its key is on the envelope.
+    """
+    key = str(m["mode"])
+    source = m.get("source") or ("custom" if key in custom_keys else mode_source(m))
+    pct = float(m.get("percent") or 0.0)
+    std_pct = m.get("standard_percent")
+    if std_pct is None and source == "standard":
+        std_pct = pct   # a legacy standard row is the standard's own value
+    return ModeRow(
+        mode=key, label=str(m.get("label") or key), percent=pct,
+        lambda_mode=float(m.get("lambda_mode") or 0.0) if lambda_known else None,
+        added=source == "custom", source=source,
+        standard_percent=None if source == "custom" else std_pct,
+        simulate_as=mode_simulate_as(m), params=dict(mode_params(m)),
+        note=m.get("note"), description=m.get("description") or None)
+
+
+def _removed_row(r: dict[str, Any]) -> ModeRow:
+    """A removed standard mode, listed so the editor can restore it (C4)."""
+    pct = float(r.get("standard_percent") or 0.0)
+    return ModeRow(mode=str(r["mode"]), label=str(r.get("label") or r["mode"]), percent=pct,
+                   lambda_mode=None, source="standard", standard_percent=pct,
+                   simulate_as=None, note=r.get("note"), removed=True)
+
+
+def _orphaned(overrides: list[dict[str, Any]], standard_keys: set[str]) -> list[dict[str, Any]]:
+    """Edit/remove overrides whose key the current standard split lacks, and
+    custom overrides whose key collides with a standard key (C4). Same rule as
+    mode_overrides.apply_overrides, applied to a stored breakdown."""
+    out: list[dict[str, Any]] = []
+    for o in overrides:
+        key, kind = str(o.get("mode") or ""), o.get("kind")
+        if kind in ("edit", "remove") and key not in standard_keys:
+            out.append({"mode": key, "kind": kind,
+                        "reason": f"the current standard split has no mode {key!r}"})
+        elif kind == "custom" and key in standard_keys:
+            out.append({"mode": key, "kind": kind,
+                        "reason": f"the standard split already has a mode {key!r}"})
+    return out
+
+
+def _stored_standard_split(breakdown: dict[str, Any],
+                           overrides: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The standard split a stored breakdown was built from: its standard and
+    edited modes at their standard percent, plus the removed ones. A mode a
+    custom override names is the user's, not the standard's."""
+    custom = {str(o.get("mode")) for o in overrides if o.get("kind") == "custom"}
+    out: list[dict[str, Any]] = []
+    for m in breakdown.get("modes") or []:
+        key = str(m.get("mode"))
+        if key in custom or mode_source(m) not in ("standard", "edited"):
             continue
-        pct = float(a.get("percent") or 0.0)
-        out.append({**a, "lambda_mode": lambda_op * pct / 100.0})
-        have.add(key)
+        pct = m.get("standard_percent")
+        out.append({"mode": key, "label": str(m.get("label") or key),
+                    "percent": float(m.get("percent") if pct is None else pct)})
+    for r in (breakdown.get("modes_detail") or {}).get("removed") or []:
+        out.append({"mode": str(r["mode"]), "label": str(r.get("label") or r["mode"]),
+                    "percent": float(r.get("standard_percent") or 0.0)})
     return out
 
 
@@ -256,81 +322,140 @@ class FailureModesService:
         breakdown.flags.extend(result.flags)
 
     def view(self, comp: dict[str, Any], *, environment: Optional[str],
-             modes_norm: str) -> ModesView:
-        """One row's modes for the Failure-modes step (feature 9, D2)."""
+             modes_norm: str, analysis_mode: str = "simulation") -> ModesView:
+        """One row's modes for the Failure-modes step (feature 9, D2), with the
+        user's overlay applied (feature batch 13-17, C4).
+
+        A computed row shows its STORED effective modes: the overlay was applied
+        when the row was computed (or when its overrides last changed), and the
+        stored list is what the planner and the FMEDA sheet read, so the editor
+        shows exactly that. A draft applies the overlay to the split its type
+        gives, with no lambda.
+
+        D4a: under the Custom modes norm, for a row with no type, an untabulated
+        type, a missing mode input or a source, the standard split is empty and
+        the overlay is the whole list. The status still says why there is no
+        standard split.
+        """
         request = comp.get("request") or {}
         computed = comp.get("status") == "computed" and bool(comp.get("breakdown"))
-        added_rows = [m for m in (comp.get("addedModes") or []) if m.get("mode")]
-        added_keys = {str(m["mode"]) for m in added_rows}
-        head = dict(component_id=str(comp.get("id", "")), name=comp.get("name") or "",
-                    value_model=comp.get("valueModel"), order=int(comp.get("order") or 0),
-                    computed=computed, mapping_confirmed=bool(comp.get("mappingConfirmed")))
+        overrides = effective_overrides(comp)
+        kind = request.get("source_kind")
+        source_kind = kind if kind in ("voltage", "current") else None
+        head = dict(
+            component_id=str(comp.get("id", "")), name=comp.get("name") or "",
+            value_model=comp.get("valueModel"), order=int(comp.get("order") or 0),
+            computed=computed, mapping_confirmed=bool(comp.get("mappingConfirmed")),
+            overrides=[ModeOverride.model_validate(o) for o in overrides],
+            is_source=source_kind is not None, source_kind=source_kind,
+            # D15-1: null on a source row means "external"; shown resolved.
+            source_scope=(comp.get("sourceScope") or "external") if source_kind else None,
+            presets=[ModeRow.model_validate({**p, "added": True})
+                     for p in source_presets(source_kind)],
+            analysis_mode=analysis_mode if analysis_mode in ("simulation", "standards")
+            else "simulation",
+        )
         triple = component_triple(request)
         fm, sources = effective_failure_mode(request, comp.get("partData"))
         key = required_mode_input(*triple) if triple else None
         mode_input = (ModeInputState(key=key, value=fm.get(key), source=sources.get(key))
                       if key else None)
-
-        if modes_norm in self._NO_SPLIT_NORMS or not self.supports(modes_norm):
-            bd = comp.get("breakdown") or {}
-            return ModesView(**head, status="no_split",
-                             lambda_op=float(bd["lambda_op"]) if computed else None,
-                             reason="this document's modes standard performs no split")
+        no_split_norm = modes_norm in self._NO_SPLIT_NORMS or not self.supports(modes_norm)
+        no_split_reason = "this document's modes standard performs no split"
 
         if computed:
             bd = comp["breakdown"]
             detail = bd.get("modes_detail") or {}
-            rows = [ModeRow(mode=str(m["mode"]), label=str(m.get("label") or m["mode"]),
-                            percent=float(m.get("percent") or 0.0),
-                            lambda_mode=float(m.get("lambda_mode") or 0.0),
-                            added=str(m["mode"]) in added_keys)
+            custom_keys = frozenset(str(o["mode"]) for o in overrides if o.get("kind") == "custom")
+            rows = [_mode_row(m, lambda_known=True, custom_keys=custom_keys)
                     for m in (bd.get("modes") or [])]
-            tabulated = [r for r in rows if not r.added]
+            removed = [_removed_row(r) for r in (detail.get("removed") or [])]
+            std_keys = {r.mode for r in rows if r.source != "custom"} | {r.mode for r in removed}
+            lam = float(bd.get("lambda_op") or 0.0)
+            if no_split_norm:
+                return self._view(head, status="no_split", lambda_op=lam, rows=rows,
+                                  orphaned=_orphaned(overrides, std_keys), reason=no_split_reason)
+            tabulated = [r for r in rows if r.source != "custom"] + removed
             status = _STATUS_FROM_DETAIL.get(detail.get("status"),
                                              "split" if tabulated else "not_tabulated")
-            return ModesView(**head, status=status, lambda_op=float(bd.get("lambda_op") or 0.0),
-                             modes=rows, mode_group=detail.get("mode_group"),
-                             mode_input=mode_input, reason=detail.get("reason"))
+            return self._view(head, status=status, lambda_op=lam, rows=rows + removed,
+                              orphaned=_orphaned(overrides, std_keys),
+                              mode_group=detail.get("mode_group"), mode_input=mode_input,
+                              reason=detail.get("reason"))
 
-        extra = [ModeRow(mode=str(m["mode"]), label=str(m.get("label") or m["mode"]),
-                         percent=float(m.get("percent") or 0.0), lambda_mode=None, added=True)
-                 for m in added_rows]
-        if triple is None:
-            return ModesView(**head, status="no_type", modes=extra,
-                             reason="a split is selected by the component type; this row has none")
-        if environment is None:
-            return ModesView(**head, status="no_split", modes=extra,
-                             reason="the document has no environment (IEC 61709 Table 1)")
-        try:
-            res = compute_failure_modes(
-                component_class=triple[0], technology=triple[1], subtype=triple[2],
-                lambda_op=0.0, environment=environment,
-                **{k: fm.get(k) for k in DISCRIMINATORS})
-        except MissingRequiredInput as exc:
-            if exc.field_name not in DISCRIMINATORS:
-                raise
-            return ModesView(**head, status="needs_input", modes=extra,
-                             mode_input=mode_input, reason=exc.reason)
-        rows = [ModeRow(mode=m.mode, label=m.label, percent=m.percent, lambda_mode=None)
-                for m in res.modes]
-        have = {r.mode for r in rows}
-        return ModesView(**head, status="split" if res.modes else "not_tabulated",
-                         modes=rows + [a for a in extra if a.mode not in have],
-                         mode_group=res.detail.get("mode_group"), mode_input=mode_input,
-                         reason=res.detail.get("reason"))
+        standard: list[dict[str, Any]] = []
+        mode_group: Optional[str] = None
+        if no_split_norm:
+            status, reason, mode_input = "no_split", no_split_reason, None
+        elif triple is None:
+            status, reason = "no_type", "a split is selected by the component type; this row has none"
+        elif environment is None:
+            status, reason = "no_split", "the document has no environment (IEC 61709 Table 1)"
+        else:
+            try:
+                res = compute_failure_modes(
+                    component_class=triple[0], technology=triple[1], subtype=triple[2],
+                    lambda_op=0.0, environment=environment,
+                    **{k: fm.get(k) for k in DISCRIMINATORS})
+            except MissingRequiredInput as exc:
+                if exc.field_name not in DISCRIMINATORS:
+                    raise
+                status, reason = "needs_input", exc.reason
+            else:
+                standard = [{"mode": m.mode, "label": m.label, "percent": m.percent,
+                             "lambda_mode": 0.0} for m in res.modes]
+                status = "split" if res.modes else "not_tabulated"
+                reason, mode_group = res.detail.get("reason"), res.detail.get("mode_group")
+        modes, removed, orphaned = apply_overrides(standard, overrides, 0.0)
+        rows = ([_mode_row(m, lambda_known=False) for m in modes]
+                + [_removed_row(r) for r in removed])
+        return self._view(head, status=status, lambda_op=None, rows=rows, orphaned=orphaned,
+                          mode_group=mode_group, mode_input=mode_input, reason=reason)
+
+    @staticmethod
+    def _view(head: dict[str, Any], *, status: str, lambda_op: Optional[float],
+              rows: list[ModeRow], orphaned: list[dict[str, Any]],
+              mode_group: Optional[str] = None, mode_input: Optional[ModeInputState] = None,
+              reason: Optional[str] = None) -> ModesView:
+        return ModesView(**head, status=status, lambda_op=lambda_op, modes=rows,
+                         sum_percent=sum(r.percent for r in rows if not r.removed),
+                         orphaned=orphaned, mode_group=mode_group, mode_input=mode_input,
+                         reason=reason)
 
     def resplit(self, breakdown: dict[str, Any], failure_mode: dict[str, Any], *,
                 environment: Optional[str], modes_norm: str,
                 component: Optional[tuple[str, str, str]],
-                added: list[dict[str, Any]]) -> dict[str, Any]:
-        """Re-split a computed row's STORED lambda_op after its mode input changed
-        (D5). No operating recompute. Added modes are kept, rescaled."""
+                overrides: Optional[list[dict[str, Any]]] = None,
+                added: Optional[list[dict[str, Any]]] = None) -> dict[str, Any]:
+        """Re-split a computed row's STORED lambda_op (D5): after its mode input
+        changed, or after its mode overrides changed (feature batch 13-17). No
+        operating recompute.
+
+        `overrides` are the effective overrides (mode_overrides.effective_
+        overrides); `added` is the legacy feature-9 list, converted the same way
+        for callers that still hold one. The standard split is recomputed from
+        the type and the overlay applied on top, so an override the user just
+        removed really disappears instead of surviving in the stored modes.
+
+        A row with no split to recompute (no type, or a modes norm that does not
+        split) keeps its STORED standard modes as the split. The engine never
+        gives such a row standard modes, so normally that is []; but a row
+        stored by an older path (a document written before it recorded its
+        modes norm, say) may carry them, and an overlay edit must never silently
+        drop them.
+        """
+        overrides = list(overrides or [])
+        named = {str(o.get("mode")) for o in overrides}
+        overrides += [o for o in legacy_added_to_overrides(added or []) if o["mode"] not in named]
         out = dict(breakdown)
         lam = float(out.get("lambda_op") or 0.0)
         warnings = [w for w in (out.get("warnings") or []) if "Failure-modes step" not in w]
         modes: list[dict[str, Any]] = []
         detail: dict[str, Any] = dict(out.get("modes_detail") or {})
-        if component is not None and self.supports(modes_norm) and modes_norm not in self._NO_SPLIT_NORMS:
+        if (component is None or not self.supports(modes_norm)
+                or modes_norm in self._NO_SPLIT_NORMS):
+            modes = _stored_standard_split(out, overrides)
+        else:
             try:
                 res = compute_failure_modes(
                     component_class=component[0], technology=component[1], subtype=component[2],
@@ -346,7 +471,7 @@ class FailureModesService:
                           "modes_norm": modes_norm, "reason": exc.reason}
                 warnings.append(f"No failure-mode split yet: {exc.reason} λ_op is unaffected; "
                                 "set it on the Failure-modes step.")
-        out["modes"] = merge_added(modes, added, lam)
+        out["modes"] = modes
         out["modes_detail"] = detail
         out["warnings"] = warnings
-        return out
+        return overlay_breakdown(out, overrides)

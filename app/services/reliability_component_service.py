@@ -86,6 +86,21 @@ ORDER
     If a create omits `order`, the repo's next_order() assigns the next BOM slot
     for the document.
 
+ENVELOPE OVERLAYS (feature batch 13-17)
+    Three user-owned envelope fields shape what a compute stores, and all of
+    them are applied in ONE place, `_compute`, so the compute sites cannot
+    drift apart:
+      - `modeOverrides` (F13): edit / remove / add failure modes on top of the
+        standard split (app/services/mode_overrides.py).
+      - `rateOverrides` (F16): user-fixed lambda_ref / lambda_op / factors,
+        handed to the engine as `request.rate_overrides` on IC rows only and
+        never kept in the stored request.
+      - `sourceScope` (F15): item / external for a V/I source row. Read by the
+        planner and the FMEDA sheet; it does not change the stored breakdown.
+    The reuse import copies all three verbatim. A change to any of them, and
+    every recompute, re-syncs the component's FMEDA rows in place
+    (app/services/fmeda_sync.py).
+
 WHAT IT DOES NOT DO
     No Mongo mechanics (repo). No auth (routes). No physics (engine). It
     orchestrates: compute -> persist -> map to model.
@@ -94,12 +109,13 @@ WHAT IT DOES NOT DO
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.models.bom_import import BomImport
-from app.models.failure_rate import FailureRateRequest
+from app.models.failure_rate import FailureRateRequest, RateOverridesInput
 from app.models.gerber_import import GerberImport
 from app.models.netlist_import import NetlistImport, NetlistImportListItem
 from app.models.operating_point import apply_op_patch
@@ -111,8 +127,93 @@ from app.repositories.gerber_import_repo import GerberImportRepo
 from app.repositories.netlist_import_repo import NetlistImportRepo
 from app.repositories.reliability_component_repo import ReliabilityComponentRepo
 from app.repositories.reliability_document_repo import ReliabilityDocumentRepo
-from app.services.failure_modes_service import effective_failure_mode, merge_added
+from app.services import fmeda_sync
+from app.services.failure_modes_service import (
+    FailureModesService, component_triple, effective_failure_mode,
+)
 from app.services.failure_rate_service import FailureRateService
+from app.services.mode_overrides import (
+    check_labels_unique, effective_overrides, normalise_overrides, overlay_breakdown,
+)
+
+_MODES = FailureModesService()
+
+
+# -- rate overrides (feature batch 13-17, F16 / contract C7) --------------------
+# The envelope's `rateOverrides` is the ONLY stored source of truth. At compute
+# time it is converted to the engine's snake_case RateOverridesInput and put on
+# the request handed to calculate(); the stored `request` never keeps it, so a
+# full-replace `request` from the client can neither set nor clear an override.
+
+_RATE_ENV_KEYS = (("lambda_ref", "lambdaRef"), ("lambda_op", "lambdaOp"))
+
+
+def rate_overrides_input(env: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """Envelope `rateOverrides` -> the C7 RateOverridesInput dict, or None when
+    nothing is overridden."""
+    env = env or {}
+    factors = env.get("factors") or {}
+    if not factors and not any(env.get(k) for _, k in _RATE_ENV_KEYS):
+        return None
+    out: dict[str, Any] = {"factors": {k: float(v["value"]) for k, v in factors.items()},
+                           "notes": {}}
+    for key, env_key in _RATE_ENV_KEYS:
+        item = env.get(env_key)
+        if item:
+            out[key] = float(item["value"])
+            if item.get("note"):
+                out["notes"][key] = item["note"]
+    for k, v in factors.items():
+        if v.get("note"):
+            out["notes"][k] = v["note"]
+    return out
+
+
+def apply_rate_patch(stored: Optional[dict[str, Any]], patch: dict[str, Any], *,
+                     user_id: str) -> dict[str, Any]:
+    """Merge a C3 `rateOverrides` patch into the stored envelope value.
+
+    `patch` is snake_case and three-way per key: present with {value, note?}
+    sets it (stamped setAt / setBy), present as None resets it to the
+    calculated value, absent leaves it alone. Same inside `factors`.
+    """
+    stored = stored or {}
+    now = datetime.now(timezone.utc).isoformat()
+
+    def stamp(v: dict[str, Any]) -> dict[str, Any]:
+        return {"value": float(v["value"]), "note": v.get("note") or None,
+                "setAt": now, "setBy": user_id}
+
+    out: dict[str, Any] = {k: stored.get(k) for _, k in _RATE_ENV_KEYS}
+    out["factors"] = dict(stored.get("factors") or {})
+    for key, env_key in _RATE_ENV_KEYS:
+        if key in patch:
+            out[env_key] = None if patch[key] is None else stamp(patch[key])
+    for k, v in (patch.get("factors") or {}).items():
+        if v is None:
+            out["factors"].pop(k, None)
+        else:
+            out["factors"][k] = stamp(v)
+    return out
+
+
+def _patch_sets_a_value(patch: dict[str, Any]) -> bool:
+    return (any(patch.get(k) is not None for k, _ in _RATE_ENV_KEYS)
+            or any(v is not None for v in (patch.get("factors") or {}).values()))
+
+
+def _ic_scope():
+    """app.standards.ic_scope (the IC rule, owned by the rate-engine task),
+    imported at call time so this module never depends on it at import."""
+    from app.standards import ic_scope
+    return ic_scope
+
+
+def _doc_norms(parent: Optional[dict], request: dict[str, Any]) -> tuple[str, str]:
+    """(operating_norm, base_norm) as plain strings, the document's first."""
+    p = parent or {}
+    return (str(p.get("operatingNorm") or request.get("operating_norm") or ""),
+            str(p.get("baseNorm") or request.get("base_norm") or ""))
 
 
 #: The four immutable axes a stored breakdown is computed under. Two documents
@@ -219,6 +320,73 @@ class ReliabilityComponentService:
             target["environment"] = parent.get("environment")
         return target
 
+    def _prepare_request(self, request: FailureRateRequest, parent: Optional[dict],
+                         part_data: Optional[dict]) -> FailureRateRequest:
+        """Stamp the document context and fill a missing mode-only input from
+        part data (feature 9, D6a): the shared front half of every compute."""
+        if parent is not None:
+            request = self._stamp_norms(request, parent)
+        fm, _src = effective_failure_mode(request.model_dump(mode="json"), part_data)
+        if fm:
+            request = FailureRateRequest.model_validate(
+                {**request.model_dump(), "failure_mode": fm})
+        return request
+
+    def _compute(self, request: FailureRateRequest, envelope: dict[str, Any],
+                 parent: Optional[dict]) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Run the engine for a stored row and return (request, breakdown) to
+        persist. The ONE place a stored row is computed, so every compute site
+        (create, the update request path, a rate-override recompute) applies the
+        envelope the same way:
+
+          - rate overrides (F16 / C7): the envelope's `rateOverrides` go onto the
+            request handed to calculate(), on an IC row only (D16-1). On any
+            other row they are kept but inactive and listed in
+            `overrides_inactive`, so a row switched away from an IC type and
+            back gets them again (D16-3). Whatever `rate_overrides` the client
+            put on the request is replaced, and the stored request never keeps
+            one.
+          - the failure-mode overlay (F13 D6): applied to the fresh standard
+            split, with the removed standard modes in modes_detail["removed"].
+
+        Engine rejections propagate (decision 1a).
+        """
+        ro = rate_overrides_input(envelope.get("rateOverrides"))
+        inactive: list[dict[str, Any]] = []
+        engine_ro = None
+        if ro is not None:
+            req_dict = request.model_dump(mode="json")
+            op_norm, base_norm = _doc_norms(parent, req_dict)
+            if _ic_scope().is_ic(req_dict, op_norm, base_norm):
+                engine_ro = RateOverridesInput.model_validate(ro)
+            else:
+                keys = ([k for k, _ in _RATE_ENV_KEYS if k in ro] + sorted(ro["factors"]))
+                inactive = [{"key": k, "reason": "overrides apply to integrated circuits "
+                                                 "only; this row is not one (kept, inactive)"}
+                            for k in keys]
+        request = request.model_copy(update={"rate_overrides": engine_ro})
+        response = self._calculator.calculate(request)
+        bd = response.breakdown.model_dump(mode="json")
+        if inactive:
+            bd["overrides_inactive"] = list(bd.get("overrides_inactive") or []) + inactive
+        bd = overlay_breakdown(bd, effective_overrides(envelope))
+        stored = request.model_dump(mode="json")
+        stored.pop("rate_overrides", None)
+        return stored, bd
+
+    def _check_rate_overrides(self, name: str, request: dict[str, Any],
+                              parent: Optional[dict], env: dict[str, Any]) -> None:
+        """D16-1: rate overrides are accepted on IC rows only. Raises ValueError
+        naming the row (the route maps it to 422)."""
+        ro = rate_overrides_input(env)
+        if ro is None:
+            return
+        op_norm, base_norm = _doc_norms(parent, request)
+        try:
+            _ic_scope().validate_rate_overrides(request, op_norm, base_norm, ro)
+        except ValueError as exc:
+            raise ValueError(f"{name}: {exc}") from exc
+
     async def create_component(
         self,
         *,
@@ -246,19 +414,16 @@ class ReliabilityComponentService:
             return None
         project_id = parent["projectId"]
 
-        # Norms come from the document, not the client.
-        request = self._stamp_norms(request, parent)
-
-        # Feature 9, D6a: fill a missing mode-only discriminator (ceramic class,
-        # package type, ...) from part data before computing. A brand-new row
-        # has no partData of its own yet, so this is a no-op today; the fill is
-        # applied here anyway so both compute sites share the same rule.
-        fm, _src = effective_failure_mode(request.model_dump(mode="json"), None)
-        if fm:
-            request = FailureRateRequest.model_validate({**request.model_dump(), "failure_mode": fm})
+        # Norms come from the document, not the client. Feature 9, D6a: fill a
+        # missing mode-only discriminator (ceramic class, package type, ...)
+        # from part data before computing. A brand-new row has no partData of
+        # its own yet, so that is a no-op today; it runs anyway so every
+        # compute site shares the same rule.
+        request = self._prepare_request(request, parent, None)
 
         # Compute FIRST -- if this raises, we never touch the DB (decision 1a).
-        response = self._calculator.calculate(request)
+        # A new row has no envelope overrides yet, so the overlay is empty.
+        stored_request, breakdown = self._compute(request, {}, parent)
 
         slot = order if order is not None else await self._components.next_order(document_id)
 
@@ -267,8 +432,8 @@ class ReliabilityComponentService:
             project_id=project_id,
             name=name,
             order=slot,
-            request=request.model_dump(mode="json"),
-            breakdown=response.breakdown.model_dump(mode="json"),
+            request=stored_request,
+            breakdown=breakdown,
             status="computed",
             value_model=value_model,
             mapping_confirmed=mapping_confirmed,
@@ -442,6 +607,11 @@ class ReliabilityComponentService:
                     "request": req,
                     "breakdown": it.get("breakdown"),
                     "part_data": it.get("part_data"),
+                    # Only the reuse importer carries these (feature batch
+                    # 13-17); netlist / BOM / Gerber rows start empty.
+                    "mode_overrides": it.get("mode_overrides"),
+                    "rate_overrides": it.get("rate_overrides"),
+                    "source_scope": it.get("source_scope"),
                 })
                 order_cursor += 1
                 continue
@@ -510,7 +680,15 @@ class ReliabilityComponentService:
             # Value changed -> REPLACE this row wholesale with the incoming data.
             if old.get("breakdown") is not None or old.get("status") == "computed":
                 computed_cleared += 1
+            # Reuse carries the source row's overlays (feature batch 13-17): a
+            # replaced row takes them with the rest of the source's data. The
+            # other importers carry none, and leave the row's own alone.
+            overlays = ({"modeOverrides": it.get("mode_overrides") or [],
+                         "rateOverrides": it.get("rate_overrides") or {"factors": {}},
+                         "sourceScope": it.get("source_scope")}
+                        if "mode_overrides" in it else {})
             to_update.append((old["id"], {
+                **overlays,
                 # Import-owned fields set VERBATIM (bulk_set does no merge), so a
                 # field the incoming lacks lands as None -> the old value is
                 # dropped, which is the intended behaviour.
@@ -936,6 +1114,11 @@ class ReliabilityComponentService:
             # it was measured/entered against the same computed breakdown
             # this copy re-persists verbatim.
             operating_point=source.get("operatingPoint") or {},
+            # Feature batch 13-17: the overlays travel with the breakdown they
+            # were applied to.
+            mode_overrides=source.get("modeOverrides") or [],
+            rate_overrides=source.get("rateOverrides") or {"factors": {}},
+            source_scope=source.get("sourceScope"),
         )
         return Component.model_validate(created)
 
@@ -1024,6 +1207,12 @@ class ReliabilityComponentService:
                     # refresh" only when this is None, else it would blank out
                     # an unchanged target row's own partData with {}.
                     "part_data": row.get("partData") or None,
+                    # Feature batch 13-17 (F13 D6, F16 O6, F15 D15-1): the
+                    # user's mode overlay (legacy addedModes folded in), rate
+                    # overrides and source scope are copied verbatim.
+                    "mode_overrides": effective_overrides(row),
+                    "rate_overrides": row.get("rateOverrides") or {"factors": {}},
+                    "source_scope": row.get("sourceScope"),
                 })
             # target exists (checked above), so merge never returns None here.
             merged = await self.merge_components(
@@ -1110,6 +1299,8 @@ class ReliabilityComponentService:
         mapping_confirmed: Optional[bool] = None,
         part_data: Optional[dict[str, Optional[dict[str, Any]]]] = None,
         operating_point: Optional[dict[str, Optional[dict[str, Any]]]] = None,
+        rate_overrides: Optional[dict[str, Any]] = None,
+        user_id: str = "",
     ) -> Optional[Component]:
         """Partial update with three input modes (at most one of request /
         draft_request):
@@ -1132,17 +1323,44 @@ class ReliabilityComponentService:
         matters for the mapping step, which confirms a mapping WITHOUT touching
         inputs -- and for an override, which changes `component` (a draft edit)
         and re-confirms in the same call.
+
+        `rate_overrides` (feature batch 13-17, F16 / C3) is a key-level patch of
+        the envelope's `rateOverrides` (see apply_rate_patch), orthogonal to the
+        three modes like part_data. Setting a value is accepted on IC rows only
+        (D16-1, ValueError -> 422 naming the row); a reset is always accepted.
+        On a computed row with no `request` in the same PATCH, the stored request
+        is recomputed with the new overrides, so the stored lambda follows them.
+
+        Every recompute, and every rate-override patch, re-syncs the
+        component's FMEDA rows in place (C6).
         """
         # Resolve the existing row and its parent document once. `existing` is
         # needed by the draft-edit path to merge into, and `parent` by both write
         # paths to stamp document context, so bind both up front.
         existing = None
         parent = None
-        if (request is not None or draft_request is not None
+        if (request is not None or draft_request is not None or rate_overrides is not None
                 or part_data is not None or operating_point is not None):
             existing = await self._components.get(component_id)
-            if existing is not None and (request is not None or draft_request is not None):
+            if existing is not None and (request is not None or draft_request is not None
+                                         or rate_overrides is not None):
                 parent = await self._docs.get(existing["documentId"])
+
+        # rateOverrides (F16): merged here, validated against the request the
+        # row will have AFTER this PATCH (in each branch below), written by the
+        # repo verbatim.
+        merged_ro = None
+        if rate_overrides is not None:
+            if existing is None:
+                return None
+            merged_ro = apply_rate_patch(existing.get("rateOverrides"), rate_overrides,
+                                         user_id=user_id)
+        check_ro = rate_overrides is not None and _patch_sets_a_value(rate_overrides)
+        envelope = dict(existing or {})
+        if merged_ro is not None:
+            envelope["rateOverrides"] = merged_ro
+        row_name = str((existing or {}).get("name") or component_id)
+        sync_reason: Optional[str] = "rate_override" if rate_overrides is not None else None
 
         # partData (feature 8, D4) is orthogonal to the three modes below, like
         # value_model: a field-level merge in which the user's value becomes
@@ -1171,38 +1389,35 @@ class ReliabilityComponentService:
             # Finalize / recompute path. REPLACE is correct here: `request` is a
             # complete, validated FailureRateRequest, so merging could only let a
             # stale key survive into a computed row.
-            if parent is not None:
-                request = self._stamp_norms(request, parent)
-            # Feature 9, D6a: fill a missing mode-only discriminator from the
-            # row's stored part data before computing, so a BOM's ceramic
-            # class / package type / material / rated voltage is used even
-            # though only the Acceleration form used to read it.
-            fm, _src = effective_failure_mode(
-                request.model_dump(mode="json"), (existing or {}).get("partData"))
-            if fm:
-                request = FailureRateRequest.model_validate(
-                    {**request.model_dump(), "failure_mode": fm})
-            # Compute FIRST; a rejection aborts the whole update.
-            response = self._calculator.calculate(request)
-            # Feature 9, D7: a mode the user added (Add failure mode) lives on
-            # the envelope, not in the stored breakdown, so it is re-merged
-            # into every fresh split here -- otherwise a recompute (or the
-            # draft-edit path below) would silently drop it.
-            bd = response.breakdown.model_dump(mode="json")
-            bd["modes"] = merge_added(bd["modes"], (existing or {}).get("addedModes") or [],
-                                      bd["lambda_op"])
+            #
+            # Feature 9, D6a: _prepare_request fills a missing mode-only
+            # discriminator from the row's stored part data before computing,
+            # so a BOM's ceramic class / package type / material / rated
+            # voltage is used even though only the Acceleration form used to
+            # read it.
+            request = self._prepare_request(request, parent, (existing or {}).get("partData"))
+            if check_ro:
+                self._check_rate_overrides(row_name, request.model_dump(mode="json"),
+                                           parent, merged_ro)
+            # Compute FIRST; a rejection aborts the whole update. The envelope's
+            # mode overlay (F13 D6, which replaced feature 9's addedModes merge)
+            # and rate overrides are applied inside _compute, so a recompute
+            # never drops either.
+            stored_request, bd = self._compute(request, envelope, parent)
             updated = await self._components.update(
                 component_id,
                 name=name,
                 order=order,
-                request=request.model_dump(mode="json"),
+                request=stored_request,
                 breakdown=bd,
                 status="computed",
                 value_model=value_model,
                 mapping_confirmed=mapping_confirmed,
                 part_data=merged_part_data,
                 operating_point=merged_op_point,
+                rate_overrides=merged_ro,
             )
+            sync_reason = "recompute"
         elif draft_request is not None:
             # Draft-edit path: MERGE partial input into the stored request, stay a
             # draft, clear the breakdown.
@@ -1235,6 +1450,8 @@ class ReliabilityComponentService:
             # Stamped AFTER the merge: the document owns these four, so a client
             # can neither clear nor contradict them.
             self._stamp_document_context(merged, parent)
+            if check_ro:
+                self._check_rate_overrides(row_name, merged, parent, merged_ro)
             updated = await self._components.update(
                 component_id,
                 name=name,
@@ -1246,9 +1463,39 @@ class ReliabilityComponentService:
                 mapping_confirmed=mapping_confirmed,
                 part_data=merged_part_data,
                 operating_point=merged_op_point,
+                rate_overrides=merged_ro,
+            )
+        elif (merged_ro is not None and existing is not None
+              and existing.get("status") == "computed" and existing.get("breakdown")):
+            # A rate-override patch on its own, on a computed row: recompute the
+            # STORED request with the new overrides, so the stored lambda (and
+            # the mode split, the plan and the FMEDA rows after it) follows them
+            # without the user having to re-save the Acceleration step.
+            stored_req = dict(existing.get("request") or {})
+            if check_ro:
+                self._check_rate_overrides(row_name, stored_req, parent, merged_ro)
+            request = self._prepare_request(
+                FailureRateRequest.model_validate(stored_req), parent, existing.get("partData"))
+            stored_request, bd = self._compute(request, envelope, parent)
+            updated = await self._components.update(
+                component_id,
+                name=name,
+                order=order,
+                request=stored_request,
+                breakdown=bd,
+                value_model=value_model,
+                mapping_confirmed=mapping_confirmed,
+                part_data=merged_part_data,
+                operating_point=merged_op_point,
+                rate_overrides=merged_ro,
             )
         else:
             # Metadata-only update: leave breakdown/status/request untouched.
+            # A rate-override patch on a draft is only stored; it applies when
+            # the row is computed.
+            if check_ro and existing is not None:
+                self._check_rate_overrides(row_name, dict(existing.get("request") or {}),
+                                           parent, merged_ro)
             updated = await self._components.update(
                 component_id,
                 name=name,
@@ -1257,9 +1504,110 @@ class ReliabilityComponentService:
                 mapping_confirmed=mapping_confirmed,
                 part_data=merged_part_data,
                 operating_point=merged_op_point,
+                rate_overrides=merged_ro,
             )
 
+        if updated and sync_reason is not None:
+            await fmeda_sync.sync_component_rows(
+                self._db, str(updated["documentId"]), component_id, reason=sync_reason)
         return Component.model_validate(updated) if updated else None
+
+    # -- failure-mode overlay, source scope (feature batch 13-17) -------------
+
+    async def set_mode_overrides(self, component_id: str,
+                                 overrides: list[dict]) -> Optional[dict]:
+        """Replace a component's mode overrides (F13 D12, contract C3).
+
+        Validates the list (mode_overrides.normalise_overrides, plus unique
+        labels over the resulting effective modes), stores it as
+        `modeOverrides` and empties the legacy `addedModes` (its entries are
+        part of `overrides` already when the caller started from the modes
+        view; this is the read-time migration of D13 made permanent).
+
+        A computed row's stored breakdown is re-split: the STORED lambda_op is
+        split by the current standard split with the new overlay applied. No
+        operating recompute, so nothing about lambda can change here.
+
+        Returns the stored component dict (repo shape), or None when the
+        component does not exist. Raises ValueError (-> 422) on a bad list.
+        Does NOT sync the FMEDA sheet: the caller does, so the FMEDA "Add
+        failure mode" endpoint can run its own row flow instead.
+        """
+        comp = await self._components.get(component_id)
+        if comp is None:
+            return None
+        parent = await self._docs.get(comp["documentId"]) or {}
+        normalised = normalise_overrides(overrides)
+        environment, modes_norm = parent.get("environment"), parent.get("modesNorm", "Custom")
+        request = comp.get("request") or {}
+        if comp.get("status") == "computed" and comp.get("breakdown"):
+            fm, _src = effective_failure_mode(request, comp.get("partData"))
+            breakdown = _MODES.resplit(
+                comp["breakdown"], fm, environment=environment, modes_norm=modes_norm,
+                component=component_triple(request), overrides=normalised)
+            check_labels_unique(breakdown["modes"])
+            return await self._components.update(
+                component_id, breakdown=breakdown, mode_overrides=normalised, added_modes=[])
+        view = _MODES.view({**comp, "modeOverrides": normalised, "addedModes": []},
+                           environment=environment, modes_norm=modes_norm)
+        check_labels_unique([{"mode": m.mode, "label": m.label}
+                             for m in view.modes if not m.removed])
+        return await self._components.update(
+            component_id, mode_overrides=normalised, added_modes=[])
+
+    async def apply_modes_to_type(self, document_id: str,
+                                  component_id: str) -> Optional[dict[str, Any]]:
+        """Copy one component's mode overrides to every other component of the
+        same type in its document (F13 D1): the same IEC 61709 triple, or, for
+        a source, the same source kind.
+
+        Each target goes through set_mode_overrides, so it is validated and
+        re-split exactly like a single PUT; a target that fails validation is
+        reported in `skipped` with the reason and the rest still apply. Returns
+        None when the component is not in this document. Raises ValueError
+        when the component has no type to match on.
+        """
+        src = await self._components.get(component_id)
+        if src is None or str(src.get("documentId")) != str(document_id):
+            return None
+        request = src.get("request") or {}
+        triple = component_triple(request)
+        kind = request.get("source_kind")
+        if triple is None and not kind:
+            raise ValueError(f"{src.get('name') or component_id} has no component type, "
+                             "so there are no parts of the same type to apply to")
+        overrides = effective_overrides(src)
+        updated: list[str] = []
+        skipped: list[dict[str, str]] = []
+        for c in await self._components.list_by_document(document_id):
+            if c["id"] == component_id:
+                continue
+            r = c.get("request") or {}
+            same = (r.get("source_kind") == kind if kind
+                    else not r.get("source_kind") and component_triple(r) == triple)
+            if not same:
+                continue
+            try:
+                await self.set_mode_overrides(c["id"], overrides)
+            except ValueError as exc:
+                skipped.append({"componentId": c["id"], "reason": str(exc)})
+                continue
+            updated.append(c["id"])
+        return {"updated": updated, "skipped": skipped}
+
+    async def set_source_scope(self, component_id: str, scope: str) -> Optional[dict]:
+        """Set a source row's scope (F15 D15-1): "item" (part of the item, its
+        lambda counts) or "external" (simulated, lambda 0, outside every
+        metric). The stored breakdown is unchanged: the planner and the FMEDA
+        sheet read the scope. None when the component does not exist; ValueError
+        (-> 422) when it is not a V/I source row."""
+        comp = await self._components.get(component_id)
+        if comp is None:
+            return None
+        if not (comp.get("request") or {}).get("source_kind"):
+            raise ValueError(f"{comp.get('name') or component_id} is not a voltage or "
+                             "current source row; only a source has a scope")
+        return await self._components.update(component_id, source_scope=scope)
 
     # -- delete ---------------------------------------------------------------
 

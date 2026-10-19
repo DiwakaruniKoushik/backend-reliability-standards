@@ -54,21 +54,21 @@ from fastapi.responses import StreamingResponse
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.deps import get_db, verify_supabase_token
+from app.deps import get_db, get_reliability_component_service, verify_supabase_token
 from app.engine.stages.modes.iec61709_failuremode import tabulated_modes
-from app.models.fmeda_sheet import FmedaSheet
+from app.models.fmeda_sheet import FmedaRow, FmedaSheet
+from app.models.mode_contract import new_custom_key
 from app.repositories.effects_repo import EffectsRepo
 from app.repositories.fault_run_repo import FaultRunRepo
 from app.repositories.fmeda_sheet_repo import FmedaSheetRepo
-from app.repositories.netlist_import_repo import NetlistImportRepo
 from app.repositories.reliability_component_repo import ReliabilityComponentRepo
-from app.services.fault_plan_service import FaultPlanService
 from app.services.fmeda_ai_service import FmedaAiService
-from app.services.fmeda_export import build_fmeda_workbook
+from app.services.fmeda_export import build_fmeda_workbook, mode_changes
 from app.services.reqif_export import build_reqif
-from app.services.fmeda_math import dpf_detected, row_failure_rates
 from app.services.fmeda_metrics import compute_metrics
-from app.services.fmeda_sheet_service import FmedaSheetService
+from app.services.fmeda_sheet_service import FmedaSheetService, apply_rates
+from app.services.fmeda_sync import pin_sets_for, sync_component_rows
+from app.services.mode_overrides import effective_overrides
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -162,12 +162,28 @@ _GENERATED_COLUMNS = (
     ("dpf_detected", "dpfDetected"),
 )
 
+#: Feature batch 13-17 (contract C6): the mode's identity and provenance, the
+#: simulation configuration its evidence belongs to, the sweep sub-results,
+#: the scope and the lambda source. All written by generation and the sync,
+#: none by a client: a PUT that could set `external` would drop a part out of
+#: every metric, and one that could clear `stale` would pass old evidence off
+#: as current. Restored even when the stored row predates them, from the
+#: validated stored row (which backfills `failureModeKey`).
+_GENERATED_C6_COLUMNS = (
+    "failure_mode_key", "mode_source", "simulate_as", "variant_results",
+    "external", "stale", "lambda_source", "lambda_overrides", "mode_note",
+    "mode_description", "mode_params",
+)
+
 
 def _restore_generated(row, stored: dict[str, Any]) -> None:
     """Put the generated columns back to what generation recorded."""
     for attr, alias in _GENERATED_COLUMNS:
         if alias in stored:
             setattr(row, attr, stored[alias])
+    stored_row = FmedaRow.model_validate(stored)
+    for attr in _GENERATED_C6_COLUMNS:
+        setattr(row, attr, getattr(stored_row, attr))
 
 
 def _residual_source(row, stored: dict[str, Any]) -> str:
@@ -207,37 +223,16 @@ async def _pin_sets_from_netlist(
     components: list[dict[str, Any]], supply_net: Optional[str],
 ) -> dict[tuple[str, str], list]:
     """(component name lower-cased, mode) -> the pins that mode expands to
-    (feature 11, D10), from the document's newest stored netlist import.
-
-    {} -- part-level rows only -- when the document has never had a netlist
-    import, or the stored import has no content: a standards-mode document
-    has neither, and this must not raise for one."""
-    netlist = await NetlistImportRepo(db).get_latest_by_document(document_id)
-    content = (netlist or {}).get("content")
-    if not content:
-        return {}
-    return FaultPlanService().pin_sets(components, content, supply_net)
+    (feature 11, D10). Lives in fmeda_sync so the in-place sync builds pin
+    rows with the same lookup; see pin_sets_for."""
+    return await pin_sets_for(db, document_id, components, supply_net)
 
 
 def _apply_rates(sheet: FmedaSheet) -> FmedaSheet:
-    for row in sheet.rows:
-        residual, latent = row_failure_rates(
-            row.failure_rate_fm,
-            row.residual_safety_violation, row.residual_coverage,
-            row.latent_safety_violation, row.latent_coverage,
-        )
-        row.residual_failure_rate = residual
-        row.latent_failure_rate = latent
-        # The detected dual-point share, same server-owned treatment as the two
-        # rates above: recomputed here so a PUT cannot author it. base is
-        # failureRateFm (lambda x alpha); zero unless the row carries a residual
-        # violation. This is the per-row value fmeda_metrics sums into
-        # totalDpfDet, computed through the one shared helper.
-        row.dpf_detected = dpf_detected(
-            row.failure_rate_fm,
-            row.residual_safety_violation, row.residual_coverage,
-        )
-    return sheet
+    """Recompute residual, latent and dpfDetected server-side. Moved to
+    fmeda_sheet_service.apply_rates so the in-place sync recomputes the same
+    way; kept here under its old name for the routes and their tests."""
+    return apply_rates(sheet)
 
 
 @router.post("/reliability-standards/{document_id}/fmeda/generate")
@@ -321,10 +316,20 @@ async def get_sheet(
     user: Annotated[dict, Depends(verify_supabase_token)],
     db=Depends(get_db),
 ) -> dict[str, Any]:
+    return await _sheet_response(db, document_id)
+
+
+async def _sheet_response(db: AsyncIOMotorDatabase, document_id: str) -> dict[str, Any]:
+    """The stored sheet as the client reads it, or the empty shape."""
     sheet = await FmedaSheetRepo(db).get(document_id)
     if sheet is None:
         return {"documentId": document_id, "rows": [], "warnings": [],
                 "generatedAt": None, "simulationRunId": None}
+    # Rows stored before feature batch 13-17 are read through the model so
+    # they carry every C6 column, with `failureModeKey` backfilled from
+    # `failureMode` (their identity key then): the client groups on it.
+    sheet["rows"] = [FmedaRow.model_validate(r).model_dump(by_alias=True)
+                     for r in sheet.get("rows") or []]
     return sheet
 
 
@@ -462,8 +467,12 @@ async def export_sheet(
     metrics = compute_metrics(stored.get("rows") or [],
                               effects["systemEffects"], lifetimeHours)
     rows = FmedaSheet.model_validate(stored).rows
+    # F13 D3: the notes on edited and REMOVED modes. A removed mode has no
+    # row, so its justification is read from the components themselves.
+    components = await ReliabilityComponentRepo(db).list_by_document(document_id)
 
-    workbook_bytes = build_fmeda_workbook(rows, effects, metrics)
+    workbook_bytes = build_fmeda_workbook(rows, effects, metrics,
+                                          mode_changes(components))
     filename = f"fmeda_{document_id}.xlsx"
     return StreamingResponse(
         BytesIO(workbook_bytes),
@@ -605,6 +614,66 @@ async def get_available_modes(
     return [m for m in modes if m["mode"] not in have]
 
 
+def _with_added_mode(overrides: list[dict[str, Any]], comp: dict[str, Any],
+                     body: AddFailureModeBody) -> list[dict[str, Any]]:
+    """The component's overrides with the requested mode added (F13 D12).
+
+    - `mode` names a standard mode the component has REMOVED: the removal is
+      undone, and an `edit` records whatever the request changes from the
+      standard (percent, name, description). Restoring with the standard's
+      own percent and name leaves a plain standard mode, not an edited one.
+    - `mode` names a mode the component already has: 422, the Failure modes
+      step edits it in place.
+    - otherwise: a `custom` mode with a fresh "cm_" identity key. When the
+      request named a standard key the split does not carry (the type is not
+      tabulated, say), that key is what the user meant to simulate, so it
+      becomes the custom mode's `simulateAs` when it is injectable.
+    """
+    breakdown = comp.get("breakdown") or {}
+    present = {str(m.get("mode")) for m in breakdown.get("modes") or []}
+    removed = {str(r.get("mode")): r for r in
+               (breakdown.get("modes_detail") or {}).get("removed") or []}
+    removed_keys = set(removed) | {str(o.get("mode")) for o in overrides
+                                   if o.get("kind") == "remove"}
+    pct = float(body.distribution_pct)
+
+    if body.mode and body.mode in removed_keys:
+        out = [o for o in overrides
+               if not (o.get("kind") == "remove" and o.get("mode") == body.mode)]
+        std = removed.get(body.mode) or {}
+        changes: dict[str, Any] = {}
+        std_pct = std.get("standard_percent")
+        if std_pct is None or abs(pct - float(std_pct)) > 1e-9:
+            changes["percent"] = pct
+        if body.name.strip() != str(std.get("label") or "").strip():
+            changes["label"] = body.name.strip()
+        if body.description:
+            changes["description"] = body.description
+        if changes:
+            edit = next((o for o in out if o.get("kind") == "edit"
+                         and o.get("mode") == body.mode), None)
+            if edit is None:
+                out.append({"kind": "edit", "mode": body.mode, **changes})
+            else:
+                edit.update(changes)
+        return out
+
+    if body.mode and body.mode in present:
+        raise HTTPException(
+            422, f"this component already has the failure mode '{body.mode}'. "
+                 "Edit its percentage on the Failure modes step instead.")
+
+    custom: dict[str, Any] = {"kind": "custom", "mode": new_custom_key(),
+                              "label": body.name.strip(), "percent": pct}
+    if body.description:
+        custom["description"] = body.description
+    if body.mode:
+        from app.engine.injection.recipes import is_injectable
+        if is_injectable(body.mode):
+            custom["simulateAs"] = body.mode
+    return overrides + [custom]
+
+
 @router.post(
     "/reliability-standards/{document_id}/components/{component_id}/failure-modes")
 async def add_failure_mode(
@@ -612,27 +681,28 @@ async def add_failure_mode(
     component_id: str,
     body: AddFailureModeBody,
     user: Annotated[dict, Depends(verify_supabase_token)],
+    svc=Depends(get_reliability_component_service),
     db=Depends(get_db),
 ) -> dict[str, Any]:
-    """Add one failure mode to a component and rebuild JUST that component's
-    rows into the stored sheet.
+    """Add one failure mode to a component and sync just that component's
+    rows in the stored sheet.
 
-    The mode (from-standard or custom) is appended to the component's
-    breakdown.modes so it survives a later full regenerate. Then rows for the
-    new mode x each system effect are generated, assessed by the assistant (as
-    on a full generate) and merged in: this component's stale `incomplete`
-    placeholder rows are dropped -- it is being analysed now -- while every
-    other row is preserved, including this component's already-assessed modes
-    and every other component's residual judgements. The new rows are appended
-    and row numbers made contiguous again. distributionPct may push the
-    component's alpha sum over 100%; it is NOT renormalised -- _apply_rates
-    computes lambda x alpha from the stored alpha as-is.
+    Kept for the FMEDA sheet's Add-failure-mode action (same path, same body)
+    but, since feature batch 13-17, the mode is written the way every other
+    mode edit is: as an override on the component's envelope (a `custom`
+    mode, or an `edit` that restores a removed standard mode; see
+    _with_added_mode), through the component service, which validates it and
+    recomputes the effective modes. The sheet is then brought in step by the
+    same in-place sync the Failure modes step triggers
+    (fmeda_sync.sync_component_rows): the new mode's rows are added and
+    assessed by the assistant, this component's `incomplete` placeholders go,
+    and every other row keeps its judgements. distributionPct may push the
+    component's alpha sum over 100%; it is NOT renormalised -- the sheet
+    names the component in its warnings instead (F13 D2).
+
+    Returns the stored sheet, as GET does.
     """
-    analysis_mode = await _require_document(document_id, db)
-    # Same branch as generate_sheet: a "standards" document has no circuit
-    # evidence, so the new mode's row(s) must be assessed with the no-sim
-    # prompt too, not just the ones a full generate produces.
-    simulated = analysis_mode != "standards"
+    await _require_document(document_id, db)
     comp = await _require_component(document_id, component_id, db)
 
     # An FMEDA row is a failure mode judged against a system effect, so there
@@ -644,83 +714,15 @@ async def add_failure_mode(
                  "least one on the Effects step -- an FMEDA row is a failure "
                  "mode judged against a system effect.")
 
-    breakdown = dict(comp.get("breakdown") or {})
-    lambda_op = float(breakdown.get("lambda_op") or 0.0)
-    pct = float(body.distribution_pct)
-    is_custom = body.mode is None
-    # A from-standard mode keeps its Annex A machine key; a pure-custom one is
-    # keyed by its name (FMEDA's failureMode column is display text either way).
-    mode_key = body.mode or body.name
-    new_mode = {
-        "mode": mode_key,
-        "label": body.name,
-        "percent": pct,
-        "lambda_mode": lambda_op * pct / 100.0,
-        "description": (body.description or ""),
-        "custom": is_custom,
-    }
-    breakdown["modes"] = list(breakdown.get("modes") or []) + [new_mode]
-    # Feature 9, D7: also record the mode on the envelope's addedModes, so it
-    # survives a later recompute or draft edit that would otherwise overwrite
-    # or clear this stored breakdown outright.
-    added = list(comp.get("addedModes") or []) + [
-        {k: new_mode[k] for k in ("mode", "label", "percent", "description", "custom")}]
-    await ReliabilityComponentRepo(db).update(component_id, breakdown=breakdown, added_modes=added)
+    # Start from the overrides in force -- the stored list plus any legacy
+    # feature-9 `addedModes` entry -- because the service replaces the list and
+    # retires `addedModes`: starting from less would drop the user's edits.
+    overrides = _with_added_mode(effective_overrides(comp), comp, body)
+    try:
+        await svc.set_mode_overrides(component_id, overrides)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
-    # Feature 11, D10: same pin-set lookup generate_sheet makes, scoped to
-    # this one component -- `breakdown` here already carries the new mode
-    # plus whatever modes_detail (mode_group) the component had, which
-    # pin_targets needs to tell an IC mode from a part-level one.
-    if simulated:
-        runs = await FaultRunRepo(db).list_by_document(document_id)
-        newest = next((r for r in runs if _is_fault_campaign(r)), None)
-        supply_net = ((newest or {}).get("settings") or {}).get("supplyNet")
-    else:
-        supply_net = None
-    # {} for a standards document, even one with a stored netlist import --
-    # same reasoning as generate_sheet.
-    pin_sets = (
-        await _pin_sets_from_netlist(
-            db, document_id, [{"name": comp.get("name") or "", "breakdown": breakdown}],
-            supply_net)
-        if simulated else {}
-    )
-
-    # Rebuild from the stored sheet: drop THIS component's placeholder rows (it
-    # is analysed now), keep every real row and its residual judgement.
-    stored = await FmedaSheetRepo(db).get(document_id) or {
-        "documentId": document_id, "rows": [], "generatedAt": None,
-        "simulationRunId": None, "warnings": []}
-    sheet = FmedaSheet.model_validate(stored)
-    sheet.rows = [r for r in sheet.rows
-                  if not (r.component_id == component_id and r.incomplete)]
-
-    # Generate rows for the NEW mode only (x each effect), through the same
-    # pipeline a full generate uses: build, assistant-assess, _apply_rates.
-    single = {
-        "id": component_id,
-        "name": comp.get("name") or "",
-        # F1.2: carry quantity through so a component with quantity=N gets the
-        # SAME N x multiplier here (FmedaSheetService.generate reads it off
-        # this dict -- see fmeda_sheet_service.py) that a full /fmeda/generate
-        # would apply. Without it, a mode added through this endpoint would
-        # silently understate the row's contribution until the next full
-        # regenerate overwrote it.
-        "quantity": comp.get("quantity", 1),
-        "breakdown": {"lambda_op": lambda_op, "modes": [new_mode]},
-    }
-    new_rows = FmedaSheetService().generate(
-        document_id, [single], effects["systemEffects"], None,
-        pin_sets=pin_sets).rows
-    if new_rows:
-        await FmedaAiService().fill_rows(
-            new_rows, effects["systemEffects"], effects["safetyMeasures"],
-            simulated=simulated)
-    sheet.rows.extend(new_rows)
-
-    for i, row in enumerate(sheet.rows, start=1):
-        row.row_number = i
-
-    _apply_rates(sheet)
-    return await FmedaSheetRepo(db).replace(
-        document_id, sheet.model_dump(by_alias=True))
+    await sync_component_rows(db, document_id, component_id,
+                              reason="add_failure_mode")
+    return await _sheet_response(db, document_id)

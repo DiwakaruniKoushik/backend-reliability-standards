@@ -184,7 +184,13 @@ def test_add_failure_mode_records_it_on_the_envelope(client):
         f"/api/v1/reliability-standards/{DOC_ID}/components/{R1_ID}/failure-modes",
         json={"name": "No output", "distributionPct": 5.0})
     assert r.status_code == 200, r.text
-    assert [m["mode"] for m in _get(R1_ID)["addedModes"]] == ["No output"]
+    # Feature batch 13-17 (D12/D13): new writes go to modeOverrides as a
+    # custom mode with a "cm_" key; addedModes is retired.
+    stored = _get(R1_ID)
+    assert [(o["kind"], o["label"]) for o in stored["modeOverrides"]] == [
+        ("custom", "No output")]
+    assert stored["modeOverrides"][0]["mode"].startswith("cm_")
+    assert stored["addedModes"] == []
 
 
 def test_a_recompute_keeps_the_added_mode_rescaled(client):
@@ -194,7 +200,7 @@ def test_a_recompute_keeps_the_added_mode_rescaled(client):
     r = client.patch(f"/api/v1/components/{R1_ID}", json={"request": req})
     assert r.status_code == 200, r.text
     bd = _get(R1_ID)["breakdown"]
-    added = [m for m in bd["modes"] if m["mode"] == "No output"]
+    added = [m for m in bd["modes"] if m["label"] == "No output"]
     assert len(added) == 1
     assert added[0]["lambda_mode"] == pytest.approx(bd["lambda_op"] * 0.05)
 
@@ -202,7 +208,8 @@ def test_a_recompute_keeps_the_added_mode_rescaled(client):
 def test_a_draft_edit_does_not_drop_added_modes(client):
     r = client.patch(f"/api/v1/components/{R1_ID}", json={"draft_request": {"theta_op": None}})
     assert r.status_code == 200, r.text
-    assert [m["mode"] for m in _get(R1_ID)["addedModes"]] == ["No output"]
+    assert [(o["kind"], o["label"]) for o in _get(R1_ID)["modeOverrides"]] == [
+        ("custom", "No output")]
 
 
 def test_resplit_keeps_added_modes():

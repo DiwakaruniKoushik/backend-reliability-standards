@@ -12,9 +12,9 @@ CARTESIAN BY DESIGN
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.models.mode_contract import ModeSource
 
@@ -63,7 +63,10 @@ class FmedaRow(BaseModel):
     #: label. "" on rows stored before the batch until backfilled on read.
     failure_mode_key: str = Field("", alias="failureModeKey")
     mode_source: ModeSource = Field("standard", alias="modeSource")
-    #: The mechanism the mode is simulated as; None = not simulated.
+    #: The mechanism the mode is simulated as; None = not simulated. On a row
+    #: that carries simulation evidence it is the mechanism that EVIDENCE was
+    #: produced with, and it is not moved when the mode is remapped: the row
+    #: turns `stale` instead, and turns back when the mapping is reverted.
     simulate_as: Optional[str] = Field(None, alias="simulateAs")
     #: Per-variant outcomes when the mode was swept (F14); [] otherwise.
     variant_results: list[VariantResult] = Field(default_factory=list,
@@ -78,6 +81,23 @@ class FmedaRow(BaseModel):
     #: (F16 O6), else "calculated".
     lambda_source: Literal["calculated", "overridden"] = Field(
         "calculated", alias="lambdaSource")
+    #: Which terms of the component's lambda are overridden (F16 O6), as the
+    #: breakdown's `overrides` keys ("lambda_ref", "lambda_op", "pi_T", ...).
+    #: [] when lambdaSource is "calculated". The Excel "λ source" column names
+    #: them.
+    lambda_overrides: list[str] = Field(default_factory=list,
+                                        alias="lambdaOverrides")
+    #: The mode's own justification note and description (F13 D3), copied
+    #: from the effective mode so the exports and the assistant can show them
+    #: without re-reading the component.
+    mode_note: Optional[str] = Field(None, alias="modeNote")
+    mode_description: Optional[str] = Field(None, alias="modeDescription")
+    #: The mode's own mechanism params (C1 `params`) as they were when this
+    #: row's simulation evidence was recorded, next to `simulateAs`. Together
+    #: they are the configuration the evidence belongs to: the sync compares
+    #: them with the mode's current ones to decide `stale` (F13 D11).
+    mode_params: dict[str, Union[float, list[float]]] = Field(
+        default_factory=dict, alias="modeParams")
 
     # -- from the fault simulation -------------------------------------------
     #: What was observed, e.g. "pp out of band on i(D1): 2.134e-10 -> 1.465e-15",
@@ -148,6 +168,37 @@ class FmedaRow(BaseModel):
     #: Free-text action the engineer records for this row. Replaces the old
     #: `notes` column. User-editable and survives a PUT.
     recommended_action: str = Field("", alias="recommendedAction")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_evidence_mechanism(cls, data):
+        """A row stored before feature batch 13-17 has no `simulateAs`. When
+        it carries simulation evidence (simulated, or an attempt that
+        produced nothing) that evidence was injected as the mode's own key --
+        identity and mechanism were one string then -- so that key is the
+        mechanism it records. Without this, every old simulated row would read
+        as evidence for "not simulated" and the first sync would mark it
+        stale. A row without evidence keeps None; the sync fills it."""
+        if (isinstance(data, dict)
+                and "simulateAs" not in data and "simulate_as" not in data
+                and not data.get("incomplete")
+                and (data.get("simulated") or str(data.get("localEffect") or "")
+                     .startswith("simulation attempted"))):
+            key = data.get("failureModeKey") or data.get("failureMode")
+            if key:
+                data = {**data, "simulateAs": key}
+        return data
+
+    @model_validator(mode="after")
+    def _backfill_failure_mode_key(self) -> "FmedaRow":
+        """A row stored before feature batch 13-17 has no `failureModeKey`.
+        Its `failureMode` was the mode's key then (the generator wrote the key,
+        and the old Add-failure-mode endpoint keyed a custom mode by its name),
+        so that text IS its identity key. Backfilling it on every read lets the
+        sync and the exports key on one field for old and new rows alike."""
+        if not self.failure_mode_key:
+            self.failure_mode_key = self.failure_mode
+        return self
 
 
 class FmedaSheet(BaseModel):

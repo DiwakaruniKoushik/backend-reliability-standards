@@ -117,6 +117,15 @@ def calculate_failure_rate(
     request: FailureRateRequest,
     service: FailureRateService = Depends(get_failure_rate_service),
 ) -> FailureRateResponse:
+    """Stateless calculation, also the live preview of the acceleration step.
+
+    The body may carry `rate_overrides` (feature batch 13-17, F16): the same
+    block the component service injects from a row's envelope, so the preview
+    and the stored compute agree. They apply to integrated circuits only; on
+    any other row they are returned in `breakdown.overrides_inactive` rather
+    than rejected, because the preview must still show the row's calculated
+    value. Applied ones are audited in `breakdown.overrides`.
+    """
     try:
         return service.calculate(request)
     except (TaxonomyMiss, MissingRequiredInput, ReferenceConditionMismatch) as exc:

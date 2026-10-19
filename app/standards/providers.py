@@ -9,11 +9,20 @@ RECONCILIATION (spec D19)
     When the base rate comes from a DIFFERENT standard that states its reference
     temperature, the operating provider re-expresses lambda_ref at its own
     theta_ref using its own pi_T: lambda_ref' = lambda_ref / pi_T(theta_base).
+
+FIXED FACTORS (feature batch 13-17, F16 O3)
+    Operating providers take `fixed` ({factor key: value}, the user's factor
+    overrides) and hand it to the engine, which places each value its model
+    has and skips the inputs only that factor reads (contract in
+    engine/types.py). The adapters therefore must not demand such an input
+    themselves: SN 29500's "theta_ref must be 'table'" check guards pi_T only,
+    and the IEC 61709 reconciliation probe evaluates pi_T alone. The service
+    passes a non-empty `fixed` only for integrated circuits (D16-1).
 """
 
 from __future__ import annotations
 
-from typing import Optional, Protocol
+from typing import Mapping, Optional, Protocol
 
 from app.engine.exceptions import MissingRequiredInput
 from app.engine.ports import TaxonomyPort
@@ -49,7 +58,8 @@ class BaseProvider(Protocol):
 
 class OperatingProvider(Protocol):
     def compute(self, req, *, lambda_ref: float, base_reference: ReferenceConditions,
-                base_norm: str, operating_norm: str, modes_norm: str) -> Breakdown: ...
+                base_norm: str, operating_norm: str, modes_norm: str,
+                fixed: Optional[Mapping[str, float]] = None) -> Breakdown: ...
 
 
 # --- base ---------------------------------------------------------------------
@@ -144,21 +154,29 @@ class IEC61709Operating:
     def __init__(self, taxonomy: TaxonomyPort):
         self._norm = IEC61709OperatingNorm(taxonomy)
 
-    def compute(self, req, *, lambda_ref, base_reference, base_norm, operating_norm, modes_norm) -> Breakdown:
+    def compute(self, req, *, lambda_ref, base_reference, base_norm, operating_norm, modes_norm,
+                fixed=None) -> Breakdown:
         kwargs = _iec61709_kwargs(req)
+        fixed = dict(fixed or {})
         norms = dict(base_norm=base_norm, operating_norm=operating_norm, modes_norm=modes_norm)
         lam, flags, conversion = lambda_ref, [], None
         if base_reference.theta_ref is not None and base_norm != operating_norm:
-            lam, flags, conversion = self._reconcile(kwargs, norms, lambda_ref, base_reference.theta_ref)
-        breakdown = self._norm.compute(lambda_ref=lam, **norms, **kwargs)
+            lam, flags, conversion = self._reconcile(kwargs, norms, lambda_ref, base_reference.theta_ref,
+                                                     fixed)
+        breakdown = self._norm.compute(lambda_ref=lam, **norms, **kwargs, fixed=fixed)
         breakdown.flags.extend(flags)
         if conversion is not None:
             breakdown.detail["reference_conversion"] = conversion
         return breakdown
 
-    def _reconcile(self, kwargs, norms, lambda_ref, theta_base):
+    def _reconcile(self, kwargs, norms, lambda_ref, theta_base, fixed=None):
+        # The probe needs the standard's own pi_T at theta_base, so pi_T is never
+        # fixed here; every other fixed factor stays fixed, so the probe does not
+        # demand inputs (a voltage) the user's overrides released.
+        others = {k: v for k, v in (fixed or {}).items() if k != "pi_T"}
         probe = self._norm.compute(
             lambda_ref=1.0, **norms, **{**kwargs, "theta_op": theta_base, "theta_op_method": "direct"},
+            fixed=others,
         )
         pi_t_base = probe.factors.get("pi_T")
         if pi_t_base is None:
@@ -182,8 +200,10 @@ class IEC61709Operating:
 
 
 class SN29500Operating:
-    def compute(self, req, *, lambda_ref, base_reference, base_norm, operating_norm, modes_norm) -> Breakdown:
-        if req.theta_ref.method != "table":
+    def compute(self, req, *, lambda_ref, base_reference, base_norm, operating_norm, modes_norm,
+                fixed=None) -> Breakdown:
+        fixed = dict(fixed or {})
+        if req.theta_ref.method != "table" and "pi_T" not in fixed:
             raise MissingRequiredInput(
                 "theta_ref",
                 "SN 29500 defines the reference temperature theta_1 per type; custom "
@@ -203,6 +223,7 @@ class SN29500Operating:
             rated_temp=req.rated_junction_temp, base_reference=base_reference,
             base_is_same_standard=(base_norm == operating_norm),
             base_norm=base_norm, operating_norm=operating_norm, modes_norm=modes_norm,
+            fixed=fixed,
         )
 
 

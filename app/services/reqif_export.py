@@ -43,6 +43,7 @@ from typing import Any, Optional
 from lxml import etree
 
 from app.models.fmeda_sheet import FmedaRow
+from app.services.fmeda_sheet_service import EXTERNAL_LABEL
 
 _NS = "http://www.omg.org/spec/ReqIF/20110401/reqif.xsd"
 
@@ -166,22 +167,30 @@ def build_reqif(rows: list[FmedaRow],
 
     for row in rows:
         component = (row.component_name or "").strip()
-        mode = (row.failure_mode or "").strip()
-        if not component and not mode:
+        # Identity and title are separate (feature batch 13-17): the
+        # IDENTIFIER hashes the mode's identity key, so renaming a mode does
+        # not mint a new requirement in the target tool, while the title shows
+        # the current label. A row stored before the batch has its key
+        # backfilled from failureMode, which was the key then, so its
+        # IDENTIFIER is exactly what earlier exports produced.
+        key = (row.failure_mode_key or row.failure_mode or "").strip()
+        label = (row.failure_mode or key).strip()
+        if not component and not key:
             continue
         # A pin row (feature 11) is a DIFFERENT failure mode from its
         # siblings on the same part -- two pins of one mode must not dedupe
         # into a single Failure Mode object -- so the pin joins the dedup key
         # and the title whenever the row carries one.
         pin_suffix = _UNIT + str(row.pin) if row.pin is not None else ""
-        fm_key = component + _UNIT + mode + pin_suffix
-        fm_id = (_guid("fm", component, mode, str(row.pin))
-                 if row.pin is not None else _guid("fm", component, mode))
+        fm_key = component + _UNIT + key + pin_suffix
+        fm_id = (_guid("fm", component, key, str(row.pin))
+                 if row.pin is not None else _guid("fm", component, key))
         if fm_key not in fm_objects:
-            title = f"{component}: {mode}" if component and mode else (component or mode)
+            title = f"{component}: {label}" if component and label else (component or label)
             if row.pin is not None:
                 title += f" · pin {row.pin} ({row.pin_net})"
-            fm_objects[fm_key] = {"id": fm_id, "name": title}
+            fm_objects[fm_key] = {"id": fm_id, "name": title,
+                                  "text": _fm_text(row)}
 
         for measure_id, stored_name in (
             (row.residual_safety_measure_id, row.residual_safety_measure_name),
@@ -233,7 +242,7 @@ def build_reqif(rows: list[FmedaRow],
     spec_objects = _el("SPEC-OBJECTS")
     for fm in fm_objects.values():
         spec_objects.append(_spec_object(
-            fm["id"], _SOT_FM, _AD_FM_NAME, _AD_FM_TEXT, fm["name"], ""))
+            fm["id"], _SOT_FM, _AD_FM_NAME, _AD_FM_TEXT, fm["name"], fm["text"]))
     for sm in sm_objects.values():
         spec_objects.append(_spec_object(
             sm["id"], _SOT_SM, _AD_SM_NAME, _AD_SM_TEXT, sm["name"], sm["text"]))
@@ -275,6 +284,23 @@ def build_reqif(rows: list[FmedaRow],
 
     return etree.tostring(root, xml_declaration=True, encoding="UTF-8",
                           pretty_print=True)
+
+
+def _fm_text(row: FmedaRow) -> str:
+    """A Failure Mode object's ReqIF.Text: the mode's description, where it
+    came from when the user changed it, and the user's note (F13 D3). Empty
+    for an untouched standard mode, so an unchanged sheet exports exactly as
+    before."""
+    lines: list[str] = []
+    if row.mode_description:
+        lines.append(row.mode_description.strip())
+    if row.mode_source != "standard":
+        lines.append(f"Source: {row.mode_source}")
+    if row.mode_note:
+        lines.append(f"Note: {row.mode_note.strip()}")
+    if row.external:
+        lines.append(f"Scope: {EXTERNAL_LABEL}")
+    return "\n".join(line for line in lines if line)
 
 
 def _el_text(tag: str, text: str) -> etree._Element:

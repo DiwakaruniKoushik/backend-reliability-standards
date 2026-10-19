@@ -83,6 +83,148 @@
     "theta_ref": 40.0,
     "theta_ref_method": "table"
   },
+  "custom_61709_ic_analog_custom_ref": {
+    "base_norm": "Custom",
+    "detail": {
+      "A": 0.9,
+      "constant_set": "general",
+      "ea1": 0.3,
+      "ea2": 0.7,
+      "pi_T_formula": "pi_T = [A\u00b7exp(Ea1\u00b7z) + (1-A)\u00b7exp(Ea2\u00b7z)] / [A\u00b7exp(Ea1\u00b7z_ref) + (1-A)\u00b7exp(Ea2\u00b7z_ref)]  (IEC 61709 Eq 6, extended Arrhenius; A=0.9, Ea1=0.3 eV, Ea2=0.7 eV, 'general' constant set; pivot T0=313 K)",
+      "pi_T_steps": [
+        {
+          "expr": "(1/8.616e-05)\u00b7(1/313 \u2212 1/343.00)  [T_op=343.00 K]",
+          "label": "z",
+          "value": 3.2432252074048993
+        },
+        {
+          "expr": "(1/8.616e-05)\u00b7(1/313 \u2212 1/323.00)  [T_ref=323.00 K]",
+          "label": "z_ref",
+          "value": 1.148014701898738
+        },
+        {
+          "expr": "[0.9\u00b7exp(0.3\u00b73.243) + 0.1\u00b7exp(0.7\u00b73.243)] / [0.9\u00b7exp(0.3\u00b71.148) + 0.1\u00b7exp(0.7\u00b71.148)] = 3.3494 / 1.4934",
+          "label": "pi_T",
+          "value": 2.2428086317643614
+        }
+      ],
+      "pi_U_formula": "pi_U = exp[1.4 \u00b7 ((U_op/U_rat)^4.4 - 0.7^4.4)]  (IEC 61709 Eq 3 ratio/analog form, Table 10: C2=4.4, C3=1.4, U_ref/U_rat=0.7; U_op/U_rat=0.6)",
+      "pi_U_steps": [
+        {
+          "expr": "exp[1.4 \u00b7 (0.6^4.4 \u2212 0.7^4.4)]",
+          "label": "pi_U",
+          "value": 0.866287670072653
+        }
+      ],
+      "pi_u_form": "analog_ratio"
+    },
+    "factors": {
+      "pi_T": 2.2428086317643614,
+      "pi_U": 0.866287670072653
+    },
+    "flags": [],
+    "lambda_op": 7.771669856119933,
+    "lambda_ref": 4.0,
+    "modes": [],
+    "modes_detail": {
+      "modes_norm": "Custom",
+      "reason": "the selected modes norm performs no failure-mode split",
+      "status": "no_modes_norm"
+    },
+    "modes_norm": "Custom",
+    "operating_norm": "IEC61709",
+    "theta_op": 70.0,
+    "theta_op_method": "computed",
+    "theta_ref": 50.0,
+    "theta_ref_method": "custom",
+    "warnings": [
+      "theta_ref supplied as custom reference conditions (40.0 + 0.1*100.0 = 50.0 C); departs from the tabulated 40 C ambient basis (table value 45.0 C)."
+    ]
+  },
+  "custom_61709_ic_cmos_modes": {
+    "base_norm": "Custom",
+    "detail": {
+      "A": 0.9,
+      "constant_set": "general",
+      "ea1": 0.3,
+      "ea2": 0.7,
+      "pi_T_formula": "pi_T = [A\u00b7exp(Ea1\u00b7z) + (1-A)\u00b7exp(Ea2\u00b7z)] / [A\u00b7exp(Ea1\u00b7z_ref) + (1-A)\u00b7exp(Ea2\u00b7z_ref)]  (IEC 61709 Eq 6, extended Arrhenius; A=0.9, Ea1=0.3 eV, Ea2=0.7 eV, 'general' constant set; pivot T0=313 K)",
+      "pi_T_steps": [
+        {
+          "expr": "(1/8.616e-05)\u00b7(1/313 \u2212 1/358.00)  [T_op=358.00 K]",
+          "label": "z",
+          "value": 4.661003824608437
+        },
+        {
+          "expr": "(1/8.616e-05)\u00b7(1/313 \u2212 1/318.00)  [T_ref=318.00 K]",
+          "label": "z_ref",
+          "value": 0.5830326237630368
+        },
+        {
+          "expr": "[0.9\u00b7exp(0.3\u00b74.661) + 0.1\u00b7exp(0.7\u00b74.661)] / [0.9\u00b7exp(0.3\u00b70.583) + 0.1\u00b7exp(0.7\u00b70.583)] = 6.2555 / 1.2224",
+          "label": "pi_T",
+          "value": 5.117281888131555
+        }
+      ],
+      "pi_U_formula": "pi_U = exp[0.1 \u00b7 (U_op - 5)]  (IEC 61709 Eq 3 absolute/CMOS form, Table 10: C1=0.1 V\u207b\u00b9, U_ref=5 V; U_op=3.3 V)",
+      "pi_U_steps": [
+        {
+          "expr": "exp[0.1 \u00b7 (3.3 \u2212 5)]",
+          "label": "pi_U",
+          "value": 0.8436648165963836
+        }
+      ],
+      "pi_u_form": "cmos_absolute"
+    },
+    "factors": {
+      "pi_T": 5.117281888131555,
+      "pi_U": 0.8436648165963836
+    },
+    "flags": [],
+    "lambda_op": 43.17270685622504,
+    "lambda_ref": 10.0,
+    "modes": [
+      {
+        "label": "Input/output fixed to 1 (stuck at U_cc)",
+        "lambda_mode": 2.158635342811252,
+        "mode": "fixed_to_1",
+        "percent": 5.0
+      },
+      {
+        "label": "Input/output fixed to 0 (stuck at ground)",
+        "lambda_mode": 2.158635342811252,
+        "mode": "fixed_to_0",
+        "percent": 5.0
+      },
+      {
+        "label": "Open circuit",
+        "lambda_mode": 38.85543617060254,
+        "mode": "open_circuit",
+        "percent": 90.0
+      }
+    ],
+    "modes_detail": {
+      "component": [
+        "logic",
+        "cmos",
+        "logic_analog_switch_bus"
+      ],
+      "environment": "E2",
+      "environment_applies": true,
+      "mode_group": "ic_digital",
+      "modes_norm": "IEC61709",
+      "percent_total": 100.0,
+      "status": "computed",
+      "table": "a1_ic_digital_e2_e3"
+    },
+    "modes_norm": "IEC61709",
+    "operating_norm": "IEC61709",
+    "theta_op": 85.0,
+    "theta_op_method": "direct",
+    "theta_ref": 45.0,
+    "theta_ref_method": "table",
+    "warnings": []
+  },
   "custom_61709_resistor": {
     "base_norm": "Custom",
     "detail": {
@@ -215,6 +357,61 @@
     "theta_ref": 40.0,
     "theta_ref_method": "table"
   },
+  "iec62380_ic_61709": {
+    "base_norm": "IEC62380",
+    "detail": {
+      "A": 0.9,
+      "constant_set": "general",
+      "ea1": 0.3,
+      "ea2": 0.7,
+      "pi_T_formula": "pi_T = [A\u00b7exp(Ea1\u00b7z) + (1-A)\u00b7exp(Ea2\u00b7z)] / [A\u00b7exp(Ea1\u00b7z_ref) + (1-A)\u00b7exp(Ea2\u00b7z_ref)]  (IEC 61709 Eq 6, extended Arrhenius; A=0.9, Ea1=0.3 eV, Ea2=0.7 eV, 'general' constant set; pivot T0=313 K)",
+      "pi_T_steps": [
+        {
+          "expr": "(1/8.616e-05)\u00b7(1/313 \u2212 1/343.00)  [T_op=343.00 K]",
+          "label": "z",
+          "value": 3.2432252074048993
+        },
+        {
+          "expr": "(1/8.616e-05)\u00b7(1/313 \u2212 1/353.00)  [T_ref=353.00 K]",
+          "label": "z_ref",
+          "value": 4.201798852275279
+        },
+        {
+          "expr": "[0.9\u00b7exp(0.3\u00b73.243) + 0.1\u00b7exp(0.7\u00b73.243)] / [0.9\u00b7exp(0.3\u00b74.202) + 0.1\u00b7exp(0.7\u00b74.202)] = 3.3494 / 5.0686",
+          "label": "pi_T",
+          "value": 0.6608179378231649
+        }
+      ],
+      "pi_U_formula": "pi_U = 1 (no voltage dependence for this component type)",
+      "pi_U_steps": [],
+      "pi_u_form": "none"
+    },
+    "factors": {
+      "pi_T": 0.6608179378231649
+    },
+    "flags": [
+      "Base failure rate 5.0 FIT for IEC 62380 section 7 (MOS standard: digital circuits, micros, DSP) is USER-SUPPLIED as lambda_die 3.0 + lambda_package 2.0 FIT; IEC 62380 does not tabulate a base rate for integrated circuits.",
+      "The IEC 62380 integrated-circuit model does not reduce to a tabulated constant: its base term is (lambda_1 * N * e^(-0.35a) + lambda_2), which needs the transistor count and the year of manufacture, and it adds a separate package term driven by thermal cycling. Rather than derive those, the base rate for an IC is supplied BY THE USER as lambda_die + lambda_package. This is the only family where lambda_base is not read from a table.",
+      "IEC 61709 subdivides integrated circuits by PARAMETER -- transistor count, access speed, voltage, frequency -- while IEC 62380's Table 16 lists TYPES. Those parameters are not derivable from the 62380 type, and the choice is consequential here: theta_ref ranges from 45 C to 95 C across IC leaves, and the voltage requirement differs between them (some need U_op, some U_op/U_rat, some neither), so it changes both lambda_op and which inputs the operating step asks for. Confirm against the actual part.",
+      "IEC 62380's thermal-cycling term (and, for non-solid aluminium capacitors, its pi_A self-heating factor) are NOT included: they are separate mechanisms for which IEC 61709 provides no equivalent stress factor. lambda_ref carries the base term only.",
+      "IEC 62380's base rate is TAKEN to be defined at the IEC 61709 reference temperature for the mapped component type. IEC 62380's own pi_t normalisation temperature is not encoded in this build, so the two reference conditions are assumed to coincide rather than verified."
+    ],
+    "lambda_op": 3.3040896891158242,
+    "lambda_ref": 5.0,
+    "modes": [],
+    "modes_detail": {
+      "modes_norm": "Custom",
+      "reason": "the selected modes norm performs no failure-mode split",
+      "status": "no_modes_norm"
+    },
+    "modes_norm": "Custom",
+    "operating_norm": "IEC61709",
+    "theta_op": 70.0,
+    "theta_op_method": "direct",
+    "theta_ref": 80.0,
+    "theta_ref_method": "table",
+    "warnings": []
+  },
   "manual_source": {
     "base_norm": "Custom",
     "detail": {
@@ -241,5 +438,170 @@
     "theta_op_method": "direct",
     "theta_ref": 0.0,
     "theta_ref_method": "table"
+  },
+  "sn29500_base_61709_ic": {
+    "base_norm": "SN29500",
+    "detail": {
+      "A": 0.9,
+      "base": {
+        "edition": "SN 29500-2:2010-09",
+        "label": "HCMOS, ACMOS (FCT, HC, A(U)C, LVX, LVC, LCX, LV, VCX, ALVC, AVC, AHC, VHC), logic, SSI/MSI (1\u2013100 gates / 5\u2013500 transistors)",
+        "lambda_tabulated": 3.0,
+        "standard": "SN29500",
+        "type": [
+          "logic",
+          "hcmos_acmos_logic",
+          "ssi_msi"
+        ]
+      },
+      "constant_set": "general",
+      "ea1": 0.3,
+      "ea2": 0.7,
+      "pi_T_formula": "pi_T = [A\u00b7exp(Ea1\u00b7z) + (1-A)\u00b7exp(Ea2\u00b7z)] / [A\u00b7exp(Ea1\u00b7z_ref) + (1-A)\u00b7exp(Ea2\u00b7z_ref)]  (IEC 61709 Eq 6, extended Arrhenius; A=0.9, Ea1=0.3 eV, Ea2=0.7 eV, 'general' constant set; pivot T0=313 K)",
+      "pi_T_steps": [
+        {
+          "expr": "(1/8.616e-05)\u00b7(1/313 \u2212 1/333.00)  [T_op=333.00 K]",
+          "label": "z",
+          "value": 2.227079571851612
+        },
+        {
+          "expr": "(1/8.616e-05)\u00b7(1/313 \u2212 1/318.00)  [T_ref=318.00 K]",
+          "label": "z_ref",
+          "value": 0.5830326237630368
+        },
+        {
+          "expr": "[0.9\u00b7exp(0.3\u00b72.227) + 0.1\u00b7exp(0.7\u00b72.227)] / [0.9\u00b7exp(0.3\u00b70.583) + 0.1\u00b7exp(0.7\u00b70.583)] = 2.2309 / 1.2224",
+          "label": "pi_T",
+          "value": 1.8249823424990828
+        }
+      ],
+      "pi_U_formula": "pi_U = exp[0.1 \u00b7 (U_op - 5)]  (IEC 61709 Eq 3 absolute/CMOS form, Table 10: C1=0.1 V\u207b\u00b9, U_ref=5 V; U_op=5.0 V)",
+      "pi_U_steps": [
+        {
+          "expr": "exp[0.1 \u00b7 (5.0 \u2212 5)]",
+          "label": "pi_U",
+          "value": 1.0
+        }
+      ],
+      "pi_u_form": "cmos_absolute"
+    },
+    "factors": {
+      "pi_T": 1.8249823424990828,
+      "pi_U": 1.0
+    },
+    "flags": [
+      "Reference temperatures agree (base theta_ref = IEC 61709 theta_ref = 45.0 C); lambda_ref used as given.",
+      "Base failure rate 3.0 FIT from SN 29500-2:2010-09 (HCMOS, ACMOS (FCT, HC, A(U)C, LVX, LVC, LCX, LV, VCX, ALVC, AVC, AHC, VHC), logic, SSI/MSI (1\u2013100 gates / 5\u2013500 transistors))."
+    ],
+    "lambda_op": 5.474947027497248,
+    "lambda_ref": 3.0,
+    "modes": [],
+    "modes_detail": {
+      "modes_norm": "Custom",
+      "reason": "the selected modes norm performs no failure-mode split",
+      "status": "no_modes_norm"
+    },
+    "modes_norm": "Custom",
+    "operating_norm": "IEC61709",
+    "theta_op": 60.0,
+    "theta_op_method": "direct",
+    "theta_ref": 45.0,
+    "theta_ref_method": "table",
+    "warnings": []
+  },
+  "sn29500_ic_analog_switch_duty": {
+    "base_norm": "SN29500",
+    "detail": {
+      "A": 0.9,
+      "C1": 0.1,
+      "C2": 1.0,
+      "U_ref": 5.0,
+      "base": {
+        "edition": "SN 29500-2:2010-09",
+        "label": "CMOS B, analog switches, SSI/MSI (1\u2013100 gates / 5\u2013500 transistors)",
+        "lambda_tabulated": 5.0,
+        "standard": "SN29500",
+        "type": [
+          "logic",
+          "cmos_b_analog_switch",
+          "ssi_msi"
+        ]
+      },
+      "drift_sensitive": true,
+      "duty_cycle": {
+        "R": 0.08,
+        "W": 0.5,
+        "lambda_0_over_lambda": 0.18250792776187294,
+        "pi_W": 0.507300317110475,
+        "theta_0": 45.0
+      },
+      "ea1": 0.3,
+      "ea2": 0.7,
+      "edition": "SN 29500-2:2010-09",
+      "model": "pi_U*pi_T*pi_D",
+      "pi_T_formula": "pi_T = [A*exp(Ea1*z)+(1-A)*exp(Ea2*z)] / [A*exp(Ea1*z_ref)+(1-A)*exp(Ea2*z_ref)]  (SN 29500-2:2010-09; A=0.9, Ea1=0.3 eV, Ea2=0.7 eV; T_U,ref=313 K, 11605 1/eV)",
+      "pi_T_group": "ic_general",
+      "pi_T_steps": [
+        {
+          "expr": "11605*(1/313 - 1/343.00)",
+          "label": "z",
+          "value": 3.2428580743114215
+        },
+        {
+          "expr": "11605*(1/313 - 1/318.00)",
+          "label": "z_ref",
+          "value": 0.5829666244700268
+        },
+        {
+          "expr": "numerator / denominator",
+          "label": "pi_T",
+          "value": 2.739607019440682
+        }
+      ],
+      "pi_U_formula": "pi_U = exp[0.1 * (U^1.0 - 5.0^1.0)]  (SN 29500-2, group 'cmos_b')",
+      "pi_U_group": "cmos_b",
+      "pi_U_steps": [
+        {
+          "expr": "exp[0.1 * (5.0^1.0 - 5.0^1.0)]",
+          "label": "pi_U",
+          "value": 1.0
+        }
+      ],
+      "pi_u_form": "voltage_absolute",
+      "standard": "SN29500",
+      "theta_2_used": 70.0,
+      "theta_basis": "virtual_junction_temperature",
+      "type": [
+        "logic",
+        "cmos_b_analog_switch",
+        "ssi_msi"
+      ],
+      "u_used": 5.0
+    },
+    "factors": {
+      "pi_D": 2.0,
+      "pi_T": 2.739607019440682,
+      "pi_U": 1.0,
+      "pi_W": 0.507300317110475
+    },
+    "flags": [
+      "Intermittent operation (SN 29500-2:2010-09): pi_W = 0.5 + 0.08 * 0.182508 * (1 - 0.5) = 0.5073.",
+      "Base failure rate 5.0 FIT from SN 29500-2:2010-09 (CMOS B, analog switches, SSI/MSI (1\u2013100 gates / 5\u2013500 transistors))."
+    ],
+    "lambda_op": 13.89803509720341,
+    "lambda_ref": 5.0,
+    "modes": [],
+    "modes_detail": {
+      "modes_norm": "Custom",
+      "reason": "the selected modes norm performs no failure-mode split",
+      "status": "no_modes_norm"
+    },
+    "modes_norm": "Custom",
+    "operating_norm": "SN29500",
+    "theta_op": 70.0,
+    "theta_op_method": "direct",
+    "theta_ref": 45.0,
+    "theta_ref_method": "table",
+    "warnings": []
   }
 }

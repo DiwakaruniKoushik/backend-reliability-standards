@@ -15,12 +15,25 @@ standard (D19): lambda_ref' = lambda_ref / pi_T(theta_ref,base ; theta_1).
 
 pi_W is placed IN `factors`, so core.assemble's invariant
 lambda_op == lambda_ref * prod(factors) still holds.
+
+FIXED FACTORS (F16 O3, contract in engine/types.py)
+    `fixed` maps a factor key to a user-fixed value. A fixed factor the type's
+    model has is placed as given, in its usual position, and the inputs only it
+    reads stop being required: pi_T releases theta_op (theta_2) and the rated
+    temperature check, pi_U the voltage, pi_Q the quality grade, pi_D the drift
+    sensitivity, pi_W the duty cycle. pi_W belongs to every SN type (eq. 4.6
+    is optional for all of them), so a fixed pi_W is always placed. A fixed
+    factor the model lacks is ignored (the caller lists it as inactive). A
+    computed pi_W still uses the other factors' values, fixed or not, because
+    lambda in eq. 4.6 is the operating rate actually used. The reference
+    reconciliation (D19) concerns lambda_ref, not the operating point, so it
+    runs whether or not pi_T is fixed.
 """
 
 from __future__ import annotations
 
 import math
-from typing import Optional
+from typing import Mapping, Optional
 
 from app.engine.core import assemble
 from app.engine.data import sn29500 as sn
@@ -56,6 +69,10 @@ def _cite(edition: str, eq: Optional[str] = None) -> str:
     if eq and edition.startswith("SN 29500-4"):
         return f"{edition} eq. {eq}"
     return edition
+
+
+def _fixed_text(key: str, value: float) -> str:
+    return f"{key} = {value} (fixed by the user; the standard formula is not used)"
 
 
 def _theta_policy(
@@ -118,7 +135,9 @@ class SN29500OperatingNorm:
         base_norm: str = "SN29500",
         operating_norm: str = "SN29500",
         modes_norm: str = "Custom",
+        fixed: Optional[Mapping[str, float]] = None,
     ) -> Breakdown:
+        fixed = dict(fixed or {})
         key = (component_class, technology, subtype)
         model = sn.type_model(key)
         row = sn.base_row(key)
@@ -142,7 +161,11 @@ class SN29500OperatingNorm:
 
         # --- pi_T (eq. 4.5) -------------------------------------------------
         g_t: Optional[ArrheniusGroup] = s.pi_T[model.pi_T] if model.pi_T else None
-        if g_t is not None:
+        if g_t is not None and "pi_T" in fixed:
+            factors["pi_T"] = float(fixed["pi_T"])
+            detail.update(pi_T_group=model.pi_T, pi_T_formula=_fixed_text("pi_T", factors["pi_T"]),
+                          pi_T_steps=[])
+        elif g_t is not None:
             basis = _BASIS_TEXT.get(row.theta_basis, "component temperature")
             if theta_op is None:
                 raise MissingRequiredInput(
@@ -178,7 +201,15 @@ class SN29500OperatingNorm:
         # --- pi_U (eq. 4.4, or eq. 4.5/4.6 absolute-voltage groups) ---------
         if model.pi_U is not None:
             g_u = s.pi_U[model.pi_U]
-            if isinstance(g_u, VoltageAbsoluteGroup):
+            if "pi_U" in fixed:
+                factors["pi_U"] = float(fixed["pi_U"])
+                detail.update(
+                    pi_U_group=model.pi_U,
+                    pi_u_form=("voltage_absolute" if isinstance(g_u, VoltageAbsoluteGroup)
+                               else "voltage_ratio"),
+                    pi_U_formula=_fixed_text("pi_U", factors["pi_U"]), pi_U_steps=[],
+                )
+            elif isinstance(g_u, VoltageAbsoluteGroup):
                 if u_op is None:
                     raise MissingRequiredInput(
                         "voltage.u_op",
@@ -250,7 +281,9 @@ class SN29500OperatingNorm:
             detail.setdefault("pi_u_form", "none")
 
         # --- pi_Q (Table 9) -------------------------------------------------
-        if model.pi_Q is not None:
+        if model.pi_Q is not None and "pi_Q" in fixed:
+            factors["pi_Q"] = float(fixed["pi_Q"])
+        elif model.pi_Q is not None:
             g_q = s.pi_Q[model.pi_Q]
             factors["pi_Q"] = categorical(quality_grade, values=g_q.values,
                                           input_name="quality_grade",
@@ -260,7 +293,9 @@ class SN29500OperatingNorm:
             warnings.append("quality_grade ignored: SN 29500-4 applies pi_Q to capacitors only.")
 
         # --- pi_D (SN 29500-3 eq. 4.3 / SN 29500-2, drift sensitivity, D35) -
-        if model.pi_D is not None:
+        if model.pi_D is not None and "pi_D" in fixed:
+            factors["pi_D"] = float(fixed["pi_D"])
+        elif model.pi_D is not None:
             if drift_sensitive is None:
                 raise MissingRequiredInput(
                     "drift_sensitive",
@@ -307,7 +342,11 @@ class SN29500OperatingNorm:
                 )
 
         # --- pi_W intermittent operation (eq. 4.6, D17) ---------------------
-        if duty_cycle_w is not None and duty_cycle_w < 1.0:
+        if "pi_W" in fixed:
+            factors["pi_W"] = float(fixed["pi_W"])
+            detail["duty_cycle"] = {"pi_W": factors["pi_W"],
+                                    "pi_W_formula": _fixed_text("pi_W", factors["pi_W"])}
+        elif duty_cycle_w is not None and duty_cycle_w < 1.0:
             if g_t is not None:
                 if theta_0 is None:
                     raise MissingRequiredInput(

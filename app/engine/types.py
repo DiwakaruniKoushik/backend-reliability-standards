@@ -18,12 +18,27 @@ THE CONTRACT (what makes new families additive, not entangled)
       assembles the generic Breakdown. It never knows which pi's a family uses.
     Adding a family = add one plugin module implementing FamilyPlugin. Nothing
     above the plugin (service, stage, core) changes.
+
+FIXED FACTORS (feature batch 13-17, F16 O3)
+    A user may fix a factor's value (a rate override). The engine then takes
+    the value as given instead of computing it: a family or operating stage
+    handed `fixed` ({factor key: value}) never computes a fixed factor and never
+    requires an input only that factor reads. When its model HAS the factor it
+    places the given value in `factors`, in the factor's usual position; when its
+    model lacks the factor it ignores it, so the caller can tell an applied
+    override (key present in `factors`) from an inactive one (key absent).
+    Values, not just keys, because a later factor may depend on an earlier one
+    (SN 29500 pi_W is a function of the other factors' product, eq. 4.6).
+    A family opts in by setting SUPPORTS_FIXED = True on its plugin module and
+    naming its temperature-reading factors in THETA_FACTORS (the stage skips the
+    theta_op / theta_ref resolution when all of them are fixed). Families that do
+    not opt in are never handed a non-empty `fixed` (D16-1: ICs only for now).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Literal, Optional, Protocol, TypeVar
+from typing import Literal, Mapping, Optional, Protocol, TypeVar
 
 
 # --- Generic result every family produces ------------------------------------
@@ -80,22 +95,27 @@ class OperatingInputs:
     adding a new family's inputs never changes any plugin signature -- the
     dispatch stays family-blind and signatures stop growing per family.
 
-    theta_op / theta_ref are always present (resolved by the operating norm).
+    theta_op / theta_ref are always present (resolved by the operating norm),
+    except when every factor that reads them is fixed (see FIXED FACTORS in the
+    module docstring): then they are None for a family that opted in.
     The rest are optional operating inputs; each plugin reads only what it needs
     and ignores the rest:
       u_op, u_op_over_u_rat  -- voltage (IC absolute / ratio families)
       i_op_over_i_rat        -- current (opto LED/IRED)
       rated_junction_temp    -- optional rated-temp check
       relay                  -- relay-specific compound block (dict) or None
+      fixed                  -- user-fixed factor values {key: value}; empty
+                                for every family that has not opted in
     """
-    theta_op: float
-    theta_ref: float
+    theta_op: "Optional[float]"
+    theta_ref: "Optional[float]"
     u_op: "Optional[float]" = None
     u_op_over_u_rat: "Optional[float]" = None
     i_op_over_i_rat: "Optional[float]" = None
     rated_junction_temp: "Optional[float]" = None
     relay: "Optional[dict]" = None
     switch: "Optional[dict]" = None
+    fixed: "Mapping[str, float]" = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -195,3 +215,9 @@ class Breakdown:
     # MODES axis (empty unless a modes norm actually ran)
     modes: list[FailureMode] = field(default_factory=list)
     modes_detail: dict = field(default_factory=dict)  # e.g. {environment, mode_group, table}
+
+    # RATE OVERRIDES audit (F16 O4), filled by the service, empty otherwise:
+    # {key: {value, computed, note}} for each applied override, and
+    # [{key, reason}] for each one kept but not applied.
+    overrides: dict = field(default_factory=dict)
+    overrides_inactive: list = field(default_factory=list)

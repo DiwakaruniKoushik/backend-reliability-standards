@@ -26,12 +26,20 @@ pi_U POLICY (absent factor == not applied)
     spec, pi_U is simply NOT PLACED in the factors dict -- core multiplies only
     the factors present, so an omitted pi_U is an implicit x1. The detail still
     records pi_u_form="none" so the audit trail shows it was considered.
+
+FIXED FACTORS (F16 O3, the contract in engine/types.py)
+    ICs are the first family to opt in. A fixed pi_T is placed as given and
+    releases theta_op, theta_ref and the rated-junction-temperature check (pi_T
+    is their only consumer here, so the stage skips the theta resolution too). A
+    fixed pi_U is placed as given and releases U_op or U_op/U_rat; it is placed
+    only on rows whose model has pi_U (a voltage_spec), otherwise ignored, which
+    is how the caller sees it as inactive.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Literal, Optional
+from dataclasses import dataclass, field
+from typing import Literal, Mapping, Optional
 
 from app.engine.exceptions import MissingRequiredInput
 from app.engine.constants import BOLTZMANN_EV
@@ -62,6 +70,12 @@ IC_CONSTANTS: dict[str, tuple[float, float, float]] = {
 _CMOS_U_OP_FLOOR: float = 3.0
 _ANALOG_RATIO_FLOOR: float = 0.3
 
+# Fixed-factor opt-in (engine/types.py, FIXED FACTORS).
+SUPPORTS_FIXED: bool = True
+THETA_FACTORS: frozenset[str] = frozenset({"pi_T"})
+
+_FIXED_FORMULA = "{key} = {value} (fixed by the user; the standard formula is not used)"
+
 
 # --- This family's self-contained conditions (choice b) ----------------------
 
@@ -80,9 +94,10 @@ class ICConditions:
                                    # {"kind":"ratio","value":0.7} | None
 
     # resolved operating conditions (theta_op union collapsed, theta_ref
-    # resolved table-or-custom -- both done upstream, before we get here)
-    theta_op: float
-    theta_ref: float
+    # resolved table-or-custom -- both done upstream, before we get here).
+    # None only when pi_T is fixed (nothing reads them then).
+    theta_op: Optional[float]
+    theta_ref: Optional[float]
 
     # raw voltage inputs; which one is REQUIRED depends on voltage_spec, so the
     # requirement is validated here, not at the request schema.
@@ -92,8 +107,15 @@ class ICConditions:
     # optional rated-junction-temp check
     rated_junction_temp: Optional[float] = None
 
+    # user-fixed factor values (F16), {"pi_T": 3.2, ...}; empty = compute all
+    fixed: Mapping[str, float] = field(default_factory=dict)
+
 
 # --- pi_U form resolution + computation --------------------------------------
+
+# voltage_spec kind -> pi_U form, for the rows whose model has a pi_U.
+_FORM_BY_KIND: dict[str, PiUForm] = {"absolute": "cmos_absolute", "ratio": "analog_ratio"}
+
 
 def _resolve_pi_u(c: ICConditions) -> tuple[PiUForm, Optional[float], list[str]]:
     """
@@ -183,54 +205,14 @@ def build_conditions(row: dict, ctx: "OperatingInputs") -> ICConditions:
         u_op=ctx.u_op,
         u_op_over_u_rat=ctx.u_op_over_u_rat,
         rated_junction_temp=ctx.rated_junction_temp,
+        fixed=dict(ctx.fixed),
     )
-# --- The plugin entry point --------------------------------------------------
 
-def evaluate(conditions: ICConditions) -> FamilyResult:
-    """
-    Compute the IC operating stress factors and package them family-blind.
+# --- pi_T audit trail --------------------------------------------------------
 
-    factors always contains pi_T; pi_U is added only when the row applies it.
-    detail carries the IC-specific audit fields. warnings carries the rated-temp
-    extrapolation note when applicable.
-    """
-    warnings: list[str] = []
-
-    # pi_T -- always applies to ICs. Select the constant set first.
-    try:
-        A, ea1, ea2 = IC_CONSTANTS[conditions.constant_set]
-    except KeyError:
-        # Data defect: a row carried an unknown constant_set. Fail loudly.
-        raise MissingRequiredInput(
-            "constant_set",
-            f"unknown IC constant_set {conditions.constant_set!r}; expected "
-            f"'general' or 'special'.",
-        )
-    pi_t_detail = pi_t_steps(conditions.theta_op, conditions.theta_ref, A, ea1, ea2)
-    pi_t_value = pi_t_detail["pi_T"]
-
-    # pi_U -- conditional on the row's voltage spec.
-    form, pi_u_value, pi_u_warnings = _resolve_pi_u(conditions)
-    warnings.extend(pi_u_warnings)
-
-    # Assemble the factor dict. Absent pi_U == implicit x1 (core multiplies only
-    # what is present).
-    factors: dict[str, float] = {"pi_T": pi_t_value}
-    if form != "none":
-        assert pi_u_value is not None  # guaranteed by _resolve_pi_u contract
-        factors["pi_U"] = pi_u_value
-
-    # Rated-junction-temp validity: pi_T is valid only up to the rated junction
-    # temperature. If we know it and theta_op exceeds it, compute anyway but
-    # flag loudly -- never clamp, never error.
-    if conditions.rated_junction_temp is not None:
-        if conditions.theta_op > conditions.rated_junction_temp:
-            warnings.append(
-                f"theta_op ({conditions.theta_op} C) exceeds the rated junction "
-                f"temperature ({conditions.rated_junction_temp} C); pi_T is "
-                f"extrapolated beyond its validity range and may be optimistic."
-            )
-
+def _pi_t_audit(conditions: ICConditions, A: float, ea1: float, ea2: float,
+                pi_t_detail: dict) -> tuple[str, list[dict]]:
+    """The pi_T formula string and its numbers-substituted step trail."""
     # Human-readable formula strings, built here (same place the values are
     # computed) so the audit trail can show HOW each factor was obtained and it
     # can never drift from the actual computation. Constants are substituted in.
@@ -263,11 +245,83 @@ def evaluate(conditions: ICConditions) -> FamilyResult:
                 f"[{A}·exp({ea1}·{z_ref:.3f}) + {1.0 - A:.1f}·exp({ea2}·{z_ref:.3f})] = "
                 f"{pi_t_detail['numerator']:.4f} / {pi_t_detail['denominator']:.4f}"
             ),
-            "value": pi_t_value,
+            "value": pi_t_detail["pi_T"],
         },
     ]
+    return pi_t_formula, pi_t_step_list
 
-    if form == "cmos_absolute":
+
+# --- The plugin entry point --------------------------------------------------
+
+def evaluate(conditions: ICConditions) -> FamilyResult:
+    """
+    Compute the IC operating stress factors and package them family-blind.
+
+    factors always contains pi_T; pi_U is added only when the row applies it.
+    detail carries the IC-specific audit fields. warnings carries the rated-temp
+    extrapolation note when applicable. A factor in `conditions.fixed` is taken
+    as given (see FIXED FACTORS above).
+    """
+    warnings: list[str] = []
+    fixed = conditions.fixed
+    pi_t_fixed = "pi_T" in fixed
+
+    # pi_T -- always applies to ICs. Select the constant set first.
+    try:
+        A, ea1, ea2 = IC_CONSTANTS[conditions.constant_set]
+    except KeyError:
+        # Data defect: a row carried an unknown constant_set. Fail loudly.
+        raise MissingRequiredInput(
+            "constant_set",
+            f"unknown IC constant_set {conditions.constant_set!r}; expected "
+            f"'general' or 'special'.",
+        )
+    if pi_t_fixed:
+        pi_t_detail = None
+        pi_t_value = float(fixed["pi_T"])
+    else:
+        pi_t_detail = pi_t_steps(conditions.theta_op, conditions.theta_ref, A, ea1, ea2)
+        pi_t_value = pi_t_detail["pi_T"]
+
+    # pi_U -- conditional on the row's voltage spec. A fixed pi_U is placed
+    # only when the row's model has one; its voltage input is then not needed.
+    spec_kind = (conditions.voltage_spec or {}).get("kind")
+    pi_u_fixed = "pi_U" in fixed and spec_kind in _FORM_BY_KIND
+    if pi_u_fixed:
+        form, pi_u_value = _FORM_BY_KIND[spec_kind], float(fixed["pi_U"])
+    else:
+        form, pi_u_value, pi_u_warnings = _resolve_pi_u(conditions)
+        warnings.extend(pi_u_warnings)
+
+    # Assemble the factor dict. Absent pi_U == implicit x1 (core multiplies only
+    # what is present).
+    factors: dict[str, float] = {"pi_T": pi_t_value}
+    if form != "none":
+        assert pi_u_value is not None  # guaranteed by _resolve_pi_u contract
+        factors["pi_U"] = pi_u_value
+
+    # Rated-junction-temp validity: pi_T is valid only up to the rated junction
+    # temperature. If we know it and theta_op exceeds it, compute anyway but
+    # flag loudly -- never clamp, never error. A fixed pi_T has no validity
+    # range to check.
+    if conditions.rated_junction_temp is not None and not pi_t_fixed:
+        if conditions.theta_op > conditions.rated_junction_temp:
+            warnings.append(
+                f"theta_op ({conditions.theta_op} C) exceeds the rated junction "
+                f"temperature ({conditions.rated_junction_temp} C); pi_T is "
+                f"extrapolated beyond its validity range and may be optimistic."
+            )
+
+    if pi_t_fixed:
+        pi_t_formula = _FIXED_FORMULA.format(key="pi_T", value=pi_t_value)
+        pi_t_step_list: list[dict] = []
+    else:
+        pi_t_formula, pi_t_step_list = _pi_t_audit(conditions, A, ea1, ea2, pi_t_detail)
+
+    if pi_u_fixed:
+        pi_u_formula = _FIXED_FORMULA.format(key="pi_U", value=pi_u_value)
+        pi_u_step_list = []
+    elif form == "cmos_absolute":
         pi_u_formula = (
             f"pi_U = exp[0.1 · (U_op - 5)]  "
             f"(IEC 61709 Eq 3 absolute/CMOS form, Table 10: C1=0.1 V⁻¹, U_ref=5 V; "

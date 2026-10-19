@@ -707,11 +707,20 @@ class FailureRateRequest(BaseModel):
                     f"operating_norm {op!r} requires an 'operating_component' (the "
                     f"{info.label} triple that selects its stress model)."
                 )
-        if info.theta_op_always_required and self.theta_op is None:
+        if info.theta_op_always_required and self.theta_op is None and not self._theta_op_released():
             raise ValueError(f"operating_norm {op!r} requires 'theta_op'")
         if self.custom_operating is not None:
             raise ValueError(f"operating_norm {op!r} must not include 'custom_operating'")
         return self
+
+    def _theta_op_released(self) -> bool:
+        """A fixed lambda_op or pi_T may make theta_op unnecessary (F16 O3,
+        D16-2), but only the engine knows the row's family and whether the
+        override applies to it, so this layer stops requiring theta_op and the
+        operating stage raises MissingRequiredInput (422) when it still needs
+        one."""
+        ro = self.rate_overrides
+        return ro is not None and (ro.lambda_op is not None or "pi_T" in ro.factors)
 
     @model_validator(mode="after")
     def _check_combination(self) -> "FailureRateRequest":
