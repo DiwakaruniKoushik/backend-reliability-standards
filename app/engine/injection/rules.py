@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import Optional
 
 from app.engine.injection import recipes
 from app.engine.injection.netlist import (
@@ -274,6 +275,124 @@ def _forward_drift_scale(severity: float) -> dict[str, float]:
 
 
 # --------------------------------------------------------------------------
+# independent sources (feature 15)
+# --------------------------------------------------------------------------
+#
+# A source's LEVELS are scaled and its TIMES are left alone, so "+20 %" on a
+# PULSE(0 5 1u ...) supply gives PULSE(0 6 1u ...): the same edges at a higher
+# rail. Only the spans that carry levels are rewritten; everything else on the
+# card (an AC small-signal spec, LTspice's Rser=, Cpar=) passes through as
+# written, because those are not what "the supply is damaged" changes.
+
+#: waveform function -> indices of its LEVEL arguments (None = every odd index,
+#: PWL's (time, value) pairs).
+_SOURCE_LEVELS: dict[str, Optional[tuple[int, ...]]] = {
+    "PULSE": (0, 1),   # V1 V2 TD TR TF PW PER
+    "SIN": (0, 1),     # VO VA FREQ TD THETA PHASE
+    "SINE": (0, 1),    # LTspice spelling of SIN
+    "EXP": (0, 1),     # V1 V2 TD1 TAU1 TD2 TAU2
+    "SFFM": (0, 1),    # VO VA FC MDI FS
+    "PWL": None,       # t1 v1 t2 v2 ...
+}
+_SOURCE_FUNC = re.compile(r"(?i)\b(PULSE|SINE|SIN|EXP|SFFM|PWL)\s*\(([^()]*)\)")
+_DC_VALUE = re.compile(r"(?i)\bDC\s+(\S+)")
+
+
+def _scaled_level(token: str, factor: float, designator: str) -> str:
+    """One level argument multiplied by `factor`. A `{param}` expression is
+    scaled symbolically, so a deck driven by .param keeps working in LTspice
+    and ngspice; anything else that is not a number is refused by name."""
+    t = token.strip()
+    if t.startswith("{") and t.endswith("}"):
+        return "{(" + t[1:-1] + ")*" + fmt(factor) + "}"
+    try:
+        return fmt(parse_value(t) * factor)
+    except ValueError as exc:
+        raise InjectionError(
+            f"{designator}: cannot scale the source level {t!r} -- it is neither "
+            "a number nor a {{parameter}} expression") from exc
+
+
+def _scale_source_text(rest: str, factor: float, designator: str) -> str:
+    """The text after a source card's two nodes, with every level scaled."""
+    scaled_any = False
+
+    def scale_func(m: re.Match) -> str:
+        nonlocal scaled_any
+        name, inner = m.group(1).upper(), m.group(2)
+        args = [a for a in re.split(r"[\s,]+", inner.strip()) if a]
+        levels = _SOURCE_LEVELS[name]
+        idx = (range(1, len(args), 2) if levels is None
+               else [i for i in levels if i < len(args)])
+        for i in idx:
+            args[i] = _scaled_level(args[i], factor, designator)
+            scaled_any = True
+        return f"{m.group(1)}({' '.join(args)})"
+
+    out = _SOURCE_FUNC.sub(scale_func, rest)
+    if re.search(r"(?i)\bPWL\s*\(\s*file\s*=", rest):
+        raise InjectionError(
+            f"{designator}: a PWL source read from a file cannot be scaled here")
+
+    def scale_dc(m: re.Match) -> str:
+        nonlocal scaled_any
+        scaled_any = True
+        return "DC " + _scaled_level(m.group(1), factor, designator)
+
+    out = _DC_VALUE.sub(scale_dc, out, count=1)
+
+    # A bare leading value ("V1 a b 5", Altium's "VV+ N4 0 5 AC 0 0") is the
+    # DC level when no DC keyword or waveform came first.
+    head = out.split(None, 1)
+    if head and not scaled_any:
+        first = head[0]
+        if first.upper() not in ("AC", "DC") and not _SOURCE_FUNC.match(first + "()"):
+            try:
+                is_level = first.startswith("{") or parse_value(first) is not None
+            except ValueError:
+                is_level = False
+            if is_level:
+                rest_tail = head[1] if len(head) > 1 else ""
+                out = _scaled_level(first, factor, designator) + (
+                    " " + rest_tail if rest_tail else "")
+                scaled_any = True
+
+    if not scaled_any:
+        raise InjectionError(
+            f"{designator}: no DC value or waveform level found to change on "
+            f"{rest.strip()!r}")
+    return out
+
+
+def _require_source(card: Card, applies_to: str, mode: str) -> None:
+    allowed = {
+        recipes.APPLIES_VOLTAGE_SOURCE: ("V",),
+        recipes.APPLIES_CURRENT_SOURCE: ("I",),
+        recipes.APPLIES_SOURCE: ("V", "I"),
+    }.get(applies_to)
+    if allowed is not None and card.ctype not in allowed:
+        kind = {"V": "a voltage source", "I": "a current source"}
+        need = " or ".join(kind[c] for c in allowed)
+        raise InjectionError(
+            f"{mode!r} applies to {need}; {card.designator} is not one")
+
+
+def _rewrite_source(netlist: str, card: Card, factor: float) -> str:
+    toks = card.tokens
+    if len(toks) < 4:
+        raise InjectionError(f"{card.designator} has no value to change")
+    rest = " ".join(toks[3:])
+    new_rest = _scale_source_text(rest, factor, card.designator)
+    new_line = " ".join(toks[:3] + [new_rest])
+    # A long PWL is often wrapped onto `+` continuation lines, which the card
+    # already absorbed: replace the card's whole raw block so no stale
+    # continuation is left behind to append the old levels again.
+    if "\n" in card.raw and card.raw in netlist:
+        return netlist.replace(card.raw, new_line, 1)
+    return _replace_line(netlist, card.designator, new_line)
+
+
+# --------------------------------------------------------------------------
 # dispatch
 # --------------------------------------------------------------------------
 
@@ -294,6 +413,18 @@ def apply_fault(netlist: str, spec: InjectionSpec) -> str:
         )
 
     params = {**mech.params, **spec.params}
+    _require_source(card, mech.applies_to, spec.mode)
+
+    if mech.rule == recipes.RULE_SOURCE_SCALE:
+        return _rewrite_source(netlist, card, 1.0 + float(params["pct"]) / 100.0)
+
+    if mech.rule == recipes.RULE_SOURCE_SET_ZERO:
+        return _rewrite_source(netlist, card, 0.0)
+
+    if mech.rule == recipes.RULE_SOURCE_DISCONNECT:
+        if card.ctype == "I":
+            return _rewrite_source(netlist, card, 0.0)
+        return _open_terminal(netlist, card, 0, nodes[0])
 
     if mech.rule == recipes.RULE_FORCE_NODE:
         if spec.pin is None:

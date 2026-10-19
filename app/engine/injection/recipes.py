@@ -43,6 +43,49 @@ RULE_PARALLEL_R = "parallel_r"
 RULE_FORCE_NODE = "force_node"
 RULE_VALUE_DRIFT = "value_drift"
 RULE_DIODE_FORWARD_DRIFT = "diode_forward_drift"
+#: Independent V/I sources (feature 15). `source_scale` multiplies every LEVEL
+#: of the source's waveform, `source_set_zero` drives it to 0 V / 0 A, and
+#: `source_disconnect` opens a voltage source's positive terminal (a current
+#: source is set to 0 A instead: forcing current into a 1 G open is not a
+#: disconnected supply, it is a numerical problem).
+RULE_SOURCE_SCALE = "source_scale"
+RULE_SOURCE_SET_ZERO = "source_set_zero"
+RULE_SOURCE_DISCONNECT = "source_disconnect"
+
+#: Which netlist cards a mechanism may be applied to. "any" means a part;
+#: the source kinds restrict it to independent V and/or I cards.
+APPLIES_ANY = "any"
+APPLIES_VOLTAGE_SOURCE = "voltage_source"
+APPLIES_CURRENT_SOURCE = "current_source"
+APPLIES_SOURCE = "source"
+
+
+@dataclass(frozen=True)
+class ParamSpec:
+    """One tunable parameter of a mechanism (feature batch 13-17, C5).
+
+    `minimum`/`maximum` are inclusive. `nonzero` refuses exactly 0, which for
+    a percentage would leave the circuit unchanged and read as "not detected"
+    rather than "not examined" (feature 12, D1). `sweepable` says a list of
+    values (a sweep, F14) is accepted for it.
+    """
+
+    name: str
+    unit: str
+    default: float
+    minimum: float
+    maximum: float
+    sweepable: bool = True
+    nonzero: bool = False
+
+    def check(self, value: float) -> None:
+        """Raise ValueError naming the parameter when `value` is out of range."""
+        if self.nonzero and value == 0:
+            raise ValueError(f"{self.name} must not be 0")
+        if not (self.minimum <= value <= self.maximum):
+            raise ValueError(
+                f"{self.name} must be between {self.minimum:g} and {self.maximum:g}"
+                + (f" {self.unit}" if self.unit else "") + f", got {value:g}")
 
 
 @dataclass(frozen=True)
@@ -57,10 +100,26 @@ class Mechanism:
     params: dict[str, float] = field(default_factory=dict)
     reason: str = ""                       # required when rule is None
     note: str = ""
+    #: The tunable params, with their ranges. The FIRST sweepable one is the
+    #: param a sweep list varies (feature 14).
+    param_specs: tuple[ParamSpec, ...] = ()
+    applies_to: str = APPLIES_ANY
+
+    def sweep_param(self) -> ParamSpec | None:
+        """The param a sweep varies, or None when nothing is sweepable."""
+        return next((p for p in self.param_specs if p.sweepable), None)
 
 
 def _no(mode: str, label: str, reason: str) -> Mechanism:
     return Mechanism(mode=mode, label=label, rule=None, reason=reason)
+
+
+_DRIFT_PCT = ParamSpec("pct", "%", 50.0, -99.0, 99.0, nonzero=True)
+_LEAK_FWD_OHMS = ParamSpec("ohms", "ohm", 1e5, 1.0, 1e12)
+_LEAK_REV_OHMS = ParamSpec("ohms", "ohm", 1e6, 1.0, 1e12)
+_SEVERITY = ParamSpec("severity", "", 1.0, 0.01, 1.0)
+_OVER_PCT = ParamSpec("pct", "%", 20.0, 0.1, 500.0)
+_UNDER_PCT = ParamSpec("pct", "%", -20.0, -99.9, -0.1)
 
 
 #: Every mode key the IEC 61709 norm can emit, and its disposition.
@@ -85,10 +144,11 @@ MECHANISMS: dict[str, Mechanism] = {
     ),
     "drift": Mechanism(
         "drift", "Drift", RULE_VALUE_DRIFT, params={"pct": 50.0},
+        param_specs=(_DRIFT_PCT,),
         note="Annex A tabulates that drift OCCURS but not by how much, so the "
              "magnitude is our modelling choice, not the standard's. 50% is a "
-             "deliberate far-out-of-tolerance default; sweeping it is the more "
-             "honest treatment and is deferred.",
+             "deliberate far-out-of-tolerance default; a sweep (feature 14) "
+             "examines several sizes under one mode.",
     ),
     "fixed_to_0": Mechanism(
         "fixed_to_0", "Input/output fixed to 0 (stuck at ground)",
@@ -100,7 +160,7 @@ MECHANISMS: dict[str, Mechanism] = {
     ),
     "forward_leakage_current_drift": Mechanism(
         "forward_leakage_current_drift", "Forward leakage current drift",
-        RULE_PARALLEL_R, params={"ohms": 1e5},
+        RULE_PARALLEL_R, params={"ohms": 1e5}, param_specs=(_LEAK_FWD_OHMS,),
         note="Loss of forward blocking, modelled as a leakage path across the "
              "main terminals. The interesting question is at what leakage the "
              "circuit misbehaves, so this wants sweeping; a single point is a "
@@ -108,17 +168,55 @@ MECHANISMS: dict[str, Mechanism] = {
     ),
     "short_circuit_reverse_degradation": Mechanism(
         "short_circuit_reverse_degradation", "Short circuit (reverse degradation)",
-        RULE_PARALLEL_R, params={"ohms": 1e6},
+        RULE_PARALLEL_R, params={"ohms": 1e6}, param_specs=(_LEAK_REV_OHMS,),
         note="Reverse leakage rising until it swamps the signal. Flows the SAME "
              "direction as photocurrent in a detector, so it adds to the signal "
              "rather than opposing it.",
     ),
     "short_circuit_forward_degradation": Mechanism(
         "short_circuit_forward_degradation", "Short circuit (forward degradation)",
-        RULE_DIODE_FORWARD_DRIFT, params={"severity": 1.0},
+        RULE_DIODE_FORWARD_DRIFT, params={"severity": 1.0}, param_specs=(_SEVERITY,),
         note="Named as a short but the mechanism is wear-out: forward voltage "
              "collapses as the junction degrades. Injected as a model drift so "
              "the trajectory is visible, not only the end state.",
+    ),
+
+    # ---- independent sources (feature 15) -----------------------------------
+    # No standard tabulates supply failure modes; ISO 26262-5 Annex D lists
+    # under/over-voltage and loss of supply among a power supply's fault
+    # models, and these are the ones a transient netlist can represent. The
+    # percentages a source's modes carry are always the user's own (presets
+    # are offered, never applied).
+    "over_voltage": Mechanism(
+        "over_voltage", "Over-voltage", RULE_SOURCE_SCALE, params={"pct": 20.0},
+        param_specs=(_OVER_PCT,), applies_to=APPLIES_VOLTAGE_SOURCE,
+        note="Every level of the source's waveform (DC value, PULSE V1/V2, SIN "
+             "offset and amplitude, PWL values, EXP V1/V2) is multiplied by "
+             "1 + pct/100; times are untouched.",
+    ),
+    "under_voltage": Mechanism(
+        "under_voltage", "Under-voltage", RULE_SOURCE_SCALE, params={"pct": -20.0},
+        param_specs=(_UNDER_PCT,), applies_to=APPLIES_VOLTAGE_SOURCE,
+    ),
+    "over_current": Mechanism(
+        "over_current", "Over-current", RULE_SOURCE_SCALE, params={"pct": 20.0},
+        param_specs=(_OVER_PCT,), applies_to=APPLIES_CURRENT_SOURCE,
+    ),
+    "under_current": Mechanism(
+        "under_current", "Under-current", RULE_SOURCE_SCALE, params={"pct": -20.0},
+        param_specs=(_UNDER_PCT,), applies_to=APPLIES_CURRENT_SOURCE,
+    ),
+    "loss_of_supply": Mechanism(
+        "loss_of_supply", "Loss of supply (open)", RULE_SOURCE_DISCONNECT,
+        applies_to=APPLIES_SOURCE,
+        note="A voltage source's positive terminal is opened and bridged by "
+             "1 G, as for an open circuit; a current source is set to 0 A.",
+    ),
+    "output_collapse": Mechanism(
+        "output_collapse", "Output collapsed to 0", RULE_SOURCE_SET_ZERO,
+        applies_to=APPLIES_SOURCE,
+        note="Every level of the waveform is set to 0: 0 V for a voltage "
+             "source (its node held at the reference), 0 A for a current source.",
     ),
 
     # ---- optical: real physics, but needs a link this data model lacks ------

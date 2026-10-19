@@ -1147,9 +1147,6 @@ def test_generate_makes_one_row_per_ic_pin_from_the_stored_netlist(client, mongo
     assert sum(row["failureRateFm"] for row in rows) == pytest.approx(5.0)
 
 
-@pytest.mark.xfail(strict=False, reason=(
-    "needs FaultPlanService.pin_sets to key on identity and call pin_targets "
-    "with mode_simulate_as - task A3"))
 def test_add_failure_mode_yields_per_pin_rows_for_an_ic_mode(client, mongo_url):
     """add_failure_mode must use the SAME per-pin expansion a full generate
     does (D10), not just add a part-level row, when the document has a stored

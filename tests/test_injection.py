@@ -167,16 +167,24 @@ def test_every_mode_is_either_injectable_or_carries_a_reason():
         assert m.rule is not None or m.reason, f"{m.mode} has no rule and no reason"
 
 
-def test_the_injectable_set_is_the_expected_nine():
+def test_the_injectable_set_is_the_nine_part_modes_plus_six_source_modes():
+    """Nine Annex A keys have a circuit representation; feature 15 adds six
+    mechanisms for independent V/I sources."""
     assert injectable_modes() == [
         "drift",
         "fixed_to_0",
         "fixed_to_1",
         "forward_leakage_current_drift",
+        "loss_of_supply",
         "open_circuit",
+        "output_collapse",
+        "over_current",
+        "over_voltage",
         "short_circuit",
         "short_circuit_forward_degradation",
         "short_circuit_reverse_degradation",
+        "under_current",
+        "under_voltage",
         "welded",
     ]
 

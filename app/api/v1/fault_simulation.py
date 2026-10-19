@@ -36,8 +36,11 @@ from app.engine.injection import (
     build_inventory,
     strip_simulation_directives,
 )
+from app.engine.injection.recipes import MECHANISMS
 from app.models.fault_simulation import (
     FaultPlan,
+    MechanismOut,
+    MechanismParam,
     PlanSettings,
     SimulationRequest,
     SimulationState,
@@ -51,7 +54,7 @@ from app.repositories.runner_repo import RunnerRepo
 from app.services.coverage_service import reweight
 from app.services.effective_components import effective_components
 from app.services.executors import AgentExecutor, LocalExecutor
-from app.services.fault_plan_service import FaultPlanService
+from app.services.fault_plan_service import FaultPlanService, validate_sweeps
 from app.services.fault_simulation_service import (
     CampaignOutcome,
     FaultSimulationService,
@@ -351,14 +354,44 @@ async def build_plan(
         settings.require_confirmed if settings is not None else require_confirmed)
     drift_pct = settings.drift_pct if settings is not None else 50.0
     drift_overrides = settings.drift_overrides if settings is not None else {}
+    sweep_values = settings.sweep_values if settings is not None else {}
+    part_sweeps = settings.part_sweeps if settings is not None else {}
+    try:
+        validate_sweeps(sweep_values, part_sweeps)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     plan = _PLANNER.build(
         document_id=document_id, components=components, netlist_text=netlist,
         netlist_import_id=import_id, supply_net=resolved_supply_net,
         require_confirmed=resolved_require_confirmed,
         drift_pct=drift_pct, drift_overrides=drift_overrides,
+        sweep_values=sweep_values, part_sweeps=part_sweeps,
     )
     plan.pending_modes = pending
     return plan
+
+
+@router.get("/simulation/mechanisms", response_model=list[MechanismOut])
+async def list_mechanisms(
+    user: Annotated[dict, Depends(verify_supabase_token)],
+) -> list[MechanismOut]:
+    """Every mechanism a failure mode can be simulated as (the simulate-as
+    dropdown and the sweep editor), straight from the recipe table so the UI
+    can never offer a key injection does not know. Non-injectable entries are
+    listed too, with the reason, so a standard mode's own key always resolves
+    to a label."""
+    out: list[MechanismOut] = []
+    for key, mech in MECHANISMS.items():
+        out.append(MechanismOut(
+            key=key, label=mech.label, rule=mech.rule, perPin=mech.per_pin,
+            appliesTo=mech.applies_to,
+            params=[MechanismParam(name=p.name, unit=p.unit, default=p.default,
+                                   min=p.minimum, max=p.maximum,
+                                   sweepable=p.sweepable)
+                    for p in mech.param_specs],
+            injectable=mech.rule is not None, reason=mech.reason,
+        ))
+    return out
 
 
 @router.get("/reliability-standards/{document_id}/simulation/measurables")
@@ -418,8 +451,10 @@ async def preview_fault(
     """The faulted netlist for one fault, so a surprising result is diagnosable."""
     _doc, netlist, _ = await _load_context(db, document_id)
     try:
+        # `mode` carries the MECHANISM (the UI sends simulateAs ?? mode); an
+        # explicit `simulateAs` wins when a caller sends both.
         spec = InjectionSpec(
-            designator=body["designator"], mode=body["mode"],
+            designator=body["designator"], mode=body.get("simulateAs") or body["mode"],
             mode_group=body.get("modeGroup", ""), pin=body.get("pin"),
             supply_net=body.get("supplyNet"),
             params={k: float(v) for k, v in (body.get("params") or {}).items()},
@@ -490,11 +525,16 @@ async def start_simulation(
         components, pending = effective_components(
             await ReliabilityComponentRepo(db).list_by_document(document_id),
             environment=doc.get("environment"), modes_norm=doc.get("modesNorm", "Custom"))
+        try:
+            validate_sweeps(request.sweep_values, request.part_sweeps)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         plan = _PLANNER.build(
             document_id=document_id, components=components, netlist_text=netlist,
             netlist_import_id=import_id, supply_net=request.supply_net,
             require_confirmed=request.require_confirmed,
             drift_pct=request.drift_pct, drift_overrides=request.drift_overrides,
+            sweep_values=request.sweep_values, part_sweeps=request.part_sweeps,
         )
         plan.pending_modes = pending
         if not plan.faults:
@@ -580,6 +620,10 @@ async def start_simulation(
             #: with rather than always falling back to +50%.
             "driftPct": request.drift_pct,
             "driftOverrides": request.drift_overrides,
+            #: The sweep lists (feature 14), so a restored page can rebuild the
+            #: same campaign rather than collapsing it to one value per mode.
+            "sweepValues": request.sweep_values,
+            "partSweeps": request.part_sweeps,
             "faults": [f.label for f in plan.faults],
             "thresholds": request.thresholds or {},
             #: The choice, and what it resolved to. Both are kept: `simulator`

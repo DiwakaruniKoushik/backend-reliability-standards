@@ -250,8 +250,11 @@ class FaultSimulationService:
             # what injection actually matches on, rather than the schematic
             # form (R1) apply_fault would report as diverged.
             card_name = dialect.to_card(planned.designator, netlist)
+            # Inject the MECHANISM; `planned.mode` is the identity, which for a
+            # remapped or custom mode is not a recipe key. A plan stored before
+            # simulate-as existed has none, and its mode IS the mechanism.
             spec = InjectionSpec(
-                designator=card_name, mode=planned.mode,
+                designator=card_name, mode=planned.simulate_as or planned.mode,
                 mode_group=planned.mode_group, pin=planned.pin,
                 supply_net=planned.supply_net or plan.supply_net,
                 params=dict(planned.params))
@@ -312,11 +315,18 @@ class FaultSimulationService:
                                + ", ".join(missing)
                                + " -- it cannot be judged detected or not"))
 
+            # Carried from the plan so a stored run can be read per variant and
+            # per supply scope without re-deriving them from the label (C5).
+            carried = dict(
+                simulateAs=planned.simulate_as, variant=planned.variant,
+                variantCount=planned.variant_count,
+                variantParams=dict(planned.variant_params),
+                external=planned.external)
             if res.status != "ok":
                 runs.append(FaultRunResult(
                     faultId=i, label=planned.label, designator=planned.designator,
                     mode=planned.mode, lambdaMode=planned.lambda_mode,
-                    pin=planned.pin, pinCount=planned.pin_count,
+                    pin=planned.pin, pinCount=planned.pin_count, **carried,
                     status=RunStatus.FAILED, detected=False,
                     reasons=[res.error or "the simulator produced no result"],
                     warnings=res.warnings))
@@ -328,7 +338,7 @@ class FaultSimulationService:
                 runs.append(FaultRunResult(
                     faultId=i, label=planned.label, designator=planned.designator,
                     mode=planned.mode, lambdaMode=planned.lambda_mode,
-                    pin=planned.pin, pinCount=planned.pin_count,
+                    pin=planned.pin, pinCount=planned.pin_count, **carried,
                     status=RunStatus.OK, measures=res.measures, deltas=deltas,
                     detected=detected, reasons=reasons, warnings=res.warnings))
                 for sig, series in res.waves.items():
@@ -350,20 +360,35 @@ class FaultSimulationService:
         mode detected on some pins and not others is credited only for the
         pins that were: `detected_lambda` sums shares over OK runs that
         detected, which is exact because each pin fault is counted once.
+
+        Sweep variants (feature 14) share one slot and its full share, and are
+        read CONSERVATIVELY (D14-1): the slot is detected only if every variant
+        ran OK and detected, and not at all when any of its variants was left
+        out of the campaign. External-supply faults carry lambda 0, so they
+        never move the figure.
         """
-        by_mode: dict[tuple[str, str, Optional[int]], tuple[float, bool, bool]] = {}
+        by_slot: dict[tuple[str, str, Optional[int]], tuple[float, bool]] = {}
         planned_by_label = {f.label: f for f in plan.faults}
         for r in runs:
             f = planned_by_label.get(r.label)
             key = (f.component_id if f else r.designator, r.mode, f.pin if f else None)
-            lam, det, ok = by_mode.get(key, (r.lambda_mode, False, False))
-            by_mode[key] = (
-                r.lambda_mode,
-                det or (r.detected and r.status is RunStatus.OK),
-                ok or (r.status is RunStatus.OK),
-            )
+            this = r.detected and r.status is RunStatus.OK
+            if key not in by_slot:
+                by_slot[key] = (r.lambda_mode, this)
+            elif r.variant is not None:
+                lam, det = by_slot[key]
+                by_slot[key] = (lam, det and this)
+            else:
+                # Two runs on one slot without variants: an older record shape;
+                # keep the earlier "any" reading for it.
+                lam, det = by_slot[key]
+                by_slot[key] = (lam, det or this)
+        for e in plan.excluded:
+            key = (e.component_id, e.mode, e.pin)
+            if e.variant is not None and key in by_slot:
+                by_slot[key] = (by_slot[key][0], False)
 
-        detected_lambda = sum(lam for lam, det, _ in by_mode.values() if det)
+        detected_lambda = sum(lam for lam, det in by_slot.values() if det)
         return CampaignOutcome(
             golden=golden,
             runs=runs,

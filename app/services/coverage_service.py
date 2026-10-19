@@ -27,13 +27,19 @@ def _lambda_index(components: list[dict[str, Any]]) -> dict[tuple[str, str], flo
     component deleted since the run was made, which simply will not appear
     here) contributes nothing and its pairs fall through to `pending`.
     """
+    from app.services.fault_plan_service import is_external
+
     idx: dict[tuple[str, str], float] = {}
     for c in components:
         bd = c.get("breakdown") or {}
         if c.get("status") != "computed" or not bd:
             continue
+        # An external supply's faults are evidence, never weight (F15 D15-1),
+        # even when the row itself carries a lambda.
+        external = is_external(c)
         for m in bd.get("modes") or []:
-            idx[((c.get("name") or "").strip().lower(), str(m.get("mode")))] = float(m.get("lambda_mode") or 0.0)
+            idx[((c.get("name") or "").strip().lower(), str(m.get("mode")))] = (
+                0.0 if external else float(m.get("lambda_mode") or 0.0))
     return idx
 
 
@@ -95,12 +101,24 @@ def reweight(run: dict[str, Any], components: list[dict[str, Any]]) -> dict[str,
         count = pin_count_of(key)
         return base / count if count else base
 
+    # Sweep variants (feature 14) share a triple: it is detected only if EVERY
+    # variant ran OK and detected (D14-1), and not when any variant of it was
+    # excluded. Runs without a variant keep the older "any run" reading.
     detected: dict[tuple[str, str, Optional[int]], bool] = {}
     for r in run.get("runs") or []:
         key = _pair_key(r)
         triple = (key[0], key[1], _entry_pin(r))
-        ok = r.get("status", "ok") == "ok"
-        detected[triple] = detected.get(triple, False) or (ok and bool(r.get("detected")))
+        this = r.get("status", "ok") == "ok" and bool(r.get("detected"))
+        if triple not in detected:
+            detected[triple] = this
+        elif r.get("variant") is not None:
+            detected[triple] = detected[triple] and this
+        else:
+            detected[triple] = detected[triple] or this
+    for e in run.get("excluded") or []:
+        triple = (*_pair_key(e), _entry_pin(e))
+        if e.get("variant") is not None and triple in detected:
+            detected[triple] = False
     excluded = {(*_pair_key(e), _entry_pin(e)) for e in run.get("excluded") or []}
     triples = set(detected) | excluded
     # A pair (not a pin) is pending only while its designator has no computed
