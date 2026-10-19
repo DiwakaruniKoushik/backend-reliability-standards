@@ -45,10 +45,11 @@ EVERY FIELD THE STORED ROW NEEDS MUST BE DECLARED HERE
 from __future__ import annotations
 
 from enum import Enum
-from typing import Annotated, Literal, Optional, Union
+from typing import Annotated, Any, Literal, Optional, Union
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_serializer, model_validator
 
+from app.models.mode_contract import ModeSource, mode_source
 from app.standards import catalogue
 
 
@@ -424,6 +425,42 @@ class DutyCycleInput(BaseModel):
     )
 
 
+class RateOverridesInput(BaseModel):
+    """User-fixed rate values handed to the engine (feature batch 13-17, C7).
+
+    The engine-facing form of the component envelope's `rateOverrides`: plain
+    numbers, snake_case because it lives inside `request`. The envelope (with
+    setAt/setBy) stays the stored source of truth; the component service
+    injects this block at compute time and strips it before storing `request`.
+
+    Validation mirrors the envelope's rules: a rate may be 0 but not negative,
+    and a factor must be > 0, because a 0 factor would silently zero lambda.
+    """
+    lambda_ref: Optional[float] = Field(None, ge=0.0, description="fixed lambda_ref (FIT)")
+    lambda_op: Optional[float] = Field(
+        None, ge=0.0,
+        description="fixed final lambda_op (FIT); wins over the formula and every "
+                    "other override",
+    )
+    factors: dict[str, float] = Field(
+        default_factory=dict, description="fixed stress factors, e.g. {'pi_T': 3.2}",
+    )
+    notes: dict[str, str] = Field(
+        default_factory=dict,
+        description="optional justification per key ('lambda_ref', 'lambda_op' or "
+                    "a factor key)",
+    )
+
+    @field_validator("factors")
+    @classmethod
+    def _factors_positive(cls, v: dict[str, float]) -> dict[str, float]:
+        for key, value in v.items():
+            if not value > 0:
+                raise ValueError(
+                    f"factor override {key!r} must be > 0 (0 would silently zero lambda)")
+        return v
+
+
 # --- Request -----------------------------------------------------------------
 
 class FailureRateRequest(BaseModel):
@@ -555,6 +592,12 @@ class FailureRateRequest(BaseModel):
     # digital IC -- far too large a difference to assume a default).
     environment: Optional[Environment] = None
     failure_mode: Optional[FailureModeInput] = None
+
+    # User-fixed lambda_ref / lambda_op / factors (feature batch 13-17, C7).
+    # Not stored in a component's `request`: the component service injects it
+    # from the envelope's `rateOverrides` at compute time and strips it before
+    # storing. The stateless POST /failure-rate takes it directly.
+    rate_overrides: Optional[RateOverridesInput] = None
 
     @model_validator(mode="after")
     def _check_base_shape(self) -> "FailureRateRequest":
@@ -697,6 +740,59 @@ class FailureModeOut(BaseModel):
     percent: float = Field(..., description="share of the total failure rate (%)")
     lambda_mode: float = Field(..., description="percent/100 * lambda_op, in FIT")
 
+    # -- effective-mode fields (feature batch 13-17, contract C1) -------------
+    # All defaulted so a breakdown stored before the batch still validates.
+    # The engine emits none of them; the user's mode overrides set them.
+    source: ModeSource = Field(
+        "standard",
+        description="'standard' (the standard's own row), 'edited' (a standard "
+                    "row the user changed) or 'custom' (a mode the user added)",
+    )
+    standard_percent: Optional[float] = Field(
+        None, description="the standard's own percent for this mode; null for custom",
+    )
+    # Stored value only, never a computed fallback: an ABSENT key means "the
+    # default mechanism" (the mode's own key for standard/edited modes) and an
+    # explicit null means "not simulated". `_omit_unset_simulate_as` below keeps
+    # the two apart across a validate -> dump round trip. Readers that need the
+    # mechanism use mode_contract.mode_simulate_as on the dict.
+    simulate_as: Optional[str] = Field(
+        None,
+        description="mechanism key used to inject this mode; null = not "
+                    "simulated; absent = the default (the mode's own key for "
+                    "standard/edited modes, not simulated for custom ones)",
+    )
+    params: dict[str, Union[float, list[float]]] = Field(
+        default_factory=dict,
+        description="mechanism params; a list is a sweep. {} = mechanism defaults",
+    )
+    note: Optional[str] = Field(None, description="the user's justification for an edit")
+    description: Optional[str] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_custom_source(cls, data):
+        """A mode stored before this batch has no `source`; one the old Add
+        failure mode endpoint wrote carries `custom: true` instead. Read it as
+        `mode_source` does, so a re-dump never relabels it as standard."""
+        if isinstance(data, dict) and not data.get("source") and data.get("custom"):
+            data = {**data, "source": mode_source(data)}
+        return data
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_simulate_as(self, handler):
+        """Dump `simulate_as` only when it was actually given.
+
+        Without this, every breakdown that passes through the model (the
+        engine's output, a stored row read back) would be dumped with
+        `simulate_as: null`, turning "use the default mechanism" into "not
+        simulated" the next time it is stored.
+        """
+        data = handler(self)
+        if "simulate_as" not in self.model_fields_set and isinstance(data, dict):
+            data.pop("simulate_as", None)
+        return data
+
 
 class FailureRateBreakdown(BaseModel):
     """
@@ -772,6 +868,21 @@ class FailureRateBreakdown(BaseModel):
         default_factory=dict,
         description="audit record: which Annex A table / mode group / environment "
                     "produced the split, or why none was produced",
+    )
+
+    # RATE OVERRIDES audit (feature batch 13-17, contract C7). Both default
+    # empty so breakdowns stored before the batch still load.
+    overrides: dict[str, dict[str, Any]] = Field(
+        default_factory=dict,
+        description="{key: {value, computed, note}} for every applied override; "
+                    "key is 'lambda_ref', 'lambda_op' or a factor key ('pi_T' ...). "
+                    "`computed` is the formula's value when its inputs are present, "
+                    "else null",
+    )
+    overrides_inactive: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="[{key, reason}]: overrides kept but not applied, e.g. a "
+                    "factor the active standard does not have",
     )
 
 

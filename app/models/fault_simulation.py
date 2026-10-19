@@ -25,7 +25,7 @@ WIRE SHAPE
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -72,6 +72,25 @@ class ExclusionReason(str, Enum):
     #: STILL counts against the denominator -- choosing not to look at a failure
     #: mode is not the same as that mode being covered.
     NOT_SELECTED = "not_selected"
+    #: The mode has no simulation mechanism: a custom mode with no simulate-as
+    #: chosen, or a mode the user set to "not simulated" (feature batch 13-17,
+    #: F13 D9). Its failure rate stays in the denominator.
+    NOT_MAPPED = "not_mapped"
+
+
+# -- variant / simulate-as fields (feature batch 13-17, contract C5) ----------
+# Shared by PlannedFault, ExcludedFault and FaultRunResult. All defaulted, so a
+# plan or run stored before the batch still validates.
+#
+#   simulateAs    the mechanism key the fault was injected as; `mode` stays the
+#                 identity. None when not simulated (or on old records).
+#   variant       1-based index of this sweep value, the `n` of the label's
+#                 `#n` suffix (`R1:drift#2[pct=-20]`); None when not swept.
+#   variantCount  how many values the mode's sweep has; None when not swept.
+#   variantParams the params of THIS variant; {} when not swept.
+#   external      a fault on an external source (sourceScope "external"):
+#                 planned and run, lambda 0, excluded from every lambda total
+#                 and coverage figure.
 
 
 class PlannedFault(BaseModel):
@@ -91,6 +110,12 @@ class PlannedFault(BaseModel):
     #: The net a stuck-at-1 fault holds its pin at (D8): the part's own
     #: supply rail when it has one, otherwise the document's supply net.
     supply_net: Optional[str] = Field(None, alias="supplyNet")
+    # C5 fields (see the block comment above this class).
+    simulate_as: Optional[str] = Field(None, alias="simulateAs")
+    variant: Optional[int] = None
+    variant_count: Optional[int] = Field(None, alias="variantCount")
+    variant_params: dict[str, float] = Field(default_factory=dict, alias="variantParams")
+    external: bool = False
 
 
 class ExcludedFault(BaseModel):
@@ -111,6 +136,12 @@ class ExcludedFault(BaseModel):
     detail: str = ""
     pin: Optional[int] = None
     pin_count: Optional[int] = Field(None, alias="pinCount")
+    # C5 fields (see the block comment above PlannedFault).
+    simulate_as: Optional[str] = Field(None, alias="simulateAs")
+    variant: Optional[int] = None
+    variant_count: Optional[int] = Field(None, alias="variantCount")
+    variant_params: dict[str, float] = Field(default_factory=dict, alias="variantParams")
+    external: bool = False
 
 
 class FaultPlan(BaseModel):
@@ -170,6 +201,12 @@ class FaultRunResult(BaseModel):
     #: worth questioning -- LTspice will relax its tolerance to get through a
     #: stiff transient and report success.
     warnings: list[str] = Field(default_factory=list)
+    # C5 fields (see the block comment above PlannedFault).
+    simulate_as: Optional[str] = Field(None, alias="simulateAs")
+    variant: Optional[int] = None
+    variant_count: Optional[int] = Field(None, alias="variantCount")
+    variant_params: dict[str, float] = Field(default_factory=dict, alias="variantParams")
+    external: bool = False
 
 
 class SimulationState(str, Enum):
@@ -270,6 +307,13 @@ class PlanSettings(BaseModel):
     drift_pct: float = Field(50.0, alias="driftPct")
     drift_overrides: dict[str, float] = Field(default_factory=dict,
                                               alias="driftOverrides")
+    #: Campaign default sweep lists per mechanism key, e.g. {"drift": [20, -20]}
+    #: (feature batch 13-17, C5). See SimulationRequest for the precedence.
+    sweep_values: dict[str, list[float]] = Field(default_factory=dict,
+                                                 alias="sweepValues")
+    #: Per-part sweep lists: {componentId: {mechanismKey: [values]}}.
+    part_sweeps: dict[str, dict[str, list[float]]] = Field(default_factory=dict,
+                                                           alias="partSweeps")
 
     @field_validator("drift_pct")
     @classmethod
@@ -333,6 +377,18 @@ class SimulationRequest(BaseModel):
     #: component id too).
     drift_overrides: dict[str, float] = Field(default_factory=dict,
                                               alias="driftOverrides")
+    #: Campaign default sweep lists per mechanism key (feature batch 13-17,
+    #: C5), e.g. {"drift": [20, -20, 45, -45], "over_voltage": [5, 10]}.
+    #: Precedence for a mode's swept param: the mode's own `params` >
+    #: `part_sweeps` > `drift_overrides` (drift only) > `sweep_values` >
+    #: `drift_pct` (drift only) > the mechanism default. When neither new field
+    #: says otherwise, `drift_pct` / `drift_overrides` mean
+    #: sweepValues.drift=[driftPct] / partSweeps[cid].drift=[v].
+    sweep_values: dict[str, list[float]] = Field(default_factory=dict,
+                                                 alias="sweepValues")
+    #: Per-part sweep lists: {componentId: {mechanismKey: [values]}}.
+    part_sweeps: dict[str, dict[str, list[float]]] = Field(default_factory=dict,
+                                                           alias="partSweeps")
 
     @field_validator("drift_pct")
     @classmethod
@@ -387,3 +443,41 @@ class SimulationSummary(BaseModel):
     run_count: int = Field(0, alias="runCount")
     excluded_count: int = Field(0, alias="excludedCount")
     created_at: Optional[str] = Field(None, alias="createdAt")
+
+
+# -- mechanism catalogue (feature batch 13-17, contract C5) -------------------
+
+class MechanismParam(BaseModel):
+    """One tunable parameter of a mechanism, e.g. drift's `pct`."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    name: str
+    unit: str = ""
+    default: Optional[float] = None
+    min: Optional[float] = None
+    max: Optional[float] = None
+    #: Whether a list of values (a sweep, F14) is accepted for it.
+    sweepable: bool = False
+
+
+class MechanismOut(BaseModel):
+    """One entry of `GET /simulation/mechanisms`: what a mode can be
+    simulated as, for the simulate-as dropdown and the sweep editor."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    key: str
+    label: str
+    #: The injection rule (recipes.RULE_*); None when not injectable.
+    rule: Optional[str] = None
+    #: Expands to one fault per pin (stuck-at).
+    per_pin: bool = Field(False, alias="perPin")
+    #: Which rows it may be chosen for: any part, or only (voltage / current)
+    #: source cards.
+    applies_to: Literal["any", "voltage_source", "current_source", "source"] = Field(
+        "any", alias="appliesTo")
+    params: list[MechanismParam] = Field(default_factory=list)
+    injectable: bool = True
+    #: Why it is not injectable, when it is not.
+    reason: str = ""

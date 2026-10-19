@@ -69,9 +69,16 @@ BASE-NORM MAPPING
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from app.models.failure_rate import FailureRateBreakdown, FailureRateRequest
 from app.models.operating_point import OP_FIELD_KEYS
@@ -81,6 +88,111 @@ from app.models.part_data import PART_FIELD_KEYS, PartFieldPatch
 class ComponentStatus(str, Enum):
     DRAFT = "draft"        # base captured, not yet computable -> no breakdown
     COMPUTED = "computed"  # request validated + engine ran -> breakdown present
+
+
+# --- Envelope overlays (feature batch 13-17, contract C2) --------------------
+# Each lives on the ENVELOPE, next to partData and operatingPoint, so neither a
+# full-replace `request` nor a draft edit can drop it.
+
+SourceScope = Literal["item", "external"]
+
+
+class ModeOverride(BaseModel):
+    """One user change to a component's failure-mode split (F13 D5).
+
+    kind "edit"   : changes a standard mode, named by its standard key.
+    kind "remove" : soft-deletes a standard mode; restoring it means deleting
+                    this entry.
+    kind "custom" : adds a mode with its own "cm_" key. On input the key may
+                    be omitted and the server generates one; stored entries
+                    always carry it.
+
+    `simulateAs` has three states. ABSENT keeps the default mechanism (the
+    mode's own key for a standard mode, not simulated for a custom one), null
+    means "not simulated", a string names a mechanism. The serializer below
+    keeps absent and null apart on the way back out.
+    """
+    model_config = ConfigDict(populate_by_name=True)
+
+    kind: Literal["edit", "remove", "custom"]
+    mode: Optional[str] = Field(
+        None, description="identity key: a standard key for edit/remove, a "
+                          "'cm_' key for custom (server-generated when omitted)",
+    )
+    label: Optional[str] = None
+    percent: Optional[float] = None
+    description: Optional[str] = None
+    simulate_as: Optional[str] = Field(None, alias="simulateAs")
+    params: Optional[dict[str, Union[float, list[float]]]] = Field(
+        None, description="mechanism params; a list is a sweep",
+    )
+    note: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _standard_kinds_name_their_mode(self) -> "ModeOverride":
+        if self.kind in ("edit", "remove") and not self.mode:
+            raise ValueError(f"a {self.kind!r} mode override must name the standard mode key")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_simulate_as(self, handler):
+        data = handler(self)
+        if "simulate_as" not in self.model_fields_set and isinstance(data, dict):
+            data.pop("simulateAs", None)
+            data.pop("simulate_as", None)
+        return data
+
+
+class RateOverride(BaseModel):
+    """One stored rate override (F16 O1): the value plus who set it and when."""
+    model_config = ConfigDict(populate_by_name=True)
+
+    value: float
+    note: Optional[str] = None
+    set_at: str = Field(..., alias="setAt", description="ISO timestamp")
+    set_by: str = Field(..., alias="setBy", description="user id")
+
+
+class RateOverrides(BaseModel):
+    """The envelope's `rateOverrides` (F16 O1). Defaults to {factors: {}}."""
+    model_config = ConfigDict(populate_by_name=True)
+
+    lambda_ref: Optional[RateOverride] = Field(None, alias="lambdaRef")
+    lambda_op: Optional[RateOverride] = Field(None, alias="lambdaOp")
+    factors: dict[str, RateOverride] = Field(
+        default_factory=dict, description="keyed by factor, e.g. 'pi_T'",
+    )
+
+
+class RateOverrideValue(BaseModel):
+    """One key of a `rateOverrides` PATCH: the server stamps setAt / setBy."""
+    model_config = ConfigDict(populate_by_name=True)
+
+    value: float = Field(..., ge=0.0)
+    note: Optional[str] = None
+
+
+class RateOverridesPatch(BaseModel):
+    """PATCH /components/{id} `rateOverrides` (contract C3).
+
+    THREE-WAY per key, like the other envelope patches: a value sets it, null
+    resets it to the calculated value, an absent key is left alone. Tell null
+    from absent with `model_fields_set` (and, for factors, key presence).
+    """
+    model_config = ConfigDict(populate_by_name=True)
+
+    lambda_ref: Optional[RateOverrideValue] = Field(None, alias="lambdaRef")
+    lambda_op: Optional[RateOverrideValue] = Field(None, alias="lambdaOp")
+    factors: Optional[dict[str, Optional[RateOverrideValue]]] = None
+
+    @field_validator("factors")
+    @classmethod
+    def _factors_positive(cls, v):
+        # 0 would silently zero lambda (F16 O1), so a factor must be > 0.
+        for key, item in (v or {}).items():
+            if item is not None and not item.value > 0:
+                raise ValueError(f"rateOverrides.factors[{key}] must be > 0")
+        return v
 
 
 # --- Requests ----------------------------------------------------------------
@@ -251,6 +363,15 @@ class ComponentUpdate(BaseModel):
                     "route maps that to 422). Orthogonal to request/draft_request "
                     "and to part_data.",
     )
+    rate_overrides: Optional[RateOverridesPatch] = Field(
+        None,
+        alias="rateOverrides",
+        description="key-level patch of the rate-override envelope (feature "
+                    "batch 13-17, F16): {lambdaRef?, lambdaOp?: {value, note?} | "
+                    "null, factors?: {key: {value, note?} | null}}. null resets a "
+                    "key to the calculated value; an absent key is left alone. "
+                    "IC rows only. Orthogonal to request/draft_request.",
+    )
 
     @field_validator("part_data")
     @classmethod
@@ -361,5 +482,15 @@ class Component(BaseModel):
     #: not in `request`, so a compute never drops it.
     #: {} for rows never backfilled or edited.
     operating_point: dict[str, Any] = Field(default_factory=dict, alias="operatingPoint")
+    #: The user's changes to the failure-mode split (feature batch 13-17, F13
+    #: D5): edit / remove a standard mode, or add a custom one. Replaces
+    #: `addedModes` for new writes; legacy `addedModes` stays readable.
+    mode_overrides: list[ModeOverride] = Field(default_factory=list, alias="modeOverrides")
+    #: User-fixed lambda_ref / lambda_op / factors (F16 O1). IC rows only.
+    rate_overrides: RateOverrides = Field(default_factory=RateOverrides, alias="rateOverrides")
+    #: For a source row (request.source_kind set): is the supply part of the
+    #: item or external to it (F15 D15-1)? null on a source row means
+    #: "external". Ignored on non-source rows.
+    source_scope: Optional[SourceScope] = Field(None, alias="sourceScope")
     created_at: str = Field(..., alias="createdAt")
     updated_at: str = Field(..., alias="updatedAt")

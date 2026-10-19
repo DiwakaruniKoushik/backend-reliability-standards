@@ -12,9 +12,26 @@ CARTESIAN BY DESIGN
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from app.models.mode_contract import ModeSource
+
+
+class VariantResult(BaseModel):
+    """One sweep variant's outcome under a mode's row (feature batch 13-17,
+    F14 S5), e.g. "at +20% drift: DC shift on v(out) ..."."""
+    model_config = ConfigDict(populate_by_name=True)
+
+    params: dict[str, float] = Field(default_factory=dict)
+    #: The fault label of this variant, e.g. "R1:drift#2[pct=-20]".
+    label: str
+    #: None when the variant did not run.
+    detected: Optional[bool] = None
+    text: str = ""
+    #: False when the simulator failed on this variant.
+    ok: bool = True
 
 
 class FmedaRow(BaseModel):
@@ -39,6 +56,28 @@ class FmedaRow(BaseModel):
     pin: Optional[int] = None
     #: The pin's net, as written in the netlist. None alongside `pin`.
     pin_net: Optional[str] = Field(None, alias="pinNet")
+
+    # -- effective mode identity (feature batch 13-17, contract C6) ----------
+    #: The mode's identity key (a standard key or a "cm_" key) that every
+    #: sync and simulation link-up keys on; `failureMode` stays the display
+    #: label. "" on rows stored before the batch until backfilled on read.
+    failure_mode_key: str = Field("", alias="failureModeKey")
+    mode_source: ModeSource = Field("standard", alias="modeSource")
+    #: The mechanism the mode is simulated as; None = not simulated.
+    simulate_as: Optional[str] = Field(None, alias="simulateAs")
+    #: Per-variant outcomes when the mode was swept (F14); [] otherwise.
+    variant_results: list[VariantResult] = Field(default_factory=list,
+                                                 alias="variantResults")
+    #: A fault on an external source (F15 D15-1): robustness evidence only,
+    #: failureRateFm 0, excluded from every metric, never coverage nor gap.
+    external: bool = False
+    #: The mode's simulate-as or params changed since the run that filled
+    #: this row's local effect (F13 D11): re-run the simulation.
+    stale: bool = False
+    #: "overridden" when the component's lambda comes from a rate override
+    #: (F16 O6), else "calculated".
+    lambda_source: Literal["calculated", "overridden"] = Field(
+        "calculated", alias="lambdaSource")
 
     # -- from the fault simulation -------------------------------------------
     #: What was observed, e.g. "pp out of band on i(D1): 2.134e-10 -> 1.465e-15",
