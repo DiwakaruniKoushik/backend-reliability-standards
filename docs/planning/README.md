@@ -32,6 +32,11 @@ _Last updated: 2026-09-29_
 | 10 | Operating-point backfill from the golden run | 🟢 Implemented (backend + frontend), verified against real LTspice and real Altium runs | [feature-10-golden-run-backfill.md](feature-10-golden-run-backfill.md) |
 | 11 | Failure-mode rows for each pin of an IC | 🟢 Implemented (backend + frontend), verified against LTspice and the PMIC Altium netlist; browser check pending | [feature-11-ic-pin-rows.md](feature-11-ic-pin-rows.md) |
 | 12 | Adjustable drift size (−99 … +99 %) | 🟢 Implemented (backend + frontend), verified against LTspice; browser check pending | [feature-12-adjustable-drift.md](feature-12-adjustable-drift.md) |
+| 13 | Editable and custom failure modes (edit / remove / add, simulate-as mapping) | 📝 Scoping | [feature-batch-2026-10.md](feature-batch-2026-10.md#f13-editable-and-custom-failure-modes) |
+| 14 | Parameter sweeps: several simulations under one mode (e.g. drift ±20 ±45) | 📝 Scoping | [feature-batch-2026-10.md](feature-batch-2026-10.md#f14-parameter-sweeps-several-simulations-under-one-mode) |
+| 15 | Failure modes for voltage and current sources (over/under voltage, loss, ripple) | 📝 Scoping | [feature-batch-2026-10.md](feature-batch-2026-10.md#f15-failure-modes-for-voltage-and-current-sources) |
+| 16 | Manual overrides of λ_ref, acceleration factors and λ_op for ICs | 📝 Scoping | [feature-batch-2026-10.md](feature-batch-2026-10.md#f16-manual-overrides-of-λ_ref-and-acceleration-factors) |
+| 17 | Uppercase designators on every import (BOM, Gerber, netlist alias path) | 📝 Scoping | [feature-batch-2026-10.md](feature-batch-2026-10.md#f17-uppercase-designators-on-every-import) |
 
 ### Implementation notes (what landed where)
 - **Feature 3 (Excel):** `app/services/fmeda_export.py` + `GET .../fmeda/export`; frontend `exportSheet` in `lib/api/fmedaSheet.ts`, Export menu on `FmedaSheetPhase.tsx`, Export button on `FmedaMetricsPhase.tsx`. Tests: `tests/test_fmeda_export.py`.
