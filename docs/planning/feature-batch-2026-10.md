@@ -1,6 +1,6 @@
 # Feature batch 2026-10: editable failure modes, parameter sweeps, source faults, IC rate overrides, uppercase import names
 
-**Status:** Scoping. Implementation waits for the user's "go", then runs as one multi-agent plan.
+**Status:** Implemented on local branches feature/batch-13-17 (backend + frontend), 2026-10-19. Backend 4494 tests pass (14 pre-existing failures), live ngspice campaign test passes, frontend tsc clean + 197 unit tests. Browser end-to-end check pending the user's go.
 **Started:** 2026-10-19
 **Branches:** backend `feature/collaboration`, frontend `develop` (the pushed branches). All other local branches were deleted on 2026-10-19 after a full backup to `SLIKWORKS/_backup-local-branches-2026-10-19/` (git bundles of every ref and stash, uncommitted patches, untracked files).
 
@@ -22,28 +22,28 @@ Update this table as work lands. One line per deliverable; link the commit.
 
 | ID | Deliverable | Repo | Status | Commit |
 |---|---|---|---|---|
-| F13-B1 | `modeOverrides` model + migration from `addedModes` | backend | todo | |
-| F13-B2 | Overlay applied at every compute site (create, recompute, resplit, view, plan-from-type, reuse import) | backend | todo | |
-| F13-B3 | Mode CRUD endpoints + bulk apply to same-type parts | backend | todo | |
-| F13-B4 | `simulateAs` + per-mode params through plan, run, preview, pin targets | backend | todo | |
-| F13-B5 | FMEDA rows: `failureModeKey`, in-place sync, sum warnings | backend | todo | |
-| F13-B6 | Exports, AI prompt, snapshot-relevant fields | backend | todo | |
-| F13-F1 | Failure-modes step becomes the editor | frontend | todo | |
-| F13-F2 | FMEDA "Add failure mode" reuses the editor; rows keyed by mode key | frontend | todo | |
-| F13-F3 | Simulation step shows simulate-as; snapshots capture overlay | frontend | todo | |
-| F14-B1 | Variant dimension end to end (plan, label, selection, tally, FMEDA index) | backend | todo | |
-| F14-B2 | Sweep values: campaign, part, mode levels | backend | todo | |
-| F14-F1 | Sweep editor + variant rows in simulation, FMEDA and waveform picker | frontend | todo | |
-| F15-B1 | Source mechanisms + waveform-aware injection rules (LTspice, Altium, ngspice) | backend | todo | |
-| F15-B2 | Source mode presets, in/out-of-metrics flag | backend | todo | |
-| F15-F1 | Source rows: preset modes, flag, simulation display | frontend | todo | |
-| F16-B1 | `rateOverrides` envelope field + PATCH, carried by reuse import and snapshots | backend | todo | |
-| F16-B2 | Service applies overrides at every compute (stored and stateless preview); `breakdown.overrides` audit | backend | todo | |
-| F16-B3 | Engine skips overridden factors and the inputs only they need (IC families first, see Q) | backend | todo | |
-| F16-B4 | FMEDA rows pick up a changed λ in place; Excel export marks overridden values | backend | todo | |
-| F16-F1 | Override control on the λ_ref box and on each factor accordion; inputs of an overridden factor greyed; adapter gaps honour overrides | frontend | todo | |
-| F16-F2 | Base step λ_ref override for data-book rows; drawer, table and snapshot viewer show overrides | frontend | todo | |
-| F17-B1 | Uppercase designators in the BOM and Gerber parsers and the netlist alias path; lowercase-first designators aliased | backend | todo | |
+| F13-B1 | `modeOverrides` model + migration from `addedModes` | backend | implemented | see .superpowers ledger / git log |
+| F13-B2 | Overlay applied at every compute site (create, recompute, resplit, view, plan-from-type, reuse import) | backend | implemented | see .superpowers ledger / git log |
+| F13-B3 | Mode CRUD endpoints + bulk apply to same-type parts | backend | implemented | see .superpowers ledger / git log |
+| F13-B4 | `simulateAs` + per-mode params through plan, run, preview, pin targets | backend | implemented | see .superpowers ledger / git log |
+| F13-B5 | FMEDA rows: `failureModeKey`, in-place sync, sum warnings | backend | implemented | see .superpowers ledger / git log |
+| F13-B6 | Exports, AI prompt, snapshot-relevant fields | backend | implemented | see .superpowers ledger / git log |
+| F13-F1 | Failure-modes step becomes the editor | frontend | implemented | see .superpowers ledger / git log |
+| F13-F2 | FMEDA "Add failure mode" reuses the editor; rows keyed by mode key | frontend | implemented | see .superpowers ledger / git log |
+| F13-F3 | Simulation step shows simulate-as; snapshots capture overlay | frontend | implemented | see .superpowers ledger / git log |
+| F14-B1 | Variant dimension end to end (plan, label, selection, tally, FMEDA index) | backend | implemented | see .superpowers ledger / git log |
+| F14-B2 | Sweep values: campaign, part, mode levels | backend | implemented | see .superpowers ledger / git log |
+| F14-F1 | Sweep editor + variant rows in simulation, FMEDA and waveform picker | frontend | implemented | see .superpowers ledger / git log |
+| F15-B1 | Source mechanisms + waveform-aware injection rules (LTspice, Altium, ngspice) | backend | implemented | see .superpowers ledger / git log |
+| F15-B2 | Source mode presets, in/out-of-metrics flag | backend | implemented | see .superpowers ledger / git log |
+| F15-F1 | Source rows: preset modes, flag, simulation display | frontend | implemented | see .superpowers ledger / git log |
+| F16-B1 | `rateOverrides` envelope field + PATCH, carried by reuse import and snapshots | backend | implemented | see .superpowers ledger / git log |
+| F16-B2 | Service applies overrides at every compute (stored and stateless preview); `breakdown.overrides` audit | backend | implemented | see .superpowers ledger / git log |
+| F16-B3 | Engine skips overridden factors and the inputs only they need (IC families first, see Q) | backend | implemented | see .superpowers ledger / git log |
+| F16-B4 | FMEDA rows pick up a changed λ in place; Excel export marks overridden values | backend | implemented | see .superpowers ledger / git log |
+| F16-F1 | Override control on the λ_ref box and on each factor accordion; inputs of an overridden factor greyed; adapter gaps honour overrides | frontend | implemented | see .superpowers ledger / git log |
+| F16-F2 | Base step λ_ref override for data-book rows; drawer, table and snapshot viewer show overrides | frontend | implemented | see .superpowers ledger / git log |
+| F17-B1 | Uppercase designators in the BOM and Gerber parsers and the netlist alias path; lowercase-first designators aliased | backend | implemented | see .superpowers ledger / git log |
 | ALL-T | E2E verification (local Mongo, never the preview DB) | both | todo | |
 
 ---
