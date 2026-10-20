@@ -30,20 +30,24 @@ WHY CLAIMING IS A SINGLE ATOMIC UPDATE
 
 from __future__ import annotations
 
+import gzip
 import hashlib
+import json
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from bson import ObjectId
 from bson.errors import InvalidId
-from motor.motor_asyncio import AsyncIOMotorDatabase
+from motor.motor_asyncio import AsyncIOMotorDatabase, AsyncIOMotorGridFSBucket
 
 from app.models.runner import RunnerCapabilities
 
 CODE_COLLECTION = "runner_pairing_codes"
 RUNNER_COLLECTION = "runners"
 JOB_COLLECTION = "runner_jobs"
+#: GridFS bucket holding finished jobs' results (too large for a document).
+RESULT_BUCKET = "runner_job_results"
 
 #: Pairing codes are read aloud or copied between two windows, so they are short
 #: and unambiguous: no O/0, no I/1/L.
@@ -105,6 +109,7 @@ class RunnerRepo:
         self.codes = db[CODE_COLLECTION]
         self.runners = db[RUNNER_COLLECTION]
         self.jobs = db[JOB_COLLECTION]
+        self._db = db
 
     # -- helpers --------------------------------------------------------------
 
@@ -330,9 +335,19 @@ class RunnerRepo:
         oid = self._oid(job_id)
         if oid is None:
             return False
+        # The result carries every deck's decimated waveforms, so a campaign of
+        # a few dozen decks (sweep variants add one each) passes MongoDB's 16 MB
+        # document limit and the update fails with DocumentTooLarge. It is
+        # stored gzip-compressed in GridFS instead, with only its id on the job.
+        if await self.jobs.count_documents({"_id": oid, "runnerId": runner_id}) == 0:
+            return False
+        blob = gzip.compress(json.dumps(result, default=str).encode("utf-8"))
+        file_id = await self._results_bucket().upload_from_stream(
+            f"job-{job_id}.json.gz", blob, metadata={"jobId": job_id})
         res = await self.jobs.update_one(
             {"_id": oid, "runnerId": runner_id},
-            {"$set": {"state": "done", "result": result, "updatedAt": _now()}},
+            {"$set": {"state": "done", "result": None, "resultFileId": file_id,
+                      "updatedAt": _now()}},
         )
         return res.matched_count == 1
 
@@ -365,7 +380,7 @@ class RunnerRepo:
             "state": doc.get("state"),
             "done": doc.get("done", 0),
             "total": doc.get("total", 0),
-            "result": doc.get("result"),
+            "result": await self._load_result(doc),
             "error": doc.get("error"),
         }
 
@@ -382,6 +397,18 @@ class RunnerRepo:
         if doc is None:
             return {"state": "failed", "error": "job disappeared"}
         if doc["state"] in ("done", "failed"):
-            return {"state": doc["state"], "result": doc.get("result"),
+            return {"state": doc["state"], "result": await self._load_result(doc),
                     "error": doc.get("error")}
         return None
+
+    async def _load_result(self, doc: dict[str, Any]) -> Optional[dict[str, Any]]:
+        """A job's result: from GridFS when `complete` stored it there, else the
+        inline `result` of a job written before results moved out."""
+        file_id = doc.get("resultFileId")
+        if file_id is None:
+            return doc.get("result")
+        stream = await self._results_bucket().open_download_stream(file_id)
+        return json.loads(gzip.decompress(await stream.read()))
+
+    def _results_bucket(self) -> AsyncIOMotorGridFSBucket:
+        return AsyncIOMotorGridFSBucket(self._db, bucket_name=RESULT_BUCKET)
