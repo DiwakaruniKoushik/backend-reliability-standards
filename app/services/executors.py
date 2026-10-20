@@ -133,8 +133,8 @@ class LocalExecutor:
         self._stamp_version()
         # Feature 10 D6/D7: the probes go to the engine only when it has
         # declared it can measure an operating point. An engine without that
-        # capability (a fake or a future engine; LTspice and Altium both have
-        # it) must never see these keywords -- passing
+        # capability (a fake or a future engine; LTspice, Altium and ngspice
+        # all have it) must never see these keywords -- passing
         # them unconditionally would mean every engine has to accept and
         # ignore arguments it does not understand, which is exactly the
         # coupling capability flags exist to avoid.

@@ -39,4 +39,6 @@ WHY IT SHARES THE SERVER'S CODE
 # an older runner ignores opPoint and the run reads runner_outdated.
 # 1.3.0: runs ngspice campaigns (Altium decks through the altium2ngspice
 # converter) and reports the simulator name and version it ran.
-RUNNER_VERSION = "1.3.0"
+# 1.4.0: ngspice measures the golden deck's operating point (F18), including
+# IC power through 0 V pin sense sources; a 1.3.0 runner reads runner_outdated.
+RUNNER_VERSION = "1.4.0"

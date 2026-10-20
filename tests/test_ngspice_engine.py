@@ -273,16 +273,29 @@ def test_injection_still_targets_altium_cards():
 def _scripted(monkeypatch, outcomes):
     """Replace one ngspice run with scripted results; record the options."""
     from app.services.simulators.base import SimResult
-    calls = []
+    calls, probed = [], []
+    monkeypatch.setattr(NgspiceEngine, "probed", probed, raising=False)
 
     def attempt(self, netlist, signals, workdir, tsettle, deadline, timeout,
-                raw_budget, is_golden, capture_waves, options):
+                raw_budget, is_golden, capture_waves, options, op_point=None):
         calls.append(options)
+        probed.append(op_point)
         status, error = outcomes[len(calls) - 1]
         return SimResult(status, error=error, measures={"v(MID).dc": 1.0} if status == "ok" else {})
 
     monkeypatch.setattr(NgspiceEngine, "_attempt", attempt)
     return calls
+
+
+def test_the_gear_retry_of_a_golden_deck_keeps_its_operating_point_probes(monkeypatch, tmp_path):
+    """F18: a golden deck Gear rescues still measures the operating point."""
+    calls = _scripted(monkeypatch, [("failed", "ngspice could not simulate this deck: "
+                                               "timestep too small"), ("ok", "")])
+    probes = ["P"]
+    r = NgspiceEngine(exe="ngspice").run_deck(DIVIDER_ALTIUM, tsettle=0, signals=[v("MID")],
+                                              workdir=tmp_path, is_golden=True, op_point=probes)
+    assert r.status == "ok" and calls == [None, ["method=gear"]]
+    assert NgspiceEngine.probed == [probes, probes]
 
 
 def test_timestep_too_small_is_retried_once_with_gear_and_says_so(monkeypatch, tmp_path):

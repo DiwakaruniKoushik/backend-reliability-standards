@@ -67,6 +67,30 @@ FAILURES ARE PER DECK AND EXPLICIT
     No `.raw`, an ngspice error in the log, or a signal missing from the
     `.raw` is a failed deck with the reason, never an "ok" with nothing
     measured: downstream, measured-nothing would read as fault-not-detected.
+
+THE GOLDEN DECK'S OPERATING POINT (feature 10, F18)
+    ngspice runs Altium and LTspice decks, so it cannot use either dialect's
+    probe spellings (`R1[p]` is an Altium `.PLOT` expression). The names come
+    from this engine instead (`op_point_names`, handed to `build_probes`):
+
+        R, C        @card[i]          D      @card[id]
+        L           card#branch       Q      @card[ic], @card[ib]
+        M, J        @card[id]         X      a 0 V sense source per pin
+
+    Card names survive the converter unchanged, so the Altium card `RR1` is
+    the ngspice instance `rr1`. Power is v*i for every kind (one rule, shared
+    with LTspice; ngspice's own @dev[p] agrees to 4 digits).
+
+    A subcircuit pin has no current vector in ngspice, so on the golden deck
+    only each IC pin is rewired through a 0 V source (`insert_sense_sources`):
+    electrically identical, and its branch current is the pin current. That
+    gives IC power, which Altium cannot measure at all.
+
+    The probes are `save`d, copied to `fmeda_op_N` with `let` and written with
+    the signals. A vector ngspice refuses is an error in its log and would
+    fail the golden deck, so a golden deck that fails WITH probes is run once
+    more without them: the operating point is a side measurement and must
+    never cost the deck every fault is compared against.
 """
 from __future__ import annotations
 
@@ -82,7 +106,10 @@ from typing import Optional
 import numpy as np
 from spicelib import RawRead
 
+from app.engine.injection.netlist import nodes_of, parse_cards
 from app.models.fault_simulation import MeasurementSignal
+from app.models.operating_point import OpProbe
+from app.services.simulators import op_point as op_mod
 from app.services.simulators.base import (
     MAX_RAW_BYTES,
     EngineCapabilities,
@@ -130,6 +157,16 @@ MEMORY_PER_RAW_BYTE = 8
 #: Prefix of the vectors this module writes; chosen so it cannot plausibly be a
 #: node or vector of the user's deck (see build_deck, which also refuses one).
 _SIG = "fmeda_sig_"
+#: The golden deck's operating-point vectors, and the IC pin sense sources
+#: and nodes (see the module docstring). Reserved like _SIG.
+_OP = "fmeda_op_"
+_SENSE = "fmeda_sense_"
+_RESERVED = (_SIG, _OP, _SENSE)
+
+#: Failures that can come from the operating-point probes themselves: the
+#: deck did not translate, or ngspice refused something in it. A timeout, a
+#: runaway or a short trace is the circuit's doing and is not retried.
+_PROBE_REFUSAL = re.compile(r"^(?:could not translate this deck|ngspice could not simulate)")
 
 #: `.include` / `.lib` targets that leave the deck's own folder. On a server,
 #: ngspice would read any file the service can read and echo unparsable lines
@@ -265,6 +302,97 @@ def _save_vectors(expr: str) -> list[str]:
     return out
 
 
+def _safe(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_]", "_", name).lower()
+
+
+def sense_source(card: str, pin: int) -> tuple[str, str]:
+    """(source name, inner node) of the 0 V sense source on pin `pin` of the
+    subcircuit instance `card`. The source runs from the outside net to the
+    inner node, so its branch current is the current INTO the pin."""
+    return f"v{_SENSE}{_safe(card)}_{pin}", f"{_SENSE}{_safe(card)}_{pin}"
+
+
+def op_point_names(kind: str, card: str, pin_labels: list[str],
+                   pin_names_known: bool) -> dict:
+    """ngspice's vector names for one probe (see the module docstring); the
+    same contract as `Dialect.op_point_names`. Every current is also a request:
+    it has to be `save`d before the transient runs."""
+    del pin_names_known                  # sense sources need no pin names
+    low = card.lower()
+    if kind == "two":
+        vec = a2n.current_vector(card)
+        cur = {"a": vec} if vec else {}
+    elif kind == "bjt":
+        cur = {"c": f"@{low}[ic]", "b": f"@{low}[ib]"}
+    elif kind == "fet":
+        cur = {"d": f"@{low}[id]"}
+    else:                                # ic
+        cur = {lab: f"{sense_source(card, k)[0]}#branch" for k, lab in enumerate(pin_labels)}
+    return {"requests": list(cur.values()), "currents": cur, "power": None}
+
+
+def _sensed(probe: OpProbe) -> bool:
+    return (probe.kind == "ic" and bool(probe.currents)
+            and all(v.lower().startswith(f"v{_SENSE}") for v in probe.currents.values()))
+
+
+def insert_sense_sources(netlist: str, probes: list[OpProbe]) -> str:
+    """The deck with every probed IC pin rewired through a 0 V source.
+
+    Only top-level instance lines are rewritten (a `.subckt` body is left
+    alone), with any `+` continuation folded into the one rewritten line. A
+    probe whose card is not found, or whose pins no longer match, is left
+    unsensed: `reduce_op_point` then notes the missing currents.
+    """
+    wanted = {p.card.lower(): p for p in probes if _sensed(p)}
+    if not wanted:
+        return netlist
+    cards = {c.designator.lower(): c for c in parse_cards(netlist)}
+    rewired: dict[str, str] = {}
+    sources: list[str] = []
+    for key, p in wanted.items():
+        card = cards.get(key)
+        if card is None or nodes_of(card) != list(p.nodes.values()):
+            continue
+        toks = card.tokens[:]
+        for k, net in enumerate(nodes_of(card)):
+            src, inner = sense_source(p.card, k)
+            toks[1 + k] = inner
+            sources.append(f"{src} {net} {inner} 0")
+        rewired[key] = " ".join(toks)
+
+    out: list[str] = []
+    depth, skipping, placed = 0, False, False
+    for index, line in enumerate(netlist.replace("\r\n", "\n").split("\n")):
+        s = line.strip()
+        low = s.lower()
+        if skipping and s.startswith("+"):
+            continue                         # folded into the rewritten line
+        skipping = False
+        if index > 0 and low.startswith(".subckt"):
+            depth += 1
+        elif low.startswith(".ends"):
+            depth = max(0, depth - 1)
+        elif index > 0 and depth == 0 and s and low.split()[0] in rewired:
+            out.append(rewired[low.split()[0]])
+            skipping = True
+            continue
+        if depth == 0 and low == ".end" and not placed:
+            out += sources
+            placed = True
+        out.append(line)
+    if not placed:
+        out += sources
+    return "\n".join(out)
+
+
+def op_vectors(probes: list[OpProbe]) -> list[str]:
+    """Every vector the reduction reads, in the order they are written as
+    `fmeda_op_0`, `fmeda_op_1`, ...: node voltages, then device currents."""
+    return op_mod.parse_vectors(probes)
+
+
 def _altium_expr(signal: MeasurementSignal) -> str:
     """A signal as the probe expression the converter translates."""
     if signal.kind == "vdiff":
@@ -276,17 +404,24 @@ def _altium_expr(signal: MeasurementSignal) -> str:
 
 def build_deck(netlist: str, signals: list[MeasurementSignal], workdir: Path,
                raw_name: str = "run.raw",
-               options: Optional[list[str]] = None) -> tuple[str, list[str]]:
+               options: Optional[list[str]] = None,
+               op_point: Optional[list[OpProbe]] = None) -> tuple[str, list[str]]:
     """The netlist ngspice runs, plus the warnings the translation produced.
+
+    `op_point` (golden deck only): the probes whose vectors are written as
+    `fmeda_op_N` in `op_vectors` order, with IC pins sensed.
 
     Raises MissingAnalysis without a `.tran`, UnmeasurableSignal for a current
     of a device with no single branch current, and ValueError for a deck the
     converter cannot read (e.g. a non-ASCII character in a value).
     """
     check_includes(netlist)                     # before translate(): it reads includes too
-    if _SIG in netlist.lower():
-        raise ValueError(f"the deck uses the name '{_SIG}...', which the ngspice "
+    used = next((r for r in _RESERVED if r in netlist.lower()), None)
+    if used:
+        raise ValueError(f"the deck uses the name '{used}...', which the ngspice "
                          "engine reserves for its own result vectors")
+    if op_point:
+        netlist = insert_sense_sources(netlist, op_point)
     tr = a2n.translate(netlist, srcdir=str(workdir), outdir=str(workdir))
     trans = [a for a in tr.analyses if a.kind == "tran"]
     if not trans:
@@ -308,19 +443,25 @@ def build_deck(netlist: str, signals: list[MeasurementSignal], workdir: Path,
                     "Measure a series sense source or a two-terminal part instead.")
         exprs.append(tr.expr(_altium_expr(s)))
 
+    # Probe vectors: a node voltage goes through the converter like a signal;
+    # a device vector is already ngspice's own spelling (op_point_names).
+    op_exprs = [tr.expr(v) if re.fullmatch(r"(?i)v\([^()]+\)", v) else v
+                for v in (op_vectors(op_point) if op_point else [])]
+
     saves: list[str] = []
-    for e in exprs:
-        for v in _save_vectors(e):
+    for e in exprs + op_exprs:
+        for v in _save_vectors(e) or [e]:
             if v.lower() not in {x.lower() for x in saves}:
                 saves.append(v)
     names = [f"{_SIG}{k}" for k in range(len(exprs))]
+    op_names = [f"{_OP}{k}" for k in range(len(op_exprs))]
     control = [f".options {' '.join(options)}"] if options else []
     control += [".control", "set filetype=binary"]
     if saves:
         control.append("save " + " ".join(saves))
     control.append(tran)
-    control += [f"let {n} = {e}" for n, e in zip(names, exprs)]
-    control.append(f"write {raw_name} " + " ".join(names))
+    control += [f"let {n} = {e}" for n, e in zip(names + op_names, exprs + op_exprs)]
+    control.append(f"write {raw_name} " + " ".join(names + op_names))
     control.append(".endc")
     deck = tr.circuit() + "\n" + "\n".join(control) + "\n.end\n"
     return deck, warnings
@@ -333,13 +474,24 @@ def read_raw(path: Path, count: int) -> tuple[np.ndarray, dict[int, np.ndarray]]
     `i(fmeda_sig_2)`, or bare for a computed one), so the index is matched,
     not the whole name.
     """
+    return _read_indexed(path, _SIG, count)
+
+
+def read_op(path: Path, names: list[str]) -> dict[str, np.ndarray]:
+    """The operating-point vectors build_deck wrote, keyed by the lower-case
+    name `reduce_op_point` looks them up by (`op_vectors` order)."""
+    _, found = _read_indexed(path, _OP, len(names))
+    return {names[k].lower(): y for k, y in found.items()}
+
+
+def _read_indexed(path: Path, prefix: str, count: int) -> tuple[np.ndarray, dict[int, np.ndarray]]:
     raw = RawRead(str(path), verbose=False)
     if "complex" in str(raw.get_raw_properties().get("Flags", "")).lower():
         raise ValueError("complex (AC) .raw is not supported; transient only")
     time_axis = np.asarray(raw.get_time_axis(), dtype=np.float64)
     out: dict[int, np.ndarray] = {}
     for name in raw.get_trace_names():
-        m = re.fullmatch(rf"(?i)(?:[vi]\()?{_SIG}(\d+)\)?", name)
+        m = re.fullmatch(rf"(?i)(?:[vi]\()?{prefix}(\d+)\)?", name)
         if m and int(m.group(1)) < count:
             out[int(m.group(1))] = np.asarray(raw.get_wave(name), dtype=np.float64)
     return time_axis, out
@@ -373,7 +525,10 @@ class NgspiceEngine(PerDeckEngine):
         analyses=frozenset({"tran"}),
         exclusive=False,
         headless=True,
+        op_point=True,
     )
+    #: Probe names for `build_probes`: this engine reads no dialect's own.
+    op_point_names = staticmethod(op_point_names)
 
     def __init__(self, exe: Optional[str] = None):
         self.exe = exe or find_ngspice()
@@ -390,7 +545,13 @@ class NgspiceEngine(PerDeckEngine):
 
     def run_deck(self, netlist: str, *, tsettle: float, signals, workdir: Path,
                  timeout: float = 600.0, capture_waves: bool = True,
-                 raw_budget: int = MAX_RAW_BYTES, is_golden: bool = False) -> SimResult:
+                 raw_budget: int = MAX_RAW_BYTES, is_golden: bool = False,
+                 op_point: Optional[list[OpProbe]] = None,
+                 op_point_save_all: bool = False) -> SimResult:
+        """Run one deck. `op_point` (golden deck only) measures each part's
+        operating point into `SimResult.op_point`; `op_point_save_all` is
+        LTspice's save-all flag and means nothing here."""
+        del op_point_save_all
         if not self.exe:
             raise SimulatorUnavailable(
                 "ngspice was not found. Set NGSPICE_PATH to ngspice_con.exe (or "
@@ -400,14 +561,37 @@ class NgspiceEngine(PerDeckEngine):
         workdir = Path(workdir).resolve()
         started = time.monotonic()
         deadline = started + timeout
+        run = dict(signals=signals, tsettle=tsettle, deadline=deadline, timeout=timeout,
+                   raw_budget=raw_budget, is_golden=is_golden, capture_waves=capture_waves)
+        res = self._run(netlist, workdir, op_point=op_point, **run)
+        if (op_point and res.status == "failed" and _PROBE_REFUSAL.match(res.error)
+                and time.monotonic() < deadline):
+            # The probes may be what ngspice refused (module docstring): the
+            # deck without them decides whether the deck itself is at fault.
+            plain = self._run(netlist, workdir / "no_op", op_point=None, **run)
+            if plain.status == "ok":
+                plain.op_point = {}
+                plain.warnings.insert(0, "operating point not measured: ngspice could "
+                                         f"not run the deck with its probes ({res.error})")
+                res = plain
+            res.seconds = time.monotonic() - started
+        return res
+
+    def _run(self, netlist, workdir: Path, *, signals, tsettle: float, deadline: float,
+             timeout: float, raw_budget: int, is_golden: bool, capture_waves: bool,
+             op_point: Optional[list[OpProbe]]) -> SimResult:
+        """The deck with ngspice's default method, then once with Gear if the
+        timestep collapsed (module docstring)."""
+        started = time.monotonic()
         res = self._attempt(netlist, signals, workdir, tsettle, deadline, timeout,
-                            raw_budget, is_golden, capture_waves, options=None)
+                            raw_budget, is_golden, capture_waves, options=None,
+                            op_point=op_point)
         if (res.status == "failed" and _TIMESTEP.search(res.error)
                 and time.monotonic() < deadline):
             first = res
             res = self._attempt(netlist, signals, workdir / "gear", tsettle, deadline,
                                 timeout, raw_budget, is_golden, capture_waves,
-                                options=["method=gear"])
+                                options=["method=gear"], op_point=op_point)
             if res.status == "ok":
                 res.warnings.insert(0, GEAR_WARNING)
             else:
@@ -417,15 +601,17 @@ class NgspiceEngine(PerDeckEngine):
 
     def _attempt(self, netlist, signals, workdir: Path, tsettle: float, deadline: float,
                  timeout: float, raw_budget: int, is_golden: bool, capture_waves: bool,
-                 options: Optional[list[str]]) -> SimResult:
-        """One ngspice run of the deck; see run_deck for the retry around it."""
+                 options: Optional[list[str]],
+                 op_point: Optional[list[OpProbe]] = None) -> SimResult:
+        """One ngspice run of the deck; see run_deck for the retries around it."""
         workdir.mkdir(parents=True, exist_ok=True)
         deck = workdir / "run.cir"
         raw, log = workdir / "run.raw", workdir / "run.log"
         for stale in (raw, log):
             stale.unlink(missing_ok=True)
         try:
-            deck_text, warns = build_deck(netlist, list(signals), workdir, options=options)
+            deck_text, warns = build_deck(netlist, list(signals), workdir, options=options,
+                                          op_point=op_point)
             deck.write_text(deck_text, encoding="ascii", newline="\n")
             tstop = tran_stop(next(l for l in deck_text.splitlines()
                                    if l.startswith("tran ")))
@@ -514,8 +700,19 @@ class NgspiceEngine(PerDeckEngine):
             return SimResult("failed", warnings=warns, seconds=elapsed, raw_bytes=raw_size,
                              error=("ngspice's results have no finite data for "
                                     f"{', '.join(missing)}"))
+        op = None
+        if op_point:
+            # A side measurement on deck 0, as in ltspice.py: a bug in reducing
+            # it costs only the operating point, never the golden deck.
+            try:
+                vectors = {k: y for k, y in read_op(raw, op_vectors(op_point)).items()
+                           if len(y) == len(x)}
+                op = op_mod.reduce_op_point(x, vectors, op_point, tsettle)
+            except Exception as exc:                             # noqa: BLE001
+                op = {}
+                warns = [*warns, f"operating point not measured: {type(exc).__name__}: {exc}"]
         return SimResult("ok", measures=measures, warnings=warns, seconds=elapsed,
-                         raw_bytes=raw_size, waves=waves)
+                         raw_bytes=raw_size, waves=waves, op_point=op)
 
 
 def _dedupe(lines: list[str]) -> list[str]:

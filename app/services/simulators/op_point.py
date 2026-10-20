@@ -149,7 +149,12 @@ def reduce_op_point(x: np.ndarray, data: dict[str, np.ndarray], probes: Iterable
                 res.pair, res.pair_by = [hi, lo], "extremes"
             if res.pair:
                 put("supply", present[res.pair[0]] - present[res.pair[1]], ("avg", "peak"))
-            if p.pin_names_known and p.currents and len(present) == len(p.nodes):
+            # Power needs every pin's current, not the pins' names: sum(v*i)
+            # over all pins is the same whatever they are called. LTspice
+            # only has pin currents when the names are known (Ix(card:pin));
+            # ngspice reads them from sense sources on every pin (F18).
+            if (p.currents and all(lab in p.currents for lab in p.nodes)
+                    and len(present) == len(p.nodes)):
                 curs = {lab: i(lab) for lab in p.nodes}
                 if all(c is not None for c in curs.values()):
                     put("p", sum(present[lab] * curs[lab] for lab in p.nodes), ("avg",))

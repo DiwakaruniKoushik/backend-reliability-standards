@@ -13,6 +13,7 @@ User numbering vs repo numbering:
 | Failure modes for voltage / current sources | 15 | [F15](#f15-failure-modes-for-voltage-and-current-sources) |
 | Custom failure rate for ICs (override λ_ref and each factor) | 16 | [F16](#f16-manual-overrides-of-λ_ref-and-acceleration-factors) |
 | Small fix: BOM names uppercase, like the netlist | 17 | [F17](#f17-uppercase-designators-on-every-import) |
+| Acceleration fields from the golden run on ngspice | 18 | [F18](#f18-operating-point-from-the-golden-run-on-ngspice) |
 
 ---
 
@@ -44,6 +45,10 @@ Update this table as work lands. One line per deliverable; link the commit.
 | F16-F1 | Override control on the λ_ref box and on each factor accordion; inputs of an overridden factor greyed; adapter gaps honour overrides | frontend | implemented | see .superpowers ledger / git log |
 | F16-F2 | Base step λ_ref override for data-book rows; drawer, table and snapshot viewer show overrides | frontend | implemented | see .superpowers ledger / git log |
 | F17-B1 | Uppercase designators in the BOM and Gerber parsers and the netlist alias path; lowercase-first designators aliased | backend | implemented | see .superpowers ledger / git log |
+| F18-B1 | Engine-owned op-point probe names (ngspice spellings) | backend | implemented | local, not pushed |
+| F18-B2 | ngspice engine measures the golden deck's operating point, IC pins sensed, fallback without probes | backend | implemented | local, not pushed |
+| F18-B3 | `op_point=True` on the ngspice engine | backend | implemented | local, not pushed |
+| F18-R1 | Runner 1.4.0 rebuilt and published | runner | version bumped; build and publish waiting for the user | |
 | ALL-T | E2E verification (local Mongo, never the preview DB) | both | todo | |
 
 ---
@@ -505,6 +510,113 @@ Update this table as work lands. One line per deliverable; link the commit.
   - import the BOM CSV, then the netlist, into one document: there are no duplicate rows and every BOM row is matched (`updated`/`unchanged`, not `created`);
   - the same in reverse order (netlist first, then BOM).
 - **Browser**: upload the BOM and then the netlist in the Base step; the component list shows one uppercase row per part.
+
+---
+
+## F18: Operating point from the golden run on ngspice
+
+**Status:** implemented and backend-tested 2026-10-20 on the local branch (not pushed). Runner 1.4.0 is versioned in code but not built or published (D18-4).
+
+### Intent
+
+A full simulation on ngspice should fill the Acceleration step's operating-point fields (U_op, I_op, P_op, tagged "Golden run") the same way an LTspice or Altium run does (feature 10). Today an ngspice run fills nothing, and the run summary says "Operating point not measured for this simulator".
+
+### As-is (verified in code 2026-10-20)
+
+The feature 10 chain, and where ngspice drops out of it:
+
+1. `start_simulation` builds probes only if the resolved engine declares `capabilities.op_point` (`app/api/v1/fault_simulation.py:595`). `NgspiceEngine.capabilities` (`app/services/simulators/ngspice/engine.py:371`) does not set it, so it inherits `op_point=False` from `base.py:132`. No probes are built.
+2. The executor hands the probes to the engine only when the capability is true (`app/services/executors.py:142`). For a paired runner they travel as the `opPoint` / `opPointSaveAll` job keys (`executors.py:235`) and the runner passes them to the same `LocalExecutor` (`runner/jobrunner.py:81`).
+3. The engine measures the golden deck (deck 0 only) and reduces it with `reduce_op_point` (`app/services/simulators/op_point.py`). LTspice and Altium both do this; ngspice's `build_deck` only writes the detection signals (`fmeda_sig_N`) and `read_raw` only reads those.
+4. `op_point_status` (`fault_simulation.py:105`) gives `unsupported_simulator` for ngspice. The automatic `apply_run` backfill runs only on `ok` (`fault_simulation.py:783`).
+5. `backfill_policy.golden_fields` picks the quantity per IEC 61709 class: capacitor `u.peak`, transistor `uce.peak` / `uds.peak`, IC `supply.avg` (regulator `supply.peak`), lamp `u.rms`, LED `i.avg`, and `p.avg` for every part.
+
+The probe names come from the deck's dialect: `build_probes` calls `dialect.op_point_names` (`app/services/operating_point/probes.py:30`). ngspice runs Altium (and LTspice-style) decks, so the dialect would hand it Altium `.PLOT` spellings (`R1[p]`, `p(r1)`) that ngspice cannot read. The names have to come from the engine that executes the deck, not from the netlist's dialect. This is the one design change outside the ngspice engine.
+
+On the site, Railway has no ngspice, so ngspice campaigns run on the paired runner (1.3.0), which bundles this engine code. Changing the server alone does nothing for the site: the runner must be rebuilt.
+
+### Feasibility check (ngspice 47, 2026-10-20)
+
+A hand-written deck with Altium-style doubled card names (`RR1`, `CC1`, `LL1`, `DD1`, `QQ1`, `MM1`), run with `save` + `tran` + `let` + `write` exactly as the engine's control block does:
+
+| Quantity | ngspice vector | Result |
+|---|---|---|
+| Resistor / capacitor current | `@rr1[i]`, `@cc1[i]` | R1 4.000 mA = (12-8)/1k |
+| Inductor current | `ll1#branch` | 120 mA = 12/100 |
+| Diode current | `@dd1[id]` | 11.28 mA |
+| BJT collector / base current | `@qq1[ic]`, `@qq1[ib]` | 11.16 mA / 0.1116 mA (β 100) |
+| MOSFET drain current | `@mm1[id]` | 10.32 mA |
+| Power, ngspice's own | `@rr1[p]`, `@qq1[p]`, `@mm1[p]` | 16.00 mW, 9.433 mW, 17.30 mW |
+| Power, v·i | from the above | identical to ngspice's own to 4 digits |
+
+All of these are vectors the converter already knows (`altium2ngspice.current_vector`, "verified on ngspice 47", direction into the first node as in Altium), and card names survive translation unchanged. Subcircuit (`X`) pins have no current vector in ngspice, the same gap Altium has.
+
+### Proposed design
+
+- **F18-B1 Engine-owned probe names.** Add an optional `op_point_names(kind, card, pin_labels, known)` on the engine, and have `build_probes` prefer it over the dialect's when the resolved engine has one. LTspice and Altium keep using their dialects unchanged. ngspice names:
+  - `two`: R / C → `@card[i]`, L → `card#branch`, D → `@card[id]` (reuse `current_vector`);
+  - `bjt`: `@card[ic]`, `@card[ib]`;
+  - `fet` (M and J): `@card[id]`;
+  - power `None`, so `reduce_op_point` uses v·i (D18-3);
+  - `ic`: see D18-2.
+- **F18-B2 ngspice engine measures the golden deck.**
+  - `run_deck` accepts `op_point` / `op_point_save_all` (the save-all flag is an LTspice concept and is ignored).
+  - On the golden deck, `build_deck` adds the probe vectors: node voltages through `tr.expr("V(net)")`, device vectors as `save` entries, each copied to a reserved `fmeda_op_N` vector with `let` and written with the signals.
+  - `read_raw` returns those too. They are mapped back to the probe names (lower case) and reduced with `reduce_op_point` inside a try/except like LTspice's, so a failure costs only the operating point, never the golden deck.
+  - A probe vector ngspice rejects becomes a note, not a failed golden run.
+  - The Gear retry carries the same probes.
+- **F18-B3 Capability.** Set `op_point=True` on `NgspiceEngine` and update the comments that say only LTspice and Altium have it (`executors.py:136`).
+- **F18-R1 Runner 1.4.0.**
+  - Bump `RUNNER_VERSION`, rebuild with `packaging/build_runner.ps1 -NgspiceDir` (ngspice 47), and publish with `scripts/publish_runner_installer.py` (D18-4).
+  - A 1.3.0 runner ignores the probes, so the run reads `runner_outdated`, and the UI already shows "Update the SLIKWORKS runner to measure the operating point". It degrades cleanly.
+- **Frontend.** Nothing required. `opPointSummary.ts`, the Acceleration "Golden run" tags and *Re-apply* already handle any engine.
+- **Existing documents.** Past ngspice runs have no operating point. Run *Golden run only* (or a full run) once after the update. The backfill writes the fields, and λ updates after *Compute & save* or *Recompute all*, as with LTspice and Altium.
+
+### Edge cases
+
+- A transistor modelled as a subcircuit (`X` card) is probed as an IC: voltages only. Same on Altium.
+- Devices inside subcircuits are not probed (top level only), as on the other engines.
+- LED I_op takes `i.avg` with SPICE's sign (into the first node), the same convention as Altium. A part drawn reversed reads negative.
+- A golden deck that only Gear finishes is measured from the Gear run. `GEAR_WARNING` is already on the golden warnings.
+- The extra vectors raise ngspice's memory only on the golden deck, which runs under the absolute cap, not the golden-relative budget.
+- Sweep variants and source faults are unaffected: the operating point comes from deck 0 only.
+
+### Decisions needed
+
+Decided by the user on 2026-10-20 ("go ahead with your recommendations"):
+
+- **D18-1 Parity target.** Match Altium as the baseline: currents and power for R, C, L, D, BJT and FET; supply voltage for ICs. **Accepted.**
+- **D18-2 IC power on ngspice.** Optionally insert a 0 V sense source at every subcircuit pin, in the golden deck only, to read pin currents and so IC P_op (and θ for ICs). This goes beyond Altium and matches what LTspice gives.
+  - Electrically identical, but the golden deck then differs from the fault decks by those sources.
+  - Power Σ v·i does not need pin names, so it also works for ICs whose `.SUBCKT` is not in the netlist.
+  - **Accepted: yes.** ICs are where F16's overrides and θ matter most.
+- **D18-3 Power source.** v·i for every kind, one rule shared with LTspice. **Accepted.** ngspice's own `@dev[p]` agreed to 4 digits.
+- **D18-4 Release.** Nothing is published until the user says so (2026-10-20): no push, no runner build or upload yet. Preview-only vs production is decided then.
+
+### As built (2026-10-20)
+
+- `app/services/simulators/ngspice/engine.py`: `op_point_names`, `sense_source`, `insert_sense_sources`, `op_vectors`, `read_op`; `build_deck(op_point=...)`; `run_deck` takes the probes, runs `_run` (default method, then Gear) and, if a golden deck fails WITH probes on a translate or ngspice error, runs it once without them and returns `op_point={}` with a warning.
+- `app/services/operating_point/probes.py`: `build_probes(netlist, dialect, names=None)`; the save-all flag is only computed for dialect names.
+- `app/services/simulators/op_point.py`: IC power needs a current for every pin, not known pin names (unchanged for LTspice and Altium, which give pin currents only with names or not at all).
+- `app/api/v1/fault_simulation.py`: passes the resolved engine's `op_point_names` when it has one.
+- One thing found while building: an unknown vector makes ngspice log `Error: RHS "..." invalid`, which fails the deck. Hence the fallback; it is covered by a live test.
+- Tests: `tests/test_op_point_ngspice.py` (17: names, sense-source rewrite, deck lines, reserved names, IC power rule, fallback and no-retry on timeout, live parity with Altium's and LTspice's fixtures, detection signals unchanged by the sense sources, runner job, old runner -> `runner_outdated`); `tests/test_op_point_ngspice_e2e.py` (3: real server + local Mongo + paired runner on ngspice, full campaign with faults, `opPointStatus` `ok`, and the component rows' `operatingPoint` filled with the Altium-verified values).
+
+### Verification
+
+- **pytest:**
+  - ngspice probe names per kind;
+  - `build_deck` with probes writes the `save` / `let` / `write` lines and refuses nothing it did not refuse before;
+  - `op_point_status` is `ok` for ngspice;
+  - an old runner (no `opPoint` in the result) still reads `runner_outdated`.
+- **Live ngspice** (`NGSPICE_PATH` = v47):
+  - the Altium divider and a transistor deck give hand-calculated U / I / P;
+  - an LTspice-style deck gives the same operating point on ngspice as on LTspice, within 1 %;
+  - `test_runner_e2e` carries the probes through the runner protocol.
+- **Browser** (local services, simulator confirmed `ngspice` on the run):
+  - full simulation on the PMIC document; the run summary shows the measured count;
+  - Acceleration shows "Golden run" values;
+  - compare with the stored Altium run's `opPoint` for the same document where one exists.
 
 ---
 

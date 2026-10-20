@@ -129,6 +129,9 @@ class EngineCapabilities:
     unsupported_reason: dict[str, str] = field(default_factory=dict)
     #: Feature 10 D7: this engine can measure the golden deck's operating
     #: point (D2-D5). False for an engine that has not implemented it yet.
+    #: An engine that runs another tool's dialect also defines
+    #: `op_point_names` (same contract as `Dialect.op_point_names`), which
+    #: `build_probes` then uses instead of the dialect's spellings (F18).
     op_point: bool = False
 
 

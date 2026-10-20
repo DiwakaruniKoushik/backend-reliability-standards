@@ -593,8 +593,11 @@ async def start_simulation(
     op_probes: list[OpProbe] = []
     op_save_all = False
     if resolved_spec.engine.capabilities.op_point:
-        op_probes, op_save_all = build_probes(stripped_netlist,
-                                              get_dialect(resolution.dialect))
+        # The engine's own probe names when it executes another tool's
+        # dialect (F18: ngspice runs Altium decks); else the dialect's.
+        op_probes, op_save_all = build_probes(
+            stripped_netlist, get_dialect(resolution.dialect),
+            namer=getattr(resolved_spec.engine, "op_point_names", None))
 
     repo = FaultRunRepo(db)
     run = await repo.create(

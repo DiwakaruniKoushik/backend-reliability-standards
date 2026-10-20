@@ -18,7 +18,16 @@ def _named_pair(labels: list[str]) -> list[str] | None:
     return [pos, neg] if pos and neg else None
 
 
-def build_probes(netlist: str, dialect) -> tuple[list[OpProbe], bool]:
+def build_probes(netlist: str, dialect, namer=None) -> tuple[list[OpProbe], bool]:
+    """Probes for every top-level card this module knows how to measure.
+
+    `dialect` reads the deck (card -> schematic name). `namer` spells the
+    request and wave names; it defaults to the dialect's own, which is right
+    when the dialect's native simulator runs the deck. An engine that executes
+    ANOTHER tool's dialect (ngspice runs Altium decks) cannot read that tool's
+    spellings, so it passes its own `op_point_names` here (F18).
+    """
+    op_point_names = namer or dialect.op_point_names
     probes: list[OpProbe] = []
     save_all = False
     for comp in build_inventory(netlist).components:
@@ -27,10 +36,10 @@ def build_probes(netlist: str, dialect) -> tuple[list[OpProbe], bool]:
         ref = dialect.to_schematic(card)
         n = comp.nodes
         def add(kind: str, nodes: dict[str, str], known: bool = False, supply=None) -> None:
-            names = dialect.op_point_names(kind, card, list(nodes), known)
+            spelled = op_point_names(kind, card, list(nodes), known)
             probes.append(OpProbe(ref=ref, card=card, kind=kind, nodes=nodes,
-                                  currents=names["currents"], power=names["power"],
-                                  requests=names["requests"], supply=supply, pin_names_known=known))
+                                  currents=spelled["currents"], power=spelled["power"],
+                                  requests=spelled["requests"], supply=supply, pin_names_known=known))
 
         if letter in ("R", "C", "L", "D") and len(n) == 2:
             add("two", {"a": n[0], "b": n[1]})
@@ -43,5 +52,6 @@ def build_probes(netlist: str, dialect) -> tuple[list[OpProbe], bool]:
             known = bool(names) and len(names) == len(n)
             labels = [x.lower() for x in names] if known else [f"p{i + 1}" for i in range(len(n))]
             add("ic", dict(zip(labels, n)), known, _named_pair(labels) if known else None)
-    save_all = any(p.kind == "ic" and p.currents for p in probes)
+    # LTspice's save-all flag (D3). An engine with its own names ignores it.
+    save_all = namer is None and any(p.kind == "ic" and p.currents for p in probes)
     return probes, save_all
