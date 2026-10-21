@@ -44,7 +44,11 @@ from typing import Optional
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from app.models.reliability_document import Document, DocumentListItem
+from app.models.reliability_document import (
+    Document,
+    DocumentListItem,
+    Iec61508Inputs,
+)
 from app.repositories.netlist_import_repo import NetlistImportRepo
 from app.repositories.reliability_component_repo import ReliabilityComponentRepo
 from app.repositories.reliability_document_repo import ReliabilityDocumentRepo
@@ -74,6 +78,7 @@ class ReliabilityDocumentService:
         modes_norm: str = "Custom",
         environment: Optional[str] = None,
         analysis_mode: str = "simulation",
+        safety_standard: str = "ISO26262",
     ) -> Document:
         doc = await self._docs.create(
             project_id,
@@ -83,6 +88,7 @@ class ReliabilityDocumentService:
             modes_norm=modes_norm,
             environment=environment,
             analysis_mode=analysis_mode,
+            safety_standard=safety_standard,
         )
         return Document.model_validate(doc)
 
@@ -114,6 +120,26 @@ class ReliabilityDocumentService:
         """Dedicated rename, mirroring HAZOP's /rename endpoint. Same as an
         update with only `name`, but named for the route that calls it."""
         doc = await self._docs.update(document_id, name=name)
+        return Document.model_validate(doc) if doc else None
+
+    async def set_iec61508_inputs(
+        self, document_id: str, inputs: Iec61508Inputs,
+    ) -> Optional[Document]:
+        """Store the IEC 61508 SIL-check inputs (feature 19).
+
+        None for an unknown or malformed id. ValueError when the document is
+        an ISO 26262 one: the standard is fixed at creation (D19-3), so 61508
+        inputs on it would describe a check the document never runs."""
+        doc = await self._docs.get(document_id)
+        if doc is None:
+            return None
+        if doc.get("safetyStandard") != "IEC61508":
+            raise ValueError(
+                "this document follows ISO 26262, so it has no IEC 61508 "
+                "system parameters. The safety standard is chosen when the "
+                "document is created and cannot be changed.")
+        doc = await self._docs.set_iec61508(
+            document_id, inputs.model_dump(by_alias=True))
         return Document.model_validate(doc) if doc else None
 
     # -- delete ---------------------------------------------------------------

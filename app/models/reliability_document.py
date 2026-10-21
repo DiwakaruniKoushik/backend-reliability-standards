@@ -86,6 +86,20 @@ def _modes_value(modes_norm) -> str:
     return modes_norm.value if isinstance(modes_norm, Enum) else str(modes_norm)
 
 
+SafetyStandard = Literal["ISO26262", "IEC61508"]
+
+
+class Iec61508Inputs(BaseModel):
+    """System parameters for the IEC 61508-2 SIL check (feature 19), entered
+    on the first Metrics visit and editable afterwards. Only the inputs are
+    stored; the SFF and the SIL verdict are always computed on read."""
+    model_config = ConfigDict(populate_by_name=True)
+
+    element_type: Literal["A", "B"] = Field(..., alias="elementType")
+    hft: int = Field(..., ge=0, le=2)
+    target_sil: int = Field(..., ge=1, le=4, alias="targetSil")
+
+
 # --- Requests ----------------------------------------------------------------
 
 class DocumentCreate(BaseModel):
@@ -121,6 +135,13 @@ class DocumentCreate(BaseModel):
                     "generator and the AI assessment prompt both branch on it, "
                     "so changing it after rows exist would leave the sheet "
                     "describing a path the document no longer follows.",
+    )
+    safety_standard: SafetyStandard = Field(
+        "ISO26262",
+        alias="safetyStandard",
+        description="Functional-safety standard of the FMEDA and metrics "
+                    "steps (feature 19). Chosen at creation and immutable "
+                    "thereafter, like analysisMode.",
     )
 
     @model_validator(mode="after")
@@ -214,5 +235,9 @@ class Document(BaseModel):
     environment: Optional[Environment] = None
     analysis_mode: Literal["simulation", "standards"] = Field(
         "simulation", alias="analysisMode")
+    #: Defaults to ISO 26262: every document before feature 19 was one.
+    safety_standard: SafetyStandard = Field("ISO26262", alias="safetyStandard")
+    #: IEC 61508 SIL-check inputs; None until set (and always on ISO 26262).
+    iec61508: Optional[Iec61508Inputs] = None
     created_at: str = Field(..., alias="createdAt")
     updated_at: str = Field(..., alias="updatedAt")

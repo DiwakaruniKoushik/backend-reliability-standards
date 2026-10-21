@@ -6,7 +6,10 @@ WHAT A PUT MAY AND MAY NOT CHANGE
     A PUT is an engineer saving judgements, so the judgement columns are
     genuinely theirs to send: residualSafetyViolation, residualRationale, the
     chosen residual measure, residualCoverage, all four latent columns, and the
-    workflow columns status and recommendedAction. The row's system effect
+    workflow columns status and recommendedAction. On an IEC 61508 document
+    (feature 19) the verdict is failureClass instead: residualSafetyViolation
+    is then derived from it, and lambdaS/DD/DU and sffExcludedBy are computed,
+    so none of those four nor the flag is the client's. The row's system effect
     (systemEffectId/systemEffectTitle) and its local effect are the engineer's
     too -- the drawer edits Global Effect and Local effect directly -- so a PUT
     may change them and they are NOT restored (a regenerate still overwrites
@@ -65,8 +68,13 @@ from app.repositories.reliability_component_repo import ReliabilityComponentRepo
 from app.services.fmeda_ai_service import FmedaAiService
 from app.services.fmeda_export import build_fmeda_workbook, mode_changes
 from app.services.reqif_export import build_reqif
+from app.services import iec61508
 from app.services.fmeda_metrics import compute_metrics
-from app.services.fmeda_sheet_service import FmedaSheetService, apply_rates
+from app.services.fmeda_sheet_service import (
+    FmedaSheetService,
+    ai_standard_kwargs,
+    apply_rates,
+)
 from app.services.fmeda_sync import pin_sets_for, sync_component_rows
 from app.services.mode_overrides import effective_overrides
 
@@ -113,16 +121,30 @@ async def _require_document(document_id: str, db: AsyncIOMotorDatabase) -> str:
     valid id" apart, and both mean the same thing here -- there is nothing
     to act on.
     """
+    return (await _require_document_info(document_id, db))["analysisMode"]
+
+
+async def _require_document_info(document_id: str,
+                                 db: AsyncIOMotorDatabase) -> dict[str, Any]:
+    """_require_document, returning every document setting the sheet routes
+    branch on: {"analysisMode", "safetyStandard", "iec61508"}.
+
+    Same 404 rules and the same read defaults as ReliabilityDocumentRepo.
+    _to_api: analysisMode "simulation", safetyStandard "ISO26262" (every
+    document before feature 19 was one), iec61508 None (inputs not set)."""
     try:
         oid = ObjectId(document_id)
     except (InvalidId, TypeError):
         raise HTTPException(404, "unknown document")
 
     doc = await db.reliability_documents.find_one(
-        {"_id": oid}, {"_id": 1, "analysisMode": 1})
+        {"_id": oid},
+        {"_id": 1, "analysisMode": 1, "safetyStandard": 1, "iec61508": 1})
     if doc is None:
         raise HTTPException(404, "unknown document")
-    return doc.get("analysisMode", "simulation")
+    return {"analysisMode": doc.get("analysisMode", "simulation"),
+            "safetyStandard": doc.get("safetyStandard", "ISO26262"),
+            "iec61508": doc.get("iec61508")}
 
 
 #: (attribute, stored alias) for every column a PUT may not author. These are
@@ -160,6 +182,13 @@ _GENERATED_COLUMNS = (
     # right after this restore runs, so the recompute is what truly owns the
     # value -- this entry is the backstop that keeps it off the client's list.
     ("dpf_detected", "dpfDetected"),
+    # Feature 19: the IEC 61508 lambda split and the "not counted" mark.
+    # Server-computed exactly like dpfDetected (apply_rates rewrites all four
+    # right after this restore); listed so they read as what they are.
+    ("lambda_s", "lambdaS"),
+    ("lambda_dd", "lambdaDD"),
+    ("lambda_du", "lambdaDU"),
+    ("sff_excluded_by", "sffExcludedBy"),
 )
 
 #: Feature batch 13-17 (contract C6): the mode's identity and provenance, the
@@ -186,7 +215,8 @@ def _restore_generated(row, stored: dict[str, Any]) -> None:
         setattr(row, attr, getattr(stored_row, attr))
 
 
-def _residual_source(row, stored: dict[str, Any]) -> str:
+def _residual_source(row, stored: dict[str, Any],
+                     standard: str = "ISO26262") -> str:
     """Who decided this row's residual assessment, judged by what changed.
 
     Mirrors the editor's own rule (FmedaSheetPhase's `isJudgement`) rather
@@ -196,16 +226,26 @@ def _residual_source(row, stored: dict[str, Any]) -> str:
     beside an unassessed row is a note about the absence of an assessment, not
     an assessment, and must not make the row read as reviewed.
 
+    Under IEC 61508 (feature 19) the verdict is failureClass instead of the
+    violation flag: the flag is derived from the class on that standard, so
+    a client-sent flag is not a judgement and is not compared. An unset class
+    reads as dangerous on both sides, the same default apply_rates applies.
+
     A row whose residual block is untouched keeps whatever source it had, so
     saving a latent edit or a note does not relabel the assistant's work as a
     human's. Anything else a save changes is "user": a PUT is a person.
     """
     previous = str(stored.get("residualSource") or "ai")
 
-    verdict_changed = (
-        row.residual_safety_violation != bool(
+    if standard == "IEC61508":
+        verdict_changed = (
+            (row.failure_class or "dangerous")
+            != (stored.get("failureClass") or "dangerous"))
+    else:
+        verdict_changed = row.residual_safety_violation != bool(
             stored.get("residualSafetyViolation", True))
-        or row.residual_coverage != str(stored.get("residualCoverage") or "None"))
+    verdict_changed = verdict_changed or (
+        row.residual_coverage != str(stored.get("residualCoverage") or "None"))
 
     if previous == "unavailable":
         return "user" if verdict_changed else "unavailable"
@@ -228,11 +268,13 @@ async def _pin_sets_from_netlist(
     return await pin_sets_for(db, document_id, components, supply_net)
 
 
-def _apply_rates(sheet: FmedaSheet) -> FmedaSheet:
-    """Recompute residual, latent and dpfDetected server-side. Moved to
+def _apply_rates(sheet: FmedaSheet, standard: str = "ISO26262",
+                 effect_ids: Optional[set[str]] = None) -> FmedaSheet:
+    """Recompute residual, latent and dpfDetected (or, on an IEC 61508
+    document, the lambda split) server-side. Moved to
     fmeda_sheet_service.apply_rates so the in-place sync recomputes the same
     way; kept here under its old name for the routes and their tests."""
-    return apply_rates(sheet)
+    return apply_rates(sheet, standard, effect_ids)
 
 
 @router.post("/reliability-standards/{document_id}/fmeda/generate")
@@ -254,8 +296,11 @@ async def generate_sheet(
     # Checking existence first, and before any component/simulation reads or
     # a call to the assistant, means there is no work spent on a document
     # that isn't there. It also hands back analysisMode, which everything
-    # below branches on.
-    analysis_mode = await _require_document(document_id, db)
+    # below branches on, and the safety standard the rows are assessed and
+    # rated under (feature 19).
+    info = await _require_document_info(document_id, db)
+    analysis_mode = info["analysisMode"]
+    standard = info["safetyStandard"]
     # A "standards" document has no circuit evidence: the AI prompt must not
     # reference a local effect that was never observed (see fmeda_ai_service's
     # _prompt), and there is no completed simulation run to look up either.
@@ -303,9 +348,12 @@ async def generate_sheet(
     if to_assess:
         await FmedaAiService().fill_rows(
             to_assess, effects["systemEffects"], effects["safetyMeasures"],
-            simulated=simulated)
+            simulated=simulated, **ai_standard_kwargs(standard))
 
-    _apply_rates(sheet)
+    # Under IEC 61508 the counted rows are marked against the effects this
+    # sheet was just built from, so the stored marks (and this response)
+    # already follow the rule _sheet_response re-applies on every read.
+    _apply_rates(sheet, standard, _effect_ids(effects))
     return await FmedaSheetRepo(db).replace(
         document_id, sheet.model_dump(by_alias=True))
 
@@ -319,8 +367,20 @@ async def get_sheet(
     return await _sheet_response(db, document_id)
 
 
+def _effect_ids(effects: dict[str, Any]) -> set[str]:
+    """The ids of an EffectsRepo.get() result's current system effects."""
+    return {str(e.get("id", "")) for e in effects.get("systemEffects") or []}
+
+
 async def _sheet_response(db: AsyncIOMotorDatabase, document_id: str) -> dict[str, Any]:
-    """The stored sheet as the client reads it, or the empty shape."""
+    """The stored sheet as the client reads it, or the empty shape.
+
+    On an IEC 61508 document (feature 19) the "not counted" marks
+    (sffExcludedBy) are re-derived here against the CURRENT system effects
+    through iec61508.annotate_sff, the rule the metrics and the Excel export
+    use. A mark stored before an effect was deleted would otherwise name a
+    row the metrics no longer count. An unknown document reads as ISO 26262
+    here, as it always has: this function never 404s."""
     sheet = await FmedaSheetRepo(db).get(document_id)
     if sheet is None:
         return {"documentId": document_id, "rows": [], "warnings": [],
@@ -330,7 +390,22 @@ async def _sheet_response(db: AsyncIOMotorDatabase, document_id: str) -> dict[st
     # `failureMode` (their identity key then): the client groups on it.
     sheet["rows"] = [FmedaRow.model_validate(r).model_dump(by_alias=True)
                      for r in sheet.get("rows") or []]
+    if await _safety_standard(db, document_id) == "IEC61508":
+        iec61508.annotate_sff(
+            sheet["rows"], _effect_ids(await EffectsRepo(db).get(document_id)))
     return sheet
+
+
+async def _safety_standard(db: AsyncIOMotorDatabase, document_id: str) -> str:
+    """The document's safetyStandard, "ISO26262" when unset or when the id
+    matches nothing (callers that must 404 use _require_document_info)."""
+    try:
+        oid = ObjectId(document_id)
+    except (InvalidId, TypeError):
+        return "ISO26262"
+    doc = await db.reliability_documents.find_one(
+        {"_id": oid}, {"_id": 1, "safetyStandard": 1})
+    return (doc or {}).get("safetyStandard", "ISO26262")
 
 
 @router.put("/reliability-standards/{document_id}/fmeda")
@@ -353,7 +428,7 @@ async def put_sheet(
     # Same reasoning as generate_sheet: FmedaSheetRepo.replace() upserts, so
     # without this check a PUT against an unknown or malformed document_id
     # would silently create a sheet keyed to nothing and return 200.
-    await _require_document(document_id, db)
+    standard = (await _require_document_info(document_id, db))["safetyStandard"]
 
     stored_sheet = await FmedaSheetRepo(db).get(document_id) or {}
     stored_rows = {str(r.get("id")): r for r in (stored_sheet.get("rows") or [])}
@@ -375,7 +450,7 @@ async def put_sheet(
 
     for row in sheet.rows:
         stored_row = stored_rows[row.id]
-        row.residual_source = _residual_source(row, stored_row)
+        row.residual_source = _residual_source(row, stored_row, standard)
         _restore_generated(row, stored_row)
 
     # The record of what generation did, not part of the edit.
@@ -383,7 +458,14 @@ async def put_sheet(
     sheet.simulation_run_id = stored_sheet.get("simulationRunId")
     sheet.warnings = list(stored_sheet.get("warnings") or [])
 
-    _apply_rates(sheet)
+    # Under IEC 61508 this also re-derives residualSafetyViolation from the
+    # (possibly flipped) failureClass, moves the rate between lambda_S/DD/DU
+    # and re-marks which row of each mode is counted in the SFF, against the
+    # document's current effects (read only for a 61508 document, so an ISO
+    # 26262 save does exactly the work it always did).
+    effect_ids = (_effect_ids(await EffectsRepo(db).get(document_id))
+                  if standard == "IEC61508" else None)
+    _apply_rates(sheet, standard, effect_ids)
     return await FmedaSheetRepo(db).replace(
         document_id, sheet.model_dump(by_alias=True))
 
@@ -410,18 +492,29 @@ async def get_metrics(
     generate_sheet/put_sheet: an unknown or malformed document_id must not
     silently compute a "no data" response indistinguishable from a real,
     empty document.
+
+    The shape follows the document's safety standard (feature 19). ISO 26262:
+    the per-effect SPFM/LFM/PMHF dict it always was, plus "standard". IEC
+    61508: the one system-level SFF/SIL block of iec61508.compute_metrics
+    (the frontend's Iec61508Metrics), from the stored inputs or None while
+    they are unset; lifetimeHours is accepted and unused there.
     """
-    await _require_document(document_id, db)
+    info = await _require_document_info(document_id, db)
 
     effects = await EffectsRepo(db).get(document_id)
     sheet = await FmedaSheetRepo(db).get(document_id) or {"rows": []}
+    if info["safetyStandard"] == "IEC61508":
+        return iec61508.compute_metrics(sheet.get("rows") or [],
+                                        effects["systemEffects"],
+                                        info["iec61508"])
     # rows are stored via FmedaSheet.model_dump(by_alias=True) (see
     # generate_sheet/put_sheet), so they are already plain dicts keyed by the
     # same camelCase names compute_metrics indexes by (systemEffectId,
     # failureRateFm, residualFailureRate, ...) -- no reshaping needed, and
     # NEVER recompute rates here: compute_metrics consumes what is stored.
-    return compute_metrics(sheet.get("rows") or [],
-                           effects["systemEffects"], lifetimeHours)
+    metrics = compute_metrics(sheet.get("rows") or [],
+                              effects["systemEffects"], lifetimeHours)
+    return {**metrics, "standard": "ISO26262"}
 
 
 @router.get("/reliability-standards/{document_id}/fmeda/export")
@@ -446,8 +539,15 @@ async def export_sheet(
     export yet -- the same "prerequisite step not done" case
     fault_simulation.py's "the stored netlist import has no content" reports
     with the same status.
+
+    On an IEC 61508 document (feature 19) the workbook takes the 61508
+    column set and its Metrics sheet is the same iec61508.compute_metrics()
+    block get_metrics returns, with the document's stored inputs (the sheet
+    says "System parameters not set" while they are None). lifetimeHours is
+    accepted and ignored there: 61508 metrics have no lifetime.
     """
-    await _require_document(document_id, db)
+    info = await _require_document_info(document_id, db)
+    standard = info["safetyStandard"]
 
     # "if none" -- a sheet that exists but happens to have zero rows (e.g.
     # system effects defined, no components yet) is still a generated sheet
@@ -464,15 +564,24 @@ async def export_sheet(
     # stored camelCase dicts directly, same as get_metrics -- takes them
     # as-is; model_validate below is only for the typed FmedaRow list the
     # workbook builder reads (row_number, component_name, ... by attribute).
-    metrics = compute_metrics(stored.get("rows") or [],
-                              effects["systemEffects"], lifetimeHours)
+    if standard == "IEC61508":
+        metrics = None
+        iec_metrics = iec61508.compute_metrics(stored.get("rows") or [],
+                                               effects["systemEffects"],
+                                               info["iec61508"])
+    else:
+        metrics = compute_metrics(stored.get("rows") or [],
+                                  effects["systemEffects"], lifetimeHours)
+        iec_metrics = None
     rows = FmedaSheet.model_validate(stored).rows
     # F13 D3: the notes on edited and REMOVED modes. A removed mode has no
     # row, so its justification is read from the components themselves.
     components = await ReliabilityComponentRepo(db).list_by_document(document_id)
 
     workbook_bytes = build_fmeda_workbook(rows, effects, metrics,
-                                          mode_changes(components))
+                                          mode_changes(components),
+                                          standard=standard,
+                                          iec61508_metrics=iec_metrics)
     filename = f"fmeda_{document_id}.xlsx"
     return StreamingResponse(
         BytesIO(workbook_bytes),
@@ -500,8 +609,9 @@ async def export_reqif(
     document exists but has no generated sheet to export links from). Only the
     sheet rows and the document's safety-measure list are needed -- the measure
     names/descriptions are resolved from the latter, tolerating a measure that
-    has since been deleted."""
-    await _require_document(document_id, db)
+    has since been deleted. On an IEC 61508 document only dangerous rows
+    link their measure, and there is no latent link (feature 19)."""
+    standard = (await _require_document_info(document_id, db))["safetyStandard"]
 
     stored = await FmedaSheetRepo(db).get(document_id)
     if stored is None:
@@ -510,7 +620,7 @@ async def export_reqif(
     effects = await EffectsRepo(db).get(document_id)
     rows = FmedaSheet.model_validate(stored).rows
 
-    xml_bytes = build_reqif(rows, effects["safetyMeasures"])
+    xml_bytes = build_reqif(rows, effects["safetyMeasures"], standard)
     filename = f"fmeda_{document_id}.reqif"
     return StreamingResponse(
         BytesIO(xml_bytes),

@@ -23,6 +23,8 @@ STORAGE SHAPE (Option A: camelCase end-to-end, matching HAZOP documents)
       modesNorm:   str,               # immutable
       environment: str | None,        # immutable; "E1"|"E2"|"E3" (IEC 61709 Table 1)
       analysisMode: str,              # immutable; "simulation"|"standards", default "simulation"
+      safetyStandard: str,            # immutable; "ISO26262"|"IEC61508", default "ISO26262"
+      iec61508:    dict | None,       # {elementType, hft, targetSil}; IEC 61508 only, None until set
       createdAt:   datetime (BSON),   # returned as .isoformat() string
       updatedAt:   datetime (BSON),
     }
@@ -100,6 +102,12 @@ class ReliabilityDocumentRepo:
             # this field existed only ever had one path -- simulation -- so
             # reading it back as "simulation" states a fact, not a guess.
             "analysisMode": doc.get("analysisMode", "simulation"),
+            # Same reasoning (feature 19): every document written before the
+            # field existed was an ISO 26262 one, so the default is a fact.
+            "safetyStandard": doc.get("safetyStandard", "ISO26262"),
+            # The IEC 61508 SIL-check inputs; None until the first Metrics
+            # visit sets them (and always on an ISO 26262 document).
+            "iec61508": doc.get("iec61508"),
             "createdAt": _iso(doc.get("createdAt")),
             "updatedAt": _iso(doc.get("updatedAt")),
         }
@@ -116,9 +124,11 @@ class ReliabilityDocumentRepo:
         modes_norm: str = "Custom",
         environment: Optional[str] = None,
         analysis_mode: str = "simulation",
+        safety_standard: str = "ISO26262",
     ) -> dict[str, Any]:
         """Insert a new document in `draft`, version 1, with its (immutable)
-        norm axes, environment and analysis mode. Returns the API dict."""
+        norm axes, environment, analysis mode and safety standard. Returns the
+        API dict."""
         now = datetime.now(timezone.utc)
         to_insert = {
             "projectId": project_id,
@@ -130,6 +140,8 @@ class ReliabilityDocumentRepo:
             "modesNorm": modes_norm,
             "environment": environment,
             "analysisMode": analysis_mode,
+            "safetyStandard": safety_standard,
+            "iec61508": None,
             "createdAt": now,
             "updatedAt": now,
         }
@@ -184,6 +196,27 @@ class ReliabilityDocumentRepo:
             set_fields["status"] = status
 
         result = await self._col.update_one({"_id": oid}, {"$set": set_fields})
+        if result.matched_count == 0:
+            return None
+        return await self.get(document_id)
+
+    async def set_iec61508(
+        self, document_id: str, inputs: dict[str, Any],
+    ) -> Optional[dict[str, Any]]:
+        """Store the IEC 61508 SIL-check inputs ({elementType, hft,
+        targetSil}, already validated) and bump updatedAt.
+
+        Only the inputs are stored: the SFF and the verdict are computed on
+        every read, so they cannot go stale. Whether the document is an IEC
+        61508 one is the caller's check; this is storage only. Returns the
+        updated API dict, or None if the id is malformed / missing."""
+        oid = self._oid(document_id)
+        if oid is None:
+            return None
+        result = await self._col.update_one(
+            {"_id": oid},
+            {"$set": {"iec61508": inputs,
+                      "updatedAt": datetime.now(timezone.utc)}})
         if result.matched_count == 0:
             return None
         return await self.get(document_id)

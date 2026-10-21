@@ -14,6 +14,7 @@ User numbering vs repo numbering:
 | Custom failure rate for ICs (override λ_ref and each factor) | 16 | [F16](#f16-manual-overrides-of-λ_ref-and-acceleration-factors) |
 | Small fix: BOM names uppercase, like the netlist | 17 | [F17](#f17-uppercase-designators-on-every-import) |
 | Acceleration fields from the golden run on ngspice | 18 | [F18](#f18-operating-point-from-the-golden-run-on-ngspice) |
+| IEC 61508 as a second functional-safety standard | 19 | [feature-19-iec-61508.md](feature-19-iec-61508.md) |
 
 ---
 
@@ -49,6 +50,15 @@ Update this table as work lands. One line per deliverable; link the commit.
 | F18-B2 | ngspice engine measures the golden deck's operating point, IC pins sensed, fallback without probes | backend | implemented | local, not pushed |
 | F18-B3 | `op_point=True` on the ngspice engine | backend | implemented | local, not pushed |
 | F18-R1 | Runner 1.4.0 rebuilt and published | runner | version bumped; build and publish waiting for the user | |
+| F19-B1 | `safetyStandard` + `iec61508` inputs on the document; inputs PUT | backend | implemented | local branch feature/iec-61508, not pushed |
+| F19-B2 | `failureClass` + λ_S/λ_DD/λ_DU rates, PUT/sync/provenance | backend | implemented | local branch feature/iec-61508, not pushed |
+| F19-B3 | 61508 AI prompt and validation | backend | implemented | local branch feature/iec-61508, not pushed |
+| F19-B4 | `iec61508.py` SIL tables, SFF metrics, typed metrics responses | backend | implemented | local branch feature/iec-61508, not pushed |
+| F19-B5 | 61508 Excel columns + metrics sheet; ReqIF dangerous-only links | backend | implemented | local branch feature/iec-61508, not pushed |
+| F19-F1 | Standard dropdown on create; header badge; step description | frontend | implemented | local branch feature/iec-61508, not pushed |
+| F19-F2 | Column config per standard; 61508 sheet + drawer | frontend | implemented | local branch feature/iec-61508, not pushed |
+| F19-F3 | 61508 metrics view, first-visit inputs modal, SIL grid | frontend | implemented | local branch feature/iec-61508, not pushed |
+| F19-F4 | Snapshots route + viewer; standard-aware copy | frontend | implemented | local branch feature/iec-61508, not pushed |
 | ALL-T | E2E verification (local Mongo, never the preview DB) | both | todo | |
 
 ---

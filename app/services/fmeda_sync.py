@@ -19,7 +19,8 @@ WHAT A SYNC DOES TO THE COMPONENT'S ROWS
     them (FmedaSheetService.component_rows), then matched to the stored rows
     on (mode identity key, pin, system effect):
       - a match keeps its id, its judgements (residual and latent columns,
-        status, recommended action, global effect) and its simulation
+        failureClass on an IEC 61508 sheet, status, recommended action,
+        global effect) and its simulation
         evidence, and takes the regenerated columns: label, lambda, alpha,
         lambda x alpha, source, note, scope, lambda source. A percent change
         re-rates the row; a rename changes `failureMode`.
@@ -62,6 +63,7 @@ from app.services.fmeda_sheet_service import (
     ATTEMPTED,
     STALE_PREFIX,
     FmedaSheetService,
+    ai_standard_kwargs,
     apply_rates,
 )
 
@@ -167,16 +169,21 @@ async def pin_sets_for(db: Any, document_id: str,
     return FaultPlanService().pin_sets(components, content, supply_net)
 
 
-async def _analysis_mode(db: Any, document_id: str) -> Optional[str]:
+async def _document_settings(db: Any,
+                             document_id: str) -> Optional[tuple[str, str]]:
+    """(analysisMode, safetyStandard) of the document, with the same read
+    defaults as ReliabilityDocumentRepo._to_api ("simulation", "ISO26262"),
+    or None for an unknown or malformed id."""
     try:
         oid = ObjectId(document_id)
     except (InvalidId, TypeError):
         return None
     doc = await db.reliability_documents.find_one(
-        {"_id": oid}, {"_id": 1, "analysisMode": 1})
+        {"_id": oid}, {"_id": 1, "analysisMode": 1, "safetyStandard": 1})
     if doc is None:
         return None
-    return doc.get("analysisMode", "simulation")
+    return (doc.get("analysisMode", "simulation"),
+            doc.get("safetyStandard", "ISO26262"))
 
 
 async def sync_component_rows(db: Any, document_id: str, component_id: str, *,
@@ -196,9 +203,12 @@ async def sync_component_rows(db: Any, document_id: str, component_id: str, *,
     stored = await sheet_repo.get(document_id)
     if stored is None:
         return
-    analysis_mode = await _analysis_mode(db, document_id)
-    if analysis_mode is None:
+    settings = await _document_settings(db, document_id)
+    if settings is None:
         return
+    # The safety standard decides how a new row is assessed and how every
+    # row is rated (feature 19), threaded the same way analysisMode is.
+    analysis_mode, standard = settings
     comp_repo = ReliabilityComponentRepo(db)
     comp = await comp_repo.get(component_id)
     if comp is None or str(comp.get("documentId")) != str(document_id):
@@ -242,7 +252,7 @@ async def sync_component_rows(db: Any, document_id: str, component_id: str, *,
     if new_rows:
         await FmedaAiService().fill_rows(
             new_rows, live_effects, effects["safetyMeasures"],
-            simulated=simulated)
+            simulated=simulated, **ai_standard_kwargs(standard))
 
     # The component's block goes where its rows were, so the sheet keeps its
     # order; a component the sheet did not have yet is appended.
@@ -269,7 +279,7 @@ async def sync_component_rows(db: Any, document_id: str, component_id: str, *,
                   if str(c.get("id")) in in_sheet]
     sheet.warnings = service.warnings(components)
 
-    apply_rates(sheet)
+    apply_rates(sheet, standard, live_ids)
     payload = sheet.model_dump(by_alias=True)
     before = {k: stored.get(k) for k in ("rows", "warnings")}
     if before == {k: payload[k] for k in ("rows", "warnings")}:

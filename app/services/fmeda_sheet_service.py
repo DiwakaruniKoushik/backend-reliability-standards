@@ -105,10 +105,11 @@ import logging
 import re
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from app.models.fmeda_sheet import FmedaRow, FmedaSheet
 from app.models.mode_contract import mode_params, mode_simulate_as, mode_source
+from app.services import iec61508
 from app.services.fmeda_math import dpf_detected, row_failure_rates
 
 logger = logging.getLogger(__name__)
@@ -154,10 +155,28 @@ def lambda_override_keys(breakdown: dict[str, Any]) -> list[str]:
     return sorted((breakdown.get("overrides") or {}).keys())
 
 
-def apply_rates(sheet: FmedaSheet) -> FmedaSheet:
-    """Recompute every row's residual, latent and detected-dual-point rates
-    from its failureRateFm and its judgement columns. The server always owns
-    these three: a save, a generate and a sync all end here."""
+def ai_standard_kwargs(standard: str) -> dict[str, str]:
+    """The keyword FmedaAiService.fill_rows takes for the document's safety
+    standard: {"standard": "IEC61508"} on an IEC 61508 document, {} on an
+    ISO 26262 one, so every ISO 26262 call stays exactly what it was before
+    feature 19 (fill_rows defaults to ISO26262)."""
+    return {"standard": standard} if standard == "IEC61508" else {}
+
+
+def apply_rates(sheet: FmedaSheet, standard: str = "ISO26262",
+                effect_ids: Optional[Iterable[str]] = None) -> FmedaSheet:
+    """Recompute every row's rates from its failureRateFm and its judgement
+    columns. The server always owns them: a save, a generate and a sync all
+    end here.
+
+    `standard` is the document's safetyStandard (feature 19). Under ISO 26262
+    (the default, and every document before the field existed) this is the
+    residual, latent and detected-dual-point arithmetic it always was, and the
+    IEC 61508 columns stay None. Under IEC 61508 see _apply_iec61508_rates;
+    `effect_ids` are the document's current system effect ids, which decide
+    the counted rows there (ignored under ISO 26262)."""
+    if standard == "IEC61508":
+        return _apply_iec61508_rates(sheet, effect_ids)
     for row in sheet.rows:
         residual, latent = row_failure_rates(
             row.failure_rate_fm,
@@ -173,6 +192,55 @@ def apply_rates(sheet: FmedaSheet) -> FmedaSheet:
             row.failure_rate_fm,
             row.residual_safety_violation, row.residual_coverage,
         )
+        # The IEC 61508 columns mean nothing on an ISO 26262 row. Cleared
+        # here so a client cannot park a value in them that a later reader
+        # (an export, a snapshot) might take for a real classification.
+        row.failure_class = None
+        row.lambda_s = row.lambda_dd = row.lambda_du = None
+        row.sff_excluded_by = None
+    return sheet
+
+
+def _apply_iec61508_rates(sheet: FmedaSheet,
+                          effect_ids: Optional[Iterable[str]]) -> FmedaSheet:
+    """The IEC 61508 rates (feature 19, D19-1/D19-2).
+
+    Per row: an unset failureClass becomes "dangerous" (an unassessed row must
+    carry its whole rate as lambda_DU, see iec61508's module docstring);
+    residualSafetyViolation is DERIVED as failureClass == "dangerous", so any
+    code that still reads the flag (the ReqIF links, the sheet's tint) stays
+    right; the ISO 26262 residual, latent and dpf rates are 0, because the
+    61508 sheet has no latent block and no PMHF; lambda_S/DD/DU come from
+    iec61508.rates. Then the counted row of each (component, mode key, pin) is
+    marked by iec61508.annotate_sff against `effect_ids`, the same live-row
+    rule the metrics and the export use. None means "every effect a row
+    names is current" (a caller with no effect list, such as a unit test);
+    every route and the sync pass the document's effects."""
+    for row in sheet.rows:
+        if row.failure_class is None:
+            row.failure_class = "dangerous"
+        row.residual_safety_violation = row.failure_class == "dangerous"
+        row.residual_failure_rate = 0.0
+        row.latent_failure_rate = 0.0
+        row.dpf_detected = 0.0
+        row.lambda_s, row.lambda_dd, row.lambda_du = iec61508.rates(
+            row.failure_rate_fm, row.failure_class, row.residual_coverage)
+
+    # annotate_sff works on the camelCase dicts the metrics read, so it is
+    # handed a minimal view of each row and its verdict copied back.
+    views = [{"id": r.id, "rowNumber": r.row_number,
+              "componentId": r.component_id,
+              "failureModeKey": r.failure_mode_key,
+              "failureMode": r.failure_mode, "pin": r.pin,
+              "failureClass": r.failure_class,
+              "residualCoverage": r.residual_coverage,
+              "external": r.external, "incomplete": r.incomplete,
+              "systemEffectId": r.system_effect_id} for r in sheet.rows]
+    if effect_ids is None:
+        effect_ids = {r.system_effect_id for r in sheet.rows}
+    iec61508.annotate_sff(views, effect_ids)
+    for row, view in zip(sheet.rows, views):
+        row.sff_excluded_by = view["sffExcludedBy"]
     return sheet
 
 

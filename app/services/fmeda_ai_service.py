@@ -50,6 +50,20 @@ NO EXPLICIT VERDICT IS A FAILURE, NOT A "NO"
     giving one, and is rejected: guessing at intent here is guessing at a
     safety verdict. (Python's isinstance(1, bool) is False, so integers fall
     through to the same branch.)
+
+IEC 61508 DOCUMENTS (feature 19)
+    A document whose safetyStandard is IEC61508 gets its own system prompt and
+    task (_SYSTEM_61508, _prompt_61508): the verdict is a failure class, "safe"
+    | "dangerous" | "noEffect" per IEC 61508-4, instead of a boolean. The same
+    rules hold. The class must be one of those three strings or the row is
+    unassessed, which under 61508 means dangerous with DC "None" (its full
+    rate lands in lambda_DU, the pessimistic side of the SFF). A safety
+    measure and a DC band are only claimed on a dangerous row, and only with a
+    measure from the user's list: a safe or no-effect row, or a dangerous row
+    whose measure id is unknown, gets no measure and DC "None". The rationale,
+    measure, band and provenance reuse the residual fields, and
+    residualSafetyViolation is set to class == "dangerous" so every reader of
+    that field stays correct. The ISO 26262 prompt and path are untouched.
 """
 
 from __future__ import annotations
@@ -153,6 +167,89 @@ Guidance:
   It is not about the simulation. If no measure applies, coverage is "None".{local_effect_guidance}"""
 
 
+_SYSTEM_61508 = (
+    "You are a functional-safety engineer completing an FMEDA under IEC 61508. "
+    "You answer only with JSON."
+)
+
+#: The IEC 61508-4 failure classes the 61508 reply may carry, in the exact
+#: spelling FmedaRow.failure_class stores.
+FAILURE_CLASSES = ("safe", "dangerous", "noEffect")
+
+
+def _prompt_61508(row: FmedaRow, measures: list[dict[str, Any]],
+                  simulated: bool = True) -> str:
+    """The per-row prompt for an IEC 61508 document. Same structure and the
+    same two evidence bases as _prompt (see there for what `simulated`
+    changes); what differs is the question: a failure class against the
+    safety function instead of a yes/no violation of a safety goal, with the
+    IEC 61508-4 definitions spelled out so "safe" is not used for a failure
+    that simply has no effect (that would inflate the SFF)."""
+    measure_lines = "\n".join(
+        f'  - id="{m.get("id")}" name="{m.get("name")}" '
+        f'description="{m.get("description", "")}"'
+        for m in measures) or "  (none defined)"
+
+    if simulated:
+        task = ("A single FMEDA row. Classify this failure mode against this safety\n"
+                "function as safe, dangerous or no effect, and if it is dangerous,\n"
+                "decide which safety measure would detect it.")
+        local_effect_section = (
+            f"\nLOCAL EFFECT (what circuit simulation observed for this fault)\n"
+            f"  {row.local_effect}\n")
+        local_effect_guidance = (
+            "\n- The local effect is evidence of what the circuit does, not proof that a\n"
+            "  diagnostic exists.")
+    else:
+        task = ("A single FMEDA row, assessed WITHOUT circuit simulation (a\n"
+                "standards-only analysis: there is no observed circuit behaviour for\n"
+                "this fault). Reason from the failure mode to its plausible effect on\n"
+                "the safety function, classify it as safe, dangerous or no effect, and\n"
+                "if it is dangerous decide whether any listed safety measure would\n"
+                "detect it, and at what diagnostic coverage band.")
+        local_effect_section = ""
+        local_effect_guidance = ""
+
+    description_line = (f"\nDESCRIPTION    {row.mode_description.strip()}"
+                        if (row.mode_description or "").strip() else "")
+
+    return f"""{task}
+
+COMPONENT      {row.component_name}
+FAILURE MODE   {row.failure_mode}{description_line}
+FAILURE RATE   {row.failure_rate_fm} FIT ({row.failure_mode_distribution}% of {row.component_failure_rate} FIT)
+{local_effect_section}
+SAFETY FUNCTION (the system effect being considered for this row)
+  {row.system_effect_title}
+
+SAFETY MEASURES available (you may only choose one of these, by id):
+{measure_lines}
+
+Answer with JSON only:
+{{
+  "failureClass": "safe" | "dangerous" | "noEffect",
+  "rationale": "one or two sentences explaining the classification",
+  "safetyMeasureId": "the id of the measure that would detect it, or null",
+  "coverage": "None" | "Low" | "Medium" | "High"
+}}
+
+Definitions (IEC 61508-4):
+- "dangerous": the failure can put THIS safety function in a failed state, or
+  prevent it from acting on demand.
+- "safe": the failure results in a spurious trip of THIS safety function, or
+  moves the system to its safe state.
+- "noEffect": neither of the above; the failure plays no part in THIS safety
+  function. Do NOT call such a failure "safe": that would inflate the safe
+  failure fraction.
+
+Guidance:
+- safetyMeasureId and coverage apply only to a dangerous failure. For a safe or
+  noEffect failure answer null and "None".
+- coverage is the diagnostic coverage of the chosen SAFETY MEASURE for this
+  fault: "Low" 60 %, "Medium" 90 %, "High" 99 %. It is not about the
+  simulation. If no listed measure detects the failure, answer null and "None".{local_effect_guidance}"""
+
+
 def _mark_unassessed(row: FmedaRow, because: str) -> None:
     """Record that nobody assessed this row -- the one shape that state takes.
 
@@ -173,6 +270,15 @@ def _mark_unassessed(row: FmedaRow, because: str) -> None:
     row.residual_source = "unavailable"
 
 
+def _mark_unassessed_61508(row: FmedaRow, because: str) -> None:
+    """The IEC 61508 shape of "nobody assessed this row": everything
+    _mark_unassessed writes, plus failureClass "dangerous". With DC "None"
+    that puts the row's full rate in lambda_DU, so a failed call can only
+    lower the SFF, never raise it."""
+    _mark_unassessed(row, because)
+    row.failure_class = "dangerous"
+
+
 class FmedaAiService:
     async def fill_rows(
         self,
@@ -180,6 +286,7 @@ class FmedaAiService:
         effects: list[dict[str, Any]],
         measures: list[dict[str, Any]],
         simulated: bool = True,
+        standard: str = "ISO26262",
     ) -> list[FmedaRow]:
         """Assess every row concurrently (bounded by CONCURRENCY).
 
@@ -189,13 +296,19 @@ class FmedaAiService:
         pass one flag for the whole batch. Defaults True: the historical
         behaviour for every existing caller that has not been updated to read
         a document's analysisMode.
+
+        `standard` is the document's safetyStandard, also document-level.
+        "IEC61508" routes every row through _fill_61508 (failure class
+        instead of a violation verdict, see the file header); anything else
+        is the ISO 26262 path, unchanged.
         """
         by_id = {str(m.get("id")): m for m in measures}
         semaphore = asyncio.Semaphore(CONCURRENCY)
+        fill = self._fill_61508 if standard == "IEC61508" else self._fill
 
         async def one(row: FmedaRow) -> None:
             async with semaphore:
-                await self._fill(row, by_id, measures, simulated)
+                await fill(row, by_id, measures, simulated)
 
         await asyncio.gather(*(one(r) for r in rows))
         return rows
@@ -246,4 +359,52 @@ class FmedaAiService:
 
         coverage = str(reply.get("coverage") or "None")
         row.residual_coverage = coverage if coverage in COVERAGE_RESIDUAL else "None"
+        row.residual_source = "ai"
+
+    async def _fill_61508(self, row: FmedaRow, by_id: dict[str, dict],
+                          measures: list[dict[str, Any]],
+                          simulated: bool = True) -> None:
+        """_fill for an IEC 61508 document. Same failure handling (every "no
+        answer" branch is unassessed, here dangerous with DC None), a failure
+        class in place of the boolean verdict."""
+        try:
+            reply = await complete_json(_prompt_61508(row, measures, simulated),
+                                        system=_SYSTEM_61508, max_tokens=600)
+        except Exception as exc:                                 # noqa: BLE001
+            logger.warning("AI assessment failed for row %s: %s", row.id, exc)
+            _mark_unassessed_61508(row, "the assistant was unavailable")
+            return
+
+        if not isinstance(reply, dict):
+            _mark_unassessed_61508(row, "the reply was not usable")
+            return
+
+        # The class is one of the three exact strings or it is no answer. A
+        # missing, null or misspelled class must not be guessed into "safe"
+        # (that would raise the SFF on a row nobody classified).
+        failure_class = reply.get("failureClass")
+        if not isinstance(failure_class, str) or failure_class not in FAILURE_CLASSES:
+            logger.warning(
+                "AI reply for row %s carried no valid failure class (%r)",
+                row.id, failure_class)
+            _mark_unassessed_61508(
+                row, "the assistant returned no valid failure class")
+            return
+
+        row.failure_class = failure_class
+        row.residual_safety_violation = failure_class == "dangerous"
+        row.residual_rationale = str(reply.get("rationale") or "").strip()
+
+        # A measure and its DC are only claimed on a dangerous row, and only
+        # with a measure from the user's list: DC without a real diagnostic
+        # behind it would move rate from lambda_DU to lambda_DD on nothing.
+        measure_id = reply.get("safetyMeasureId")
+        measure = (by_id.get(str(measure_id))
+                   if measure_id and failure_class == "dangerous" else None)
+        row.residual_safety_measure_id = str(measure["id"]) if measure else None
+        row.residual_safety_measure_name = str(measure["name"]) if measure else ""
+
+        coverage = str(reply.get("coverage") or "None")
+        row.residual_coverage = (
+            coverage if measure and coverage in COVERAGE_RESIDUAL else "None")
         row.residual_source = "ai"

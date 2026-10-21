@@ -16,6 +16,7 @@ PREFIX
         GET    /api/v1/reliability-standards/{document_id}
         PATCH  /api/v1/reliability-standards/{document_id}
         PATCH  /api/v1/reliability-standards/{document_id}/rename
+        PUT    /api/v1/reliability-standards/{document_id}/iec61508
         DELETE /api/v1/reliability-standards/{document_id}
     This mirrors HAZOP: create/list are project-scoped; get/update/rename/delete
     key off the document id alone.
@@ -39,6 +40,7 @@ from app.models.reliability_document import (
     DocumentListItem,
     DocumentRename,
     DocumentUpdate,
+    Iec61508Inputs,
 )
 from app.services.reliability_document_service import ReliabilityDocumentService
 
@@ -72,6 +74,7 @@ async def create_document(
         modes_norm=body.modes_norm.value,
         environment=body.environment,
         analysis_mode=body.analysis_mode,
+        safety_standard=body.safety_standard,
     )
 
 
@@ -158,6 +161,39 @@ async def rename_document(
         f"- User: {user['email']}, Name: {body.name}"
     )
     doc = await svc.rename_document(document_id, body.name)
+    if doc is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Document not found"
+        )
+    return doc
+
+
+# -- IEC 61508 system parameters (feature 19) ---------------------------------
+
+@router.put(
+    "/reliability-standards/{document_id}/iec61508",
+    response_model=Document,
+)
+async def set_iec61508_inputs(
+    document_id: str,
+    body: Iec61508Inputs,
+    user: Annotated[dict, Depends(verify_supabase_token)],
+    svc: Annotated[ReliabilityDocumentService, Depends(get_reliability_document_service)],
+) -> Document:
+    """Store the element type, HFT and target SIL the IEC 61508 metrics are
+    judged against. Ranges are validated by Iec61508Inputs (422). 404 for an
+    unknown or malformed id; 422 on an ISO 26262 document, whose standard is
+    fixed at creation."""
+    logger.info(
+        f"🔵 [RELIABILITY-STD] PUT /reliability-standards/{document_id}/iec61508 "
+        f"- User: {user['email']}"
+    )
+    try:
+        doc = await svc.set_iec61508_inputs(document_id, body)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
     if doc is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Document not found"

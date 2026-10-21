@@ -7,7 +7,8 @@ WHAT IT EMITS (the minimal FM->SM shape)
     * a SPEC-OBJECT per distinct Failure Mode (deduped by component + mode),
     * a SPEC-OBJECT per distinct Safety Measure referenced by a row,
     * a "mitigatedBy" SPEC-RELATION (SOURCE = Failure Mode, TARGET = Safety
-      Measure) for each row's residual and latent measure link,
+      Measure) for each row's residual and latent measure link (on an IEC
+      61508 sheet: the safety measure of each dangerous row, nothing else),
     * one SPECIFICATION whose SPEC-HIERARCHY lists every object -- objects not in
       a specification are silently dropped by some importers, so we always emit
       one.
@@ -153,11 +154,31 @@ def _hierarchy(object_id: str) -> etree._Element:
     )
 
 
+def _measure_links(row: FmedaRow, standard: str) -> list[tuple[Optional[str], str]]:
+    """The (measure id, stored name) links a row contributes. ISO 26262: the
+    residual and the latent measure. IEC 61508 (feature 19): only the safety
+    measure of a dangerous row. A safe or no-effect row's measure is N/A
+    (D19-4, kept in storage only so a flip back restores it), and 61508 has
+    no latent block, so neither may mint a "mitigatedBy" relation."""
+    if standard == "IEC61508":
+        # An unset class counts as dangerous, the same rule as the metrics
+        # (iec61508.failure_class_of): an unassessed row keeps its link.
+        if (row.failure_class or "dangerous") != "dangerous":
+            return []
+        return [(row.residual_safety_measure_id, row.residual_safety_measure_name)]
+    return [(row.residual_safety_measure_id, row.residual_safety_measure_name),
+            (row.latent_safety_measure_id, row.latent_safety_measure_name)]
+
+
 def build_reqif(rows: list[FmedaRow],
-                safety_measures: list[dict[str, Any]]) -> bytes:
+                safety_measures: list[dict[str, Any]],
+                standard: str = "ISO26262") -> bytes:
     """Build the FM->SM ReqIF document as UTF-8 XML bytes. `rows` are the stored
     FmedaRows; `safety_measures` is EffectsRepo.get()['safetyMeasures'] (used to
-    resolve a link's measure name/description by id)."""
+    resolve a link's measure name/description by id). `standard` is the
+    document's safetyStandard; it only changes which measure links a row
+    contributes (see _measure_links). Every Failure Mode object is emitted
+    either way."""
     sm_by_id = {m.get("id"): m for m in safety_measures if m.get("id")}
 
     fm_objects: dict[str, dict[str, str]] = {}     # fm_key -> {id, name}
@@ -192,10 +213,7 @@ def build_reqif(rows: list[FmedaRow],
             fm_objects[fm_key] = {"id": fm_id, "name": title,
                                   "text": _fm_text(row)}
 
-        for measure_id, stored_name in (
-            (row.residual_safety_measure_id, row.residual_safety_measure_name),
-            (row.latent_safety_measure_id, row.latent_safety_measure_name),
-        ):
+        for measure_id, stored_name in _measure_links(row, standard):
             if not measure_id:
                 continue
             resolved = sm_by_id.get(measure_id)

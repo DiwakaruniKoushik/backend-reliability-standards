@@ -160,6 +160,30 @@ class FmedaRow(BaseModel):
     #: per-row quantity fmeda_metrics sums into totalDpfDet.
     dpf_detected: float = Field(0.0, alias="dpfDetected")
 
+    # -- IEC 61508 (feature 19) ----------------------------------------------
+    #: The 61508 judgement, used only on documents whose safetyStandard is
+    #: IEC61508 (None on ISO 26262 documents). "safe" | "dangerous" |
+    #: "noEffect" (IEC 61508-4 3.6.13/3.6.14: neither safe nor dangerous, left
+    #: out of the SFF). The rationale, safety measure, DC band (residualCoverage)
+    #: and provenance (residualSource) reuse the residual fields above. On a
+    #: 61508 row residualSafetyViolation is server-derived as
+    #: failureClass == "dangerous", so code that reads it stays correct.
+    failure_class: Optional[Literal["safe", "dangerous", "noEffect"]] = Field(
+        None, alias="failureClass")
+    #: Computed, FIT. None means N/A (the class does not use that column):
+    #: safe -> S = lambdaFm; dangerous -> DD = lambdaFm x DC, DU = lambdaFm x
+    #: (1 - DC); noEffect -> all None. Always None on ISO 26262 rows.
+    lambda_s: Optional[float] = Field(None, alias="lambdaS")
+    lambda_dd: Optional[float] = Field(None, alias="lambdaDD")
+    lambda_du: Optional[float] = Field(None, alias="lambdaDU")
+    #: Computed. A failure mode has one row per system effect, each carrying
+    #: the full rate, so the system SFF counts each (component, mode key, pin)
+    #: once, through its worst row (dangerous > safe > noEffect; among
+    #: dangerous rows the lowest DC; ties -> lowest rowNumber). On every other
+    #: row of that group this holds the id of the counted row; None on the
+    #: counted row and on ISO 26262 rows.
+    sff_excluded_by: Optional[str] = Field(None, alias="sffExcludedBy")
+
     # -- user-editable workflow, as in FMEDA ---------------------------------
     #: Review workflow state, edited via the drawer. Not a safety judgement and
     #: NOT a generated column, so it survives a PUT untouched. Values are
